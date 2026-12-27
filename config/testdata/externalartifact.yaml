@@ -1,0 +1,13 @@
+# The ExternalArtifact that holds the result of a VulnerabilityScan,
+# without the owner reference and the status the controller sets.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: ExternalArtifact
+metadata:
+  name: flux-scanner-result
+  namespace: nubis
+spec:
+  sourceRef:
+    apiVersion: fluxcd.controlplane.io/v1
+    kind: VulnerabilityScan
+    name: flux-scanner
+    namespace: nubis
