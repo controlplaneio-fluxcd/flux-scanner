@@ -21,7 +21,8 @@ and does not publish the artifact yet.
 ├── cmd/
 │   └── controller/   # Main entrypoint of the controller
 ├── internal/
-│   └── controller/   # VulnerabilityScan reconciler and its envtest suite
+│   ├── controller/   # VulnerabilityScan reconciler and its envtest suite
+│   └── scanner/      # What the scanners of the two engines share: the Finding type
 ├── config/
 │   ├── crd/          # CRD generated from the API types
 │   ├── rbac/         # Roles and bindings, role.yaml is generated from the rbac markers
