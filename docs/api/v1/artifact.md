@@ -104,11 +104,18 @@ Rules common to all the files:
 
 - Every file starts with a header line.
 - A cell never holds a line break. In free text, which is the `error` and
-  `impact_statement` columns, a line break becomes a space.
+  `impact_statement` columns, a line break becomes a space. So does any other
+  control character, such as a tab, and the spaces around the text of a cell
+  are removed.
 - A cell with a comma or a quote is quoted the CSV way.
 - A list inside a cell is separated by `;`, and its entries are in alphabetical order.
   The one exception is a list of severities, which goes from `critical` down to
   `unknown`.
+- Alphabetical order compares text byte by byte, here and in the order of the
+  lines. An upper-case letter comes before a lower-case one, and a number is
+  compared as text: `1.26.12` comes before `1.3.0`, and `CVE-2026-119586` before
+  `CVE-2026-97047`. An entry is in a list once, and a `;` inside an entry is
+  written as a space.
 - The order of the lines is fixed, so the same findings always give the same bytes.
 
 ### scan.csv
@@ -127,8 +134,9 @@ grype,0.124.0,critical;high;medium;low;unknown
 ```
 
 The two engines give different counts, severities and IDs for the same image,
-so a reader has to know which one made the results. The file says which
-severities were selected even when the archive holds no image.
+so a reader has to know which one made the results. The file always names the
+engine and its version, and it says which severities were selected even when
+the archive holds no image.
 
 The build of the vulnerability database is not in the file. A new build arrives
 about daily, and with it every artifact would get a new digest each day with
@@ -137,15 +145,19 @@ no finding changed.
 ### index.csv
 
 The file has one line per image that the selected pods run, scanned or not,
-sorted by image.
+sorted by image. An image that runs on two platforms has two lines, sorted by
+operating system and then by architecture.
+
+An image is one line however the pods spell it. The `image` column holds its
+[name](#image-names), which is `<registry>/<repository>@<digest>`.
 
 | Column | Content |
 |---|---|
 | `file` | Path of the image's file in the archive |
-| `image` | Repository and digest |
+| `image` | The [name](#image-names) of the image: registry, repository and digest |
 | `workloads` | The [workloads](#workloads) that run the image, separated by `;` |
 | `critical`, `high`, `medium`, `low`, `unknown` | Findings by severity |
-| `fixed` | Findings with a fixed version |
+| `fixed` | Findings with a fixed version, which are the lines with a `fix` column that is not empty |
 | `kev` | Findings in the known-exploited list; empty with Trivy |
 | `total` | All findings of the image, without the suppressed ones |
 | `suppressed` | Findings taken out by VEX statements |
@@ -174,16 +186,67 @@ An image that could not be scanned has a line like the others, with three differ
 
 - `file` is empty, because there are no findings to point at.
 - The counts are empty, not zero. A zero would read as "clean".
-- `error` holds one line of text, cut to a fixed length.
+- `error` holds one line of text, cut to 256 characters.
+
+An image whose results cannot be given a [file](#image-files) is written the same
+way, and its findings are in no count. The `error` column says which it is:
+
+| Error | The image |
+|---|---|
+| `image reference is not valid` | Has a reference that is not the [name of an image](#image-names) |
+| `image reference has no digest` | Has a name and no digest |
+| `image digest is not a sha256 or sha512 digest` | Has a digest that is not one of the two, in lower-case hex and in full |
+| `image name cannot be used as a file path` | Has a registry of more than 255 characters, or one that is a registry by an upper-case letter only, as `Team` in `Team/app` |
+| `image platform cannot be used as a file name` | Has an operating system, an architecture or a variant that is not 1 to 32 lower-case letters, digits and `_` |
+| `file name is taken by another image` | Would get the file of an image that comes before it in the index |
+
+The `image` column of a line with an error holds the reference as the pod wrote
+it. Such a line is sorted by the name of the image when its reference has one.
+
+The `fixed` column counts the fixed versions and not the `fixed` state. The two
+differ when the scanner knows a fixed version and gives the finding another
+state, or the `fixed` state and no version.
 
 The lines with an error add up to `.status.coverage.failed` of the VulnerabilityScan,
 and the other lines to `.status.coverage.scanned`.
+
+### Image names
+
+The reference of an image comes from a pod. It is read as the container runtime
+reads it, and every spelling of an image gives one name,
+`<registry>/<repository>@<digest>`:
+
+| The pod runs | Name |
+|---|---|
+| `docker.io/valkey/valkey@sha256:1789cb99...` | `docker.io/valkey/valkey@sha256:1789cb99...` |
+| `docker.io/valkey/valkey:9.2.2@sha256:1789cb99...` | `docker.io/valkey/valkey@sha256:1789cb99...` |
+| `busybox:1.37@sha256:88a0bd7f...` | `docker.io/library/busybox@sha256:88a0bd7f...` |
+| `team/app@sha256:5047a864...` | `docker.io/team/app@sha256:5047a864...` |
+| `GHCR.io/nubis-weather/nubis@sha256:1679b085...` | `ghcr.io/nubis-weather/nubis@sha256:1679b085...` |
+
+- A tag is ignored. The digest names the image.
+- A reference without a registry is one of Docker Hub, `docker.io`, and an
+  official image of Docker Hub is under `library`.
+- The registry is written in lower case. It is a host name or an IP address,
+  with an optional port, of at most 255 characters.
+- The repository is one or more segments separated by `/`, of at most 255
+  characters together. A segment is made of lower-case letters and digits, which
+  can be separated by one `.`, one or two `_`, or any number of `-`.
+- The digest is a `sha256` or a `sha512` digest.
+
+The name is in the `image` column of the index, and the registry and the
+repository are the directory of the image's file.
+
+A reference with anything else gets no name and no file, and the image has an
+[error in the index](#indexcsv): a `..` segment, an empty segment, an upper-case
+letter in the repository, a digest on its own, or a scheme in front, as in
+`docker://docker.io/valkey/valkey@sha256:1789cb99...`.
 
 ### Image files
 
 A scanned image has one file, named
 `images/<registry>/<repository>/<first 12 hex characters of the digest>-<os>-<arch>.csv`.
-The registry is spelled as the pod reports it, such as `docker.io`.
+The registry and the repository are those of the [name](#image-names) of the image.
 
 - The path names the image, so a search result shows the registry and the
   repository without a second read of the index.
@@ -193,19 +256,32 @@ The registry is spelled as the pod reports it, such as `docker.io`.
   organisation.
 - The name depends only on the image, so it is the same in every scan.
 - The platform is always in the name. On a cluster with arm64 and amd64 nodes,
-  one digest can be scanned for two platforms.
+  one digest can be scanned for two platforms. An architecture with a variant,
+  such as `arm/v7`, is written as `arm-v7`: `88a0bd7f3e80-linux-arm-v7.csv`.
 - The full digest is in the index.
+
+Of two images that would get the same file, only the one that comes first in the
+index has it. This happens with two digests of one repository that start with the
+same 12 characters.
 
 The file has one line per finding, the highest risk first: findings are ordered by
 risk, then by ID, package and version. With Trivy, which has no risk score, findings
 are ordered by severity first.
+
+- The risk that counts is the number written in the file. Two findings whose
+  scores are written the same are ordered by ID.
+- A finding without a risk score comes after the findings that have one. The
+  findings without a score are ordered by severity, from `critical` down to
+  `unknown`, then by ID, package and version.
+- Findings that are equal in all of these are ordered by severity, then by their
+  other columns from left to right.
 
 | Column | Content |
 |---|---|
 | `severity` | `critical`, `high`, `medium`, `low` or `unknown` |
 | `state` | `fixed`, `not-fixed`, `wont-fix` or `unknown` |
 | `id` | The ID the database gives the finding: a CVE, or an ID such as `GO-2026-7052` |
-| `aliases` | Its other IDs, separated by `;` |
+| `aliases` | Its other IDs, separated by `;`; never the one of the `id` column |
 | `package` | Package name |
 | `version` | Installed version |
 | `fix` | Fixed versions, separated by `;`; empty when there is none |
@@ -223,8 +299,13 @@ critical,not-fixed,CVE-2026-151129,,perl-base,5.40.1-6+deb13u1,,deb,0.8,,0.74,/v
 high,fixed,GO-2026-7052,CVE-2026-97047,stdlib,go1.27.4,1.27.5,golang,1.3,,0.94,/agent-sandbox-controller,Deployment/agent-sandbox-controller
 ```
 
-The first two lines are from the Valkey image. The third is from an image of
-another namespace, shown here for its alias.
+The first two lines are from the Valkey image, as its file is without the VEX
+statement of the [`suppressed.csv`](#suppressedcsv) example. The third is from an
+image of another namespace, shown here for its alias.
+
+The `epss` and `risk` columns hold a number rounded to two decimals and written
+without zeros at the end: `1.6`, `1.26`, `12` and `0`. An empty cell means that
+the scanner has no score for the finding, which is not a score of `0`.
 
 Only findings of the severities selected by `.spec.severities` are in the file,
 and the "negligible" severity of Grype is written as `low`. The file holds exactly
@@ -235,6 +316,14 @@ what the status counts: a search for `^critical,` returns the findings behind
 
 The file has one line per finding that a VEX statement took out, for the whole
 namespace. A namespace where no statement matched has no `suppressed.csv`.
+
+Findings of the severities that `.spec.severities` leaves out are not in this file
+either, so a namespace where the statements matched only such findings has no
+`suppressed.csv`. The number of lines after the header is
+`.status.summary.suppressed`.
+
+The lines follow the order of the index, image by image. The lines of an image
+are in the order they would have in the image's file.
 
 A line is the finding as it would have been in the image's file, with two columns
 in front and two at the end:

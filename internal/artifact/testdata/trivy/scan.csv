@@ -1,0 +1,2 @@
+scanner,version,severities
+trivy,0.71.0,critical;high;medium;low;unknown

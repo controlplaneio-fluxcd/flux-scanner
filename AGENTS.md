@@ -21,8 +21,10 @@ and does not publish the artifact yet.
 ├── cmd/
 │   └── controller/   # Main entrypoint of the controller
 ├── internal/
+│   ├── artifact/     # Writes the CSV files of the published artifact
 │   ├── controller/   # VulnerabilityScan reconciler and its envtest suite
-│   └── scanner/      # What the scanners of the two engines share: the Finding type
+│   ├── scanner/      # What the scanners of the two engines share: the Finding type
+│   └── vex/          # Matches VEX statements to findings
 ├── config/
 │   ├── crd/          # CRD generated from the API types
 │   ├── rbac/         # Roles and bindings, role.yaml is generated from the rbac markers
