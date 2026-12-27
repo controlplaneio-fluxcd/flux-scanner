@@ -1,0 +1,2 @@
+scanner,version,severities
+grype,0.124.0,critical;high;medium;low;unknown

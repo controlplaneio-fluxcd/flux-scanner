@@ -1,0 +1,203 @@
+// Copyright 2026 Stefan Prodan.
+// SPDX-License-Identifier: AGPL-3.0
+
+package artifact
+
+import (
+	"cmp"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
+)
+
+// The columns of the file of an image, as indexes into findingHeader.
+const (
+	colSeverity = iota
+	colState
+	colID
+	colAliases
+	colPackage
+	colVersion
+	colFix
+	colType
+	colEPSS
+	colKEV
+	colRisk
+	colLocation
+	colWorkloads
+)
+
+// kevMark is the content of the kev column of a known-exploited finding.
+const kevMark = "kev"
+
+// findingRow is a finding as a line of the file of an image,
+// with what the order of the lines needs.
+type findingRow struct {
+	// cells holds the 13 cells of the line, in the order of findingHeader.
+	cells []string
+
+	// severity is the rank of the severity, zero for critical.
+	severity int
+
+	// hasRisk says that the risk column is not empty.
+	hasRisk bool
+
+	// risk is the risk score as it is written, which is rounded.
+	risk float64
+}
+
+// suppressedRow is a suppressed finding as a line of suppressed.csv.
+type suppressedRow struct {
+	// finding is the line the finding would have in the file of its image.
+	finding findingRow
+
+	// cells holds the 17 cells of the line, in the order of suppressedHeader.
+	cells []string
+}
+
+// findingRows returns the lines of the file of an image, in their order:
+// the findings of the selected severities only.
+func (o options) findingRows(findings []scanner.Finding, workloads string) []findingRow {
+	rows := make([]findingRow, 0, len(findings))
+	for _, finding := range findings {
+		if row := o.findingRow(finding, workloads); o.selected[row.severity] {
+			rows = append(rows, row)
+		}
+	}
+	slices.SortFunc(rows, compareFindings)
+	return rows
+}
+
+// suppressedRows returns the lines of suppressed.csv for one image, in the
+// order their findings would have in the file of the image. Findings of a
+// severity that is not selected are left out here too.
+func (o options) suppressedRows(suppressed []Suppressed, workloads, file string) [][]string {
+	rows := make([]suppressedRow, 0, len(suppressed))
+	for _, s := range suppressed {
+		finding := o.findingRow(s.Finding, workloads)
+		if !o.selected[finding.severity] {
+			continue
+		}
+		cells := make([]string, 0, len(suppressedHeader))
+		cells = append(cells, cleanCell(string(s.Status)), cleanCell(string(s.Justification)))
+		cells = append(cells, finding.cells...)
+		cells = append(cells, file, cleanCell(s.ImpactStatement))
+		rows = append(rows, suppressedRow{finding: finding, cells: cells})
+	}
+	slices.SortFunc(rows, func(a, b suppressedRow) int {
+		return cmp.Or(compareFindings(a.finding, b.finding), slices.Compare(a.cells, b.cells))
+	})
+
+	lines := make([][]string, 0, len(rows))
+	for _, row := range rows {
+		lines = append(lines, row.cells)
+	}
+	return lines
+}
+
+// findingRow turns a finding into a line. The severity and the fix state
+// are made one of the values of the format, and the kev column is filled
+// only when the engine has a known-exploited list.
+func (o options) findingRow(f scanner.Finding, workloads string) findingRow {
+	severity := scanner.ParseSeverity(string(f.Severity))
+
+	state := f.State
+	switch state {
+	case scanner.FixStateFixed, scanner.FixStateNotFixed, scanner.FixStateWontFix:
+	default:
+		state = scanner.FixStateUnknown
+	}
+
+	// The aliases are the other IDs of the finding, so its own ID is not one.
+	id := cleanCell(f.ID)
+	aliases := slices.DeleteFunc(slices.Clone(f.Aliases), func(alias string) bool {
+		return listEntry(alias) == listEntry(f.ID)
+	})
+
+	kev := ""
+	if o.knownExploited && f.KEV {
+		kev = kevMark
+	}
+
+	row := findingRow{severity: slices.Index(severities, severity)}
+	risk := formatNumber(f.Risk)
+	if risk != "" {
+		row.hasRisk = true
+		// The text was made by formatNumber, so it always parses.
+		row.risk, _ = strconv.ParseFloat(risk, 64)
+	}
+
+	row.cells = make([]string, len(findingHeader))
+	row.cells[colSeverity] = string(severity)
+	row.cells[colState] = string(state)
+	row.cells[colID] = id
+	row.cells[colAliases] = joinList(aliases)
+	row.cells[colPackage] = cleanCell(f.Package)
+	row.cells[colVersion] = cleanCell(f.Version)
+	row.cells[colFix] = joinList(f.Fix)
+	row.cells[colType] = cleanCell(f.Type)
+	row.cells[colEPSS] = formatNumber(f.EPSS)
+	row.cells[colKEV] = kev
+	row.cells[colRisk] = risk
+	row.cells[colLocation] = cleanCell(f.Location)
+	row.cells[colWorkloads] = workloads
+	return row
+}
+
+// compareFindings orders the lines of the file of an image. Findings with
+// a risk score come first, the highest score first. Findings without one,
+// which is all of them with Trivy, follow from critical down to unknown.
+// Within a score or a severity the order is by ID, package and version,
+// then by severity and by the other cells from left to right, so that two
+// lines that differ always have the same order.
+func compareFindings(a, b findingRow) int {
+	switch {
+	case a.hasRisk != b.hasRisk:
+		if a.hasRisk {
+			return -1
+		}
+		return 1
+	case a.hasRisk:
+		if c := cmp.Compare(b.risk, a.risk); c != 0 {
+			return c
+		}
+	default:
+		if c := cmp.Compare(a.severity, b.severity); c != 0 {
+			return c
+		}
+	}
+	return cmp.Or(
+		strings.Compare(a.cells[colID], b.cells[colID]),
+		strings.Compare(a.cells[colPackage], b.cells[colPackage]),
+		strings.Compare(a.cells[colVersion], b.cells[colVersion]),
+		cmp.Compare(a.severity, b.severity),
+		slices.Compare(a.cells, b.cells),
+	)
+}
+
+// cellsOf returns the cells of the lines, without their sort keys.
+func cellsOf(rows []findingRow) [][]string {
+	cells := make([][]string, 0, len(rows))
+	for _, row := range rows {
+		cells = append(cells, row.cells)
+	}
+	return cells
+}
+
+// formatNumber writes an EPSS probability or a risk score with at most two
+// decimals and no trailing zero: 1.6, 1.26, 12 and 0. A score that is
+// missing or not a number is written as nothing.
+func formatNumber(v *float64) string {
+	if v == nil || math.IsNaN(*v) || math.IsInf(*v, 0) {
+		return ""
+	}
+	s := strconv.FormatFloat(*v, 'f', 2, 64)
+	s = strings.TrimSuffix(strings.TrimRight(s, "0"), ".")
+	if s == "-0" {
+		return "0"
+	}
+	return s
+}

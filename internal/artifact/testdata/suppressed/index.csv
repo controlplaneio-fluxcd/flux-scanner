@@ -1,0 +1,3 @@
+file,image,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,error
+images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000,Deployment/cache,1,0,0,0,0,0,0,1,2,
+images/ghcr.io/nubis-weather/nubis/1679b085581f-linux-arm64.csv,ghcr.io/nubis-weather/nubis@sha256:1679b085581f0000000000000000000000000000000000000000000000000000,Deployment/nubis,0,0,0,0,0,0,0,0,2,

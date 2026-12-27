@@ -1,0 +1,2 @@
+vex,justification,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,impact_statement
+not_affected,,medium,wont-fix,CVE-2026-40003,,zlib,1.3,,,,,0.5,,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,"Line one, line ""two"""

@@ -1,0 +1,35 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: manager-role
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - fluxcd.controlplane.io
+  resources:
+  - vulnerabilityscans
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - fluxcd.controlplane.io
+  resources:
+  - vulnerabilityscans/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - fluxcd.controlplane.io
+  resources:
+  - vulnerabilityscans/status
+  verbs:
+  - get
+  - patch

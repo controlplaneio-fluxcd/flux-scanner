@@ -1,0 +1,216 @@
+# Copyright 2026 Stefan Prodan.
+# SPDX-License-Identifier: AGPL-3.0
+
+# Makefile for building, testing, and deploying the Flux Scanner controller.
+
+# Image URL to use for all building/pushing image targets
+IMG ?= ghcr.io/controlplaneio-fluxcd/flux-scanner:latest
+FLUX_SCANNER_DEV_VERSION?=0.0.0-$(shell git rev-parse --abbrev-ref HEAD)-$(shell git rev-parse --short HEAD)-$(shell date +%s)
+ENVTEST_K8S_VERSION = 1.37.0
+GO_TEST_ARGS ?=
+
+# Name of the local kind cluster the images are loaded into.
+KIND_CLUSTER ?= kind
+
+# Get the currently used golang install path
+# (in GOPATH/bin, unless GOBIN is set).
+ifeq (,$(shell go env GOBIN))
+GOBIN=$(shell go env GOPATH)/bin
+else
+GOBIN=$(shell go env GOBIN)
+endif
+
+# CONTAINER_TOOL defines the container tool to be used for building images.
+CONTAINER_TOOL ?= docker
+
+# Setting SHELL to bash allows bash commands to be executed by recipes.
+# Options are set to exit when a recipe line exits non-zero or a piped command fails.
+SHELL = /usr/bin/env bash -o pipefail
+.SHELLFLAGS = -ec
+
+# Delete the target of a recipe that fails, so that a partial download is not kept.
+.DELETE_ON_ERROR:
+
+# TODO(scanners): the repository will hold three Go modules, the root and one
+# per scanner under scanners/grype and scanners/trivy. When they are added,
+# the tidy, fmt, vet, fix and lint targets loop over the three modules, and
+# 'all' also runs the tests and builds of the two scanners.
+
+.PHONY: all
+all: test lint build ## Run all build and test targets.
+
+##@ Development
+
+# controller-gen walks into nested Go modules when given './...', unlike the
+# go command, so the paths name the directories of the root module.
+GENERATE_PATHS = ./api/...;./cmd/...;./internal/...
+
+.PHONY: generate
+generate: controller-gen ## Generate deep copies, CRDs and RBAC from API types.
+	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="$(GENERATE_PATHS)"
+	$(CONTROLLER_GEN) rbac:roleName=manager-role crd paths="$(GENERATE_PATHS)" output:crd:artifacts:config=config/crd/bases
+
+.PHONY: fix
+fix: ## Run go fix against code until it makes no changes.
+	@while :; do \
+		before=$$(git diff --no-ext-diff --no-color HEAD -- '*.go' | cksum); \
+		go fix ./...; \
+		after=$$(git diff --no-ext-diff --no-color HEAD -- '*.go' | cksum); \
+		if [ "$$before" = "$$after" ]; then break; fi; \
+	done
+
+.PHONY: fmt
+fmt: ## Run go fmt against code.
+	go fmt ./...
+
+.PHONY: vet
+vet: ## Run go vet against code.
+	go vet ./...
+
+.PHONY: tidy
+tidy: ## Run go mod tidy.
+	go mod tidy
+
+.PHONY: test
+test: tidy generate fmt vet envtest download-crd-deps ## Run all unit tests.
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./... -race $(GO_TEST_ARGS) -coverprofile cover.out
+
+.PHONY: lint
+lint: golangci-lint ## Run golangci linters.
+	$(GOLANGCI_LINT) run
+
+##@ Build
+
+.PHONY: build
+build: generate fmt vet ## Build the flux-scanner binary.
+	CGO_ENABLED=0 GOFIPS140=latest go build -ldflags="-s -w -X main.VERSION=$(FLUX_SCANNER_DEV_VERSION)" -o ./bin/flux-scanner ./cmd/controller/
+
+.PHONY: run
+run: generate fmt vet ## Run the flux-scanner controller locally.
+	CGO_ENABLED=0 GOFIPS140=latest go run ./cmd/controller/main.go --enable-leader-election=false
+
+.PHONY: docker-build
+docker-build: ## Build flux-scanner docker image.
+	$(CONTAINER_TOOL) build -t ${IMG} --build-arg VERSION=$(FLUX_SCANNER_DEV_VERSION) .
+
+# TODO(scanners): 'kind-load' builds and loads the three images
+# once the scanner images exist.
+.PHONY: kind-load
+kind-load: docker-build ## Build the flux-scanner docker image and load it into the local kind cluster.
+	kind load docker-image ${IMG} --name $(KIND_CLUSTER)
+
+# TODO(scanners): the Grype scanner targets are added with scanners/grype:
+# grype-test, grype-build, grype-docker-build.
+
+# TODO(scanners): the Trivy scanner targets are added with scanners/trivy:
+# trivy-test, trivy-build, trivy-docker-build.
+
+##@ Deployment
+
+ifndef ignore-not-found
+  ignore-not-found = false
+endif
+
+.PHONY: install
+install: generate kustomize ## Install CRDs into the K8s cluster specified in ~/.kube/config.
+	$(KUSTOMIZE) build config/crd | $(KUBECTL) apply -f -
+
+.PHONY: uninstall
+uninstall: generate kustomize ## Uninstall CRDs from the K8s cluster specified in ~/.kube/config.
+	$(KUSTOMIZE) build config/crd | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
+
+.PHONY: deploy
+deploy: generate kustomize ## Deploy flux-scanner to the K8s cluster specified in ~/.kube/config.
+	mkdir -p config/dev && cp config/default/* config/dev
+	cd config/dev && $(KUSTOMIZE) edit set image ghcr.io/controlplaneio-fluxcd/flux-scanner=${IMG}
+	$(KUSTOMIZE) build config/dev | $(KUBECTL) apply -f -
+	rm -rf config/dev
+
+.PHONY: undeploy
+undeploy: kustomize ## Delete flux-scanner from the K8s cluster specified in ~/.kube/config.
+	$(KUSTOMIZE) build config/default | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
+
+##@ Dependencies
+
+## Location to install dependencies to
+LOCALBIN ?= $(shell pwd)/bin
+$(LOCALBIN):
+	mkdir -p $(LOCALBIN)
+
+## Tool Binaries
+KUBECTL ?= kubectl
+KUSTOMIZE ?= $(LOCALBIN)/kustomize-$(KUSTOMIZE_VERSION)
+CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen-$(CONTROLLER_TOOLS_VERSION)
+ENVTEST ?= $(LOCALBIN)/setup-envtest-$(ENVTEST_VERSION)
+GOLANGCI_LINT = $(LOCALBIN)/golangci-lint-$(GOLANGCI_LINT_VERSION)
+
+## Tool Versions
+KUSTOMIZE_VERSION ?= v5.8.1
+CONTROLLER_TOOLS_VERSION ?= v0.21.0
+ENVTEST_VERSION ?= $(shell go list -m -f "{{ .Version }}" sigs.k8s.io/controller-runtime | awk -F'[v.]' '{printf "release-%d.%d", $$2, $$3}')
+GOLANGCI_LINT_VERSION ?= v2.15.0
+
+.PHONY: kustomize
+kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
+$(KUSTOMIZE): $(LOCALBIN)
+	$(call go-install-tool,$(KUSTOMIZE),sigs.k8s.io/kustomize/kustomize/v5,$(KUSTOMIZE_VERSION))
+
+.PHONY: controller-gen
+controller-gen: $(CONTROLLER_GEN) ## Download controller-gen locally if necessary.
+$(CONTROLLER_GEN): $(LOCALBIN)
+	$(call go-install-tool,$(CONTROLLER_GEN),sigs.k8s.io/controller-tools/cmd/controller-gen,$(CONTROLLER_TOOLS_VERSION))
+
+.PHONY: envtest
+envtest: $(ENVTEST) ## Download setup-envtest locally if necessary.
+$(ENVTEST): $(LOCALBIN)
+	$(call go-install-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest,$(ENVTEST_VERSION))
+
+.PHONY: golangci-lint
+golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
+$(GOLANGCI_LINT): $(LOCALBIN)
+	$(call go-install-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
+
+## CRDs of source-controller, downloaded for the tests at the version
+## of the source-controller API in go.mod.
+SOURCE_VER ?= $(shell go list -m -f "{{ .Version }}" github.com/fluxcd/source-controller/api)
+# Pseudo-versions are not valid git refs, so resolve the commit hash suffix
+# for the raw GitHub URLs. Release tags are used as-is.
+SOURCE_REF ?= $(shell echo $(SOURCE_VER) | sed -E 's/.*-([0-9a-f]{12})$$/\1/')
+SOURCE_CRD_VER = $(LOCALBIN)/.src-crd-$(SOURCE_VER)
+EA_CRD ?= config/crd/bases/externalartifacts.yaml
+
+# Record the version of the source-controller CRDs, so that
+# a change of the version in go.mod downloads them again.
+$(SOURCE_CRD_VER): | $(LOCALBIN)
+	rm -f $(LOCALBIN)/.src-crd-*
+	touch $(SOURCE_CRD_VER)
+
+$(EA_CRD): $(SOURCE_CRD_VER)
+	curl -sSfL https://raw.githubusercontent.com/fluxcd/source-controller/$(SOURCE_REF)/config/crd/bases/source.toolkit.fluxcd.io_externalartifacts.yaml -o $(EA_CRD)
+
+.PHONY: download-crd-deps
+download-crd-deps: $(EA_CRD) ## Download the CRDs the controller tests depend on.
+
+.PHONY: cleanup-crd-deps
+cleanup-crd-deps: ## Delete the downloaded CRDs.
+	rm -f $(EA_CRD) $(LOCALBIN)/.src-crd-*
+
+# go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
+# $1 - target path with name of binary (ideally with version)
+# $2 - package url which can be installed
+# $3 - specific version of package
+define go-install-tool
+@[ -f $(1) ] || { \
+set -e; \
+package=$(2)@$(3) ;\
+echo "Downloading $${package}" ;\
+GOBIN=$(LOCALBIN) go install $${package} ;\
+mv "$$(echo "$(1)" | sed "s/-$(3)$$//")" $(1) ;\
+}
+endef
+
+##@ General
+
+.PHONY: help
+help: ## Display this help.
+	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z_0-9-]+:.*?##/ { printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2 } /^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } ' $(MAKEFILE_LIST)
