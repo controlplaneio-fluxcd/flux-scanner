@@ -15,6 +15,11 @@ and patch the affected workloads.
 - Identify distribution releases past their end of life.
 - Choose Grype or Trivy as the scanner engine.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/agent-scan-results-dark.png">
+  <img alt="An AI agent greps CVEs through the Flux MCP Server, which reads the scan status from the app namespace and the CSV findings from Flux Scanner; Flux Scanner creates an SBOM Job per image, passes the SBOMs to the Grype or Trivy engine and publishes the result in the app namespace" src="docs/diagrams/agent-scan-results.png">
+</picture>
+
 ## Get started
 
 Flux Scanner requires Flux v2.8 or later and one scanner engine: Grype or Trivy.

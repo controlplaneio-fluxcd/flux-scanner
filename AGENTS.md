@@ -89,7 +89,8 @@ The controller and the scanner work together as follows:
 │   ├── samples/      # Example VulnerabilityScan
 │   └── testdata/     # Manifests used by the tests
 ├── docs/
-│   └── api/v1/       # API documentation, one file per CRD, and the artifact format
+│   ├── api/v1/       # API documentation, one file per CRD, and the artifact format
+│   └── diagrams/     # Diagrams of the README, HTML source with light and dark PNG renders
 ├── hack/             # License header for the generated Go files
 ├── .github/          # CI workflows
 ├── Dockerfile        # Container image for the controller
