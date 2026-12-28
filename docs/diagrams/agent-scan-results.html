@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CVE triage with Flux Scanner</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600&family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --paper:      #f5f5f5;
+      --paper-2:    #ffffff;
+      --ink:        #2d3142;
+      --ink-rgb:    45,49,66;
+      --muted:      #4f5d75;
+      --muted-rgb:  79,93,117;
+      --soft:       #7a8399;
+      --accent:     #eb6c36;
+      --accent-rgb: 235,108,54;
+      --link:       #2e5aa8;
+      --color-paper:  var(--paper);
+      --color-ink:    var(--ink);
+      --color-muted:  var(--muted);
+      --color-accent: var(--accent);
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', serif;
+      --font-title:    'Inter', system-ui, sans-serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+    :root:has(#theme:checked),
+    :root:has(#dark:target) {
+      --paper:      #2d3142;
+      --paper-2:    #393e53;
+      --ink:        #f5f5f5;
+      --ink-rgb:    245,245,245;
+      --muted:      #bfc0c0;
+      --muted-rgb:  191,192,192;
+      --soft:       #8e98ac;
+      --accent:     #f08a59;
+      --accent-rgb: 240,138,89;
+      --link:       #6a95d8;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      display: flex;
+      justify-content: center;
+      padding: 1.25rem 1.5rem 1rem;
+    }
+
+    .frame { width: 100%; max-width: 1080px; position: relative; }
+
+    .theme-toggle {
+      position: absolute;
+      top: 0;
+      right: 0;
+      opacity: 0;
+      transition: opacity 120ms ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      cursor: pointer;
+      user-select: none;
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+    }
+    .frame:hover .theme-toggle, .theme-toggle:focus-within { opacity: 1; }
+    @media print { .theme-toggle { display: none; } }
+    .theme-toggle input { position: absolute; opacity: 0; width: 0; height: 0; }
+    .theme-toggle .track {
+      width: 28px;
+      height: 16px;
+      border-radius: 8px;
+      border: 1px solid rgba(var(--ink-rgb), 0.30);
+      background: rgba(var(--ink-rgb), 0.05);
+      position: relative;
+      transition: background 120ms ease;
+    }
+    .theme-toggle .track::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--color-muted);
+      transition: transform 120ms ease;
+    }
+    .theme-toggle input:checked + .track { background: rgba(var(--accent-rgb), 0.15); border-color: var(--accent); }
+    .theme-toggle input:checked + .track::after { transform: translateX(12px); background: var(--accent); }
+    .theme-toggle input:focus-visible + .track { outline: 2px solid var(--link); outline-offset: 2px; }
+
+    h1 {
+      font-family: var(--font-title);
+      font-size: 1.375rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+      color: var(--color-ink);
+      margin-bottom: 1rem;
+    }
+
+    svg { width: 100%; min-width: 952px; display: block; }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <span id="dark" hidden></span>
+    <label class="theme-toggle"><input type="checkbox" id="theme"><span class="track"></span><span>Dark</span></label>
+    <h1>CVE triage with Flux Scanner</h1>
+
+    <svg viewBox="16 16 952 344" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="CVE triage with Flux Scanner" aria-describedby="agent-scan-results-desc">
+      <desc id="agent-scan-results-desc">The AI agent searches the findings with the grep option of the Flux MCP Server tool read_flux_artifact_files. The MCP Server reads the VulnerabilityScan and the ExternalArtifact of the app namespace through the Kubernetes API, and downloads the CSV findings from Flux Scanner over HTTP. Flux Scanner watches the pods of the namespace and creates one SBOM Job per image. The Job pulls the image from its registry and uploads the SBOM to Flux Scanner, which passes it to the scanner engine, Grype or Trivy. The engine matches the packages against its vulnerability database, checks for a newer database every two hours and scans the stored SBOMs again without pulling the images. Flux Scanner publishes the findings as an ExternalArtifact in the app namespace.</desc>
+      <defs>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="var(--muted)"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="var(--link)"/></marker>
+      </defs>
+
+      <rect x="16" y="16" width="952" height="344" fill="var(--paper)"/>
+
+      <!-- ===== Arrows ===== -->
+      <!-- AI agent -> MCP Server -->
+      <path d="M184,160 H288" fill="none" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
+      <!-- MCP Server -> app namespace -->
+      <path d="M364,128 V72 Q364,64 372,64 H544" fill="none" stroke="var(--muted)" stroke-dasharray="4,3" marker-end="url(#arrow)" stroke-width="1.2"/>
+      <!-- MCP Server -> Flux Scanner -->
+      <path d="M440,160 H544" fill="none" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
+      <!-- Flux Scanner -> app namespace -->
+      <path d="M620,128 V96" fill="none" stroke="var(--muted)" stroke-dasharray="4,3" marker-end="url(#arrow)" stroke-width="1.2"/>
+      <!-- Flux Scanner -> scanner engine -->
+      <path d="M696,160 H800" fill="none" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
+      <!-- Scanner engine -> vulnerability database -->
+      <path d="M876,128 V96" fill="none" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
+      <!-- Flux Scanner -> SBOM Job -->
+      <path d="M596,192 V224" fill="none" stroke="var(--muted)" stroke-dasharray="4,3" marker-end="url(#arrow)" stroke-width="1.2"/>
+      <!-- SBOM Job -> Flux Scanner -->
+      <path d="M644,224 V192" fill="none" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
+      <!-- SBOM Job -> registry -->
+      <path d="M696,256 H800" fill="none" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
+
+      <!-- ===== Arrow labels ===== -->
+      <rect x="205" y="140" width="62" height="12" rx="2" fill="var(--paper)"/>
+      <text x="236" y="149" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">GREP CVES</text>
+      <rect x="418" y="44" width="72" height="12" rx="2" fill="var(--paper)"/>
+      <text x="454" y="53" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">SCAN STATUS</text>
+      <rect x="453" y="140" width="78" height="12" rx="2" fill="var(--paper)"/>
+      <text x="492" y="149" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CSV FINDINGS</text>
+      <rect x="622" y="106" width="90" height="12" rx="2" fill="var(--paper)"/>
+      <text x="628" y="115" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="start" letter-spacing="0.08em">SCAN + PUBLISH</text>
+      <rect x="731" y="140" width="34" height="12" rx="2" fill="var(--paper)"/>
+      <text x="748" y="149" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">SBOM</text>
+      <rect x="878" y="106" width="50" height="12" rx="2" fill="var(--paper)"/>
+      <text x="884" y="115" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="start" letter-spacing="0.08em">UPDATES</text>
+      <rect x="548" y="202" width="46" height="12" rx="2" fill="var(--paper)"/>
+      <text x="588" y="211" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.08em">CREATE</text>
+      <rect x="646" y="202" width="72" height="12" rx="2" fill="var(--paper)"/>
+      <text x="652" y="211" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="start" letter-spacing="0.08em">UPLOAD SBOM</text>
+      <rect x="731" y="236" width="34" height="12" rx="2" fill="var(--paper)"/>
+      <text x="748" y="245" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">PULL</text>
+
+      <!-- ===== Nodes ===== -->
+      <!-- AI agent -->
+      <rect x="32" y="128" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="32" y="128" width="152" height="64" rx="6" fill="rgba(var(--ink-rgb),0.06)" stroke="rgba(var(--ink-rgb),0.28)" stroke-width="1"/>
+      <text x="108" y="158" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">AI agent</text>
+      <text x="108" y="174" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">triages CVEs</text>
+      <!-- Flux MCP Server -->
+      <rect x="288" y="128" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="288" y="128" width="152" height="64" rx="6" fill="var(--paper-2)" stroke="var(--ink)" stroke-width="1"/>
+      <text x="364" y="158" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Flux MCP Server</text>
+      <text x="364" y="174" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">read_flux_artifact_files</text>
+      <!-- Flux Scanner -->
+      <rect x="544" y="128" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="544" y="128" width="152" height="64" rx="6" fill="rgba(var(--accent-rgb),0.08)" stroke="var(--accent)" stroke-width="1"/>
+      <text x="620" y="158" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Flux Scanner</text>
+      <text x="620" y="174" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">controller</text>
+      <!-- Scanner engine -->
+      <rect x="800" y="128" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="800" y="128" width="152" height="64" rx="6" fill="var(--paper-2)" stroke="var(--ink)" stroke-width="1"/>
+      <text x="876" y="158" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Scanner engine</text>
+      <text x="876" y="174" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Grype or Trivy</text>
+      <!-- App namespace -->
+      <rect x="544" y="32" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="544" y="32" width="152" height="64" rx="6" fill="rgba(var(--ink-rgb),0.06)" stroke="rgba(var(--ink-rgb),0.28)" stroke-width="1"/>
+      <text x="620" y="62" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">App namespace</text>
+      <text x="620" y="78" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">pods, VulnerabilityScan</text>
+      <!-- Vulnerability database -->
+      <rect x="800" y="32" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="800" y="32" width="152" height="64" rx="6" fill="rgba(var(--ink-rgb),0.06)" stroke="rgba(var(--ink-rgb),0.28)" stroke-width="1"/>
+      <text x="876" y="62" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Vulnerability database</text>
+      <text x="876" y="78" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">checked every 2h</text>
+      <!-- SBOM Job -->
+      <rect x="544" y="224" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="544" y="224" width="152" height="64" rx="6" fill="var(--paper-2)" stroke="var(--ink)" stroke-width="1"/>
+      <text x="620" y="254" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">SBOM Job</text>
+      <text x="620" y="270" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">one per image</text>
+      <!-- Container registry -->
+      <rect x="800" y="224" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="800" y="224" width="152" height="64" rx="6" fill="rgba(var(--ink-rgb),0.06)" stroke="rgba(var(--ink-rgb),0.28)" stroke-width="1"/>
+      <text x="876" y="254" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Container registry</text>
+      <text x="876" y="270" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">app images</text>
+
+      <!-- ===== Legend ===== -->
+      <line x1="32" y1="320" x2="952" y2="320" stroke="rgba(var(--ink-rgb),0.10)" stroke-width="0.8"/>
+      <line x1="32" y1="341" x2="60" y2="341" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
+      <text x="68" y="344" fill="var(--muted)" font-size="8.5" font-family="'Geist', sans-serif">HTTP or HTTPS</text>
+      <line x1="150" y1="341" x2="178" y2="341" stroke="var(--muted)" stroke-dasharray="4,3" marker-end="url(#arrow)" stroke-width="1.2"/>
+      <text x="186" y="344" fill="var(--muted)" font-size="8.5" font-family="'Geist', sans-serif">Kubernetes API</text>
+      <rect x="268" y="336" width="14" height="10" rx="2" fill="var(--paper-2)" stroke="var(--ink)" stroke-width="1"/>
+      <text x="288" y="344" fill="var(--muted)" font-size="8.5" font-family="'Geist', sans-serif">Flux component</text>
+    </svg>
+  </div>
+</body>
+</html>
