@@ -71,6 +71,11 @@ func CompressedSBOM(image string, platform scanner.Platform) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return compressSBOM(data)
+}
+
+// compressSBOM encodes an SBOM as a Job sends it.
+func compressSBOM(data []byte) ([]byte, error) {
 	var compressed bytes.Buffer
 	if err := store.Compress(&compressed, bytes.NewReader(data)); err != nil {
 		return nil, err
@@ -191,32 +196,43 @@ func Start(t testing.TB, opts ...Option) *Scanner {
 	return s
 }
 
-// open opens the store and starts a server on it.
+// open starts a server on the scanner's volume and installs it for requests.
 func (s *Scanner) open() {
 	s.t.Helper()
 	var engine scanner.Engine = s.Engine
 	if s.config.javaIndex {
 		engine = JavaEngine{Engine: s.Engine}
 	}
-	st, err := store.Open(s.Dir, s.Engine.Info().Name)
+	srv, st := StartServer(s.t, s.Dir, engine, s.Clock.Now, s.config.options...)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.server, s.store = srv, st
+}
+
+// StartServer opens a store and starts a server with the given test engine
+// and clock. The caller closes the server and then the store.
+func StartServer(t testing.TB, dir string, engine scanner.Engine, now func() time.Time,
+	configure ...func(*server.Options)) (*server.Server, *store.Store) {
+	t.Helper()
+	st, err := store.Open(dir, engine.Info().Name)
 	if err != nil {
-		s.t.Fatalf("failed to open the store: %v", err)
+		t.Fatalf("failed to open the store: %v", err)
 	}
-	options := server.Options{Engine: engine, Store: st, Now: s.Clock.Now}
-	for _, fn := range s.config.options {
+	options := server.Options{Engine: engine, Store: st, Now: now}
+	for _, fn := range configure {
 		fn(&options)
 	}
 	srv, err := server.New(options)
 	if err != nil {
-		s.t.Fatalf("failed to create the server: %v", err)
+		_ = st.Close()
+		t.Fatalf("failed to create the server: %v", err)
 	}
 	if err := srv.Start(context.Background()); err != nil {
-		s.t.Fatalf("failed to start the server: %v", err)
+		srv.Close()
+		_ = st.Close()
+		t.Fatalf("failed to start the server: %v", err)
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.server, s.store = srv, st
+	return srv, st
 }
 
 // close stops the server and closes the store.
@@ -269,18 +285,28 @@ func (s *Scanner) Upload(image string, platform scanner.Platform) scanner.ImageK
 	if err != nil {
 		s.t.Fatalf("failed to make the SBOM of %s: %v", image, err)
 	}
-	info := s.Engine.Info()
-	err = s.Client.PutSBOM(context.Background(), client.Upload{
-		Image:    key,
-		Engine:   info.Name,
-		Revision: info.SBOMRevision,
-		Size:     int64(len(sbom)),
-	}, bytes.NewReader(sbom))
-	if err != nil {
+	if err := putCompressedSBOM(s.Client, key, s.Engine.Info(), sbom); err != nil {
 		s.t.Fatalf("failed to upload the SBOM of %s: %v", image, err)
 	}
 	s.Wait()
 	return key
+}
+
+// UploadSBOM compresses a real engine's SBOM and sends it as a Job would.
+// The caller decides when to wait for the scan.
+func UploadSBOM(c *client.Client, key scanner.ImageKey, info scanner.EngineInfo, data []byte) error {
+	compressed, err := compressSBOM(data)
+	if err != nil {
+		return err
+	}
+	return putCompressedSBOM(c, key, info, compressed)
+}
+
+// putCompressedSBOM uploads an SBOM with its engine, revision and wire size.
+func putCompressedSBOM(c *client.Client, key scanner.ImageKey, info scanner.EngineInfo, body []byte) error {
+	return c.PutSBOM(context.Background(), client.Upload{
+		Image: key, Engine: info.Name, Revision: info.SBOMRevision, Size: int64(len(body)),
+	}, bytes.NewReader(body))
 }
 
 // Wait returns when no scan waits or runs.

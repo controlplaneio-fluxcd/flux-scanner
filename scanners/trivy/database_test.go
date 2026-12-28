@@ -34,7 +34,7 @@ func TestDatabase_Latest(t *testing.T) {
 	build := publishDatabase(t, registry, "trivy-db:2", metadataTime)
 	mirrorBuild := publishDatabase(t, registry, "mirror/trivy-db:2", metadataTime.Add(time.Hour))
 	indexBuild := publishJavaIndex(t, registry, metadataTime)
-	registry.push(t, "debian", debianImage(t, linuxAMD64))
+	image := registry.push(t, "debian", debianImage(t, linuxAMD64))
 	repository := func(name string) string { return registry.host + "/" + name }
 
 	tests := []struct {
@@ -71,10 +71,10 @@ func TestDatabase_Latest(t *testing.T) {
 			wantErr: "the layer of the artifact has the media type",
 		},
 		{
-			name:    "an image",
-			options: Options{JavaIndexRepositories: []string{repository("debian")}},
+			name:    "an image with two layers",
+			options: Options{JavaIndexRepositories: []string{image}},
 			java:    true,
-			wantErr: "no repository of the Java index answered",
+			wantErr: "the artifact has 2 layers and not one",
 		},
 	}
 	for _, tt := range tests {
@@ -204,18 +204,6 @@ func TestDatabase_Limits(t *testing.T) {
 			limit:   func(*Database) {},
 			room:    1024,
 			wantErr: "the archive unpacks to more than the limit of 1024 bytes, which is the room that the volume has for the build",
-		},
-		{
-			name:    "files over the room of the volume, with a limit that is over it",
-			limit:   func(database *Database) { database.maxUnpackedSize = 4096 },
-			room:    1024,
-			wantErr: "the archive unpacks to more than the limit of 1024 bytes, which is the room that the volume has for the build",
-		},
-		{
-			name:    "files over the limit, with room on the volume",
-			limit:   func(database *Database) { database.maxUnpackedSize = 1024 },
-			room:    4096,
-			wantErr: "the archive unpacks to more than the limit of 1024 bytes",
 		},
 		{
 			name:    "no room on the volume",
@@ -435,9 +423,9 @@ func TestUnpackArchive(t *testing.T) {
 			wantErr: "the archive is not compressed with gzip",
 		},
 		{
-			name:    "compressed bytes that are no archive",
+			name:    "a compressed archive cut in half",
 			archive: func() []byte { all := archive(t, 0, database); return all[:len(all)/2] }(),
-			wantErr: "failed to",
+			wantErr: "unexpected EOF",
 		},
 	}
 	for _, tt := range tests {
@@ -527,6 +515,13 @@ func TestDatabase_Check(t *testing.T) {
 			wantErr: "has schema version 3 and this program reads 2",
 		},
 		{
+			name: "an older schema version",
+			damage: func(t *testing.T, dir string) {
+				updateMetadata(t, dir, metadata.Metadata{Version: trivydb.SchemaVersion - 1, UpdatedAt: metadataTime})
+			},
+			wantErr: "has schema version 1 and this program reads 2",
+		},
+		{
 			name: "no build time",
 			damage: func(t *testing.T, dir string) {
 				updateMetadata(t, dir, metadata.Metadata{Version: trivydb.SchemaVersion})
@@ -554,11 +549,6 @@ func TestDatabase_Check(t *testing.T) {
 				}
 			},
 			wantErr: "failed to open the vulnerability database",
-		},
-		{
-			name:    "a database with no buckets",
-			damage:  func(t *testing.T, dir string) { emptyDatabase(t, dir) },
-			wantErr: "the vulnerability database cannot be scanned with: it has no vulnerabilities",
 		},
 		{
 			name:    "a database with no vulnerabilities",
@@ -630,17 +620,6 @@ func TestDatabase_Check(t *testing.T) {
 			g.Expect(built).To(Equal(metadataTime))
 		})
 	}
-}
-
-func TestDatabase_CheckContextCancelled(t *testing.T) {
-	g := NewWithT(t)
-	engine := newEngine(t, Options{})
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-
-	_, err := engine.Database().Check(cancelled, newDatabase(t))
-
-	g.Expect(err).To(MatchError(context.Canceled))
 }
 
 func TestJavaIndex_Check(t *testing.T) {

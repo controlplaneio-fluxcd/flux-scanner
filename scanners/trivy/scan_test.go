@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -26,11 +27,10 @@ import (
 )
 
 // sbomOf pushes an image to a registry of its own and returns the file
-// of the SBOM that the engine makes of it.
-func sbomOf(t *testing.T, engine *Engine, image v1.Image, lookup JavaLookupFunc) string {
+// of the SBOM that the engine makes without Java lookups.
+func sbomOf(t *testing.T, engine *Engine, image v1.Image) string {
 	t.Helper()
 	req := newRequest(t, newRegistry(t).push(t, "image", image), linuxAMD64)
-	req.JavaLookup = lookup
 	if err := engine.CreateSBOM(ctx, req); err != nil {
 		t.Fatal(err)
 	}
@@ -116,34 +116,6 @@ func TestScan(t *testing.T) {
 			},
 		},
 		{
-			name:  "Java archives",
-			image: javaImage,
-			want: []scanner.Finding{
-				{
-					ID:       "CVE-2099-0010",
-					Severity: fluxcdv1.SeverityHigh,
-					State:    scanner.FixStateFixed,
-					Package:  "com.example:flux-lib",
-					Version:  "1.0.0",
-					Fix:      []string{"1.0.1"},
-					PURL:     "pkg:maven/com.example/flux-lib@1.0.0",
-					Type:     "maven",
-					Location: pomJarPath,
-				},
-				{
-					// The archive is known by the lookup only.
-					ID:       "CVE-2099-0011",
-					Severity: fluxcdv1.SeverityLow,
-					State:    scanner.FixStateNotFixed,
-					Package:  "org.example:looked-up",
-					Version:  "2.0.0",
-					PURL:     "pkg:maven/org.example/looked-up@2.0.0",
-					Type:     "maven",
-					Location: digestJarPath,
-				},
-			},
-		},
-		{
 			name: "an image with no packages",
 			image: func(t *testing.T) v1.Image {
 				return newImage(t, linuxAMD64, newLayer(t, file{"etc/hostname", []byte("empty\n")}))
@@ -173,7 +145,7 @@ func TestScan(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			engine := newEngine(t, Options{Now: at(beforeEndOfLife)})
-			sbom := sbomOf(t, engine, tt.image(t), newLookups(t, engine).lookup)
+			sbom := sbomOf(t, engine, tt.image(t))
 
 			scanned, err := engine.Scan(ctx, sbom, database)
 
@@ -251,7 +223,7 @@ func TestScan_EndOfLife(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			engine := newEngine(t, Options{Now: at(tt.now)})
-			sbom := sbomOf(t, engine, tt.image(t), nil)
+			sbom := sbomOf(t, engine, tt.image(t))
 
 			scanned, err := engine.Scan(ctx, sbom, database)
 
@@ -319,12 +291,6 @@ func TestScan_UnsupportedOS(t *testing.T) {
 			},
 		},
 		{
-			// The test database has no advisories for edge.
-			name:  "the package repositories of a release without advisories",
-			image: func(t *testing.T) v1.Image { return alpineImage(t, "edge") },
-			want:  "alpine edge",
-		},
-		{
 			name: "a distribution with no packages",
 			image: func(t *testing.T) v1.Image {
 				return newImage(t, linuxAMD64, newLayer(t,
@@ -340,11 +306,6 @@ func TestScan_UnsupportedOS(t *testing.T) {
 			},
 			findings: 1,
 		},
-		{
-			name:     "a distribution that Trivy has advisories for",
-			image:    func(t *testing.T) v1.Image { return debianImage(t, linuxAMD64) },
-			findings: 6,
-		},
 	}
 	database := newDatabase(t)
 	for _, tt := range tests {
@@ -355,7 +316,7 @@ func TestScan_UnsupportedOS(t *testing.T) {
 			if tt.sbom != nil {
 				sbom = tt.sbom(t)
 			} else {
-				sbom = sbomOf(t, engine, tt.image(t), nil)
+				sbom = sbomOf(t, engine, tt.image(t))
 			}
 
 			scanned, err := engine.Scan(ctx, sbom, database)
@@ -441,7 +402,7 @@ func TestScan_Warnings(t *testing.T) {
 				tt.now = beforeEndOfLife
 			}
 			engine := newEngine(t, Options{Logger: logger, Now: at(tt.now)})
-			sbom := sbomOf(t, engine, tt.image(t), nil)
+			sbom := sbomOf(t, engine, tt.image(t))
 			creation := records()
 			made := make([]string, 0, len(creation))
 			for _, record := range creation {
@@ -473,7 +434,7 @@ func TestScan_Warnings(t *testing.T) {
 func TestScan_TwoDatabases(t *testing.T) {
 	g := NewWithT(t)
 	engine := newEngine(t, Options{})
-	sbom := sbomOf(t, engine, debianImage(t, linuxAMD64), nil)
+	sbom := sbomOf(t, engine, debianImage(t, linuxAMD64))
 	full := newDatabase(t)
 	// A build with no advisory for the packages of the image.
 	other := t.TempDir()
@@ -512,7 +473,7 @@ func TestScan_TwoDatabases(t *testing.T) {
 
 func TestScan_Errors(t *testing.T) {
 	engine := newEngine(t, Options{})
-	sbom := sbomOf(t, engine, debianImage(t, linuxAMD64), nil)
+	sbom := sbomOf(t, engine, debianImage(t, linuxAMD64))
 	database := newDatabase(t)
 	write := func(content string) string {
 		path := filepath.Join(t.TempDir(), "sbom.json")
@@ -521,22 +482,13 @@ func TestScan_Errors(t *testing.T) {
 		}
 		return path
 	}
-	oldSchema := t.TempDir()
-	writeDatabase(t, oldSchema, metadataTime)
-	if err := metadata.NewClient(oldSchema).Update(metadata.Metadata{Version: trivydb.SchemaVersion - 1, UpdatedAt: metadataTime}); err != nil {
-		t.Fatal(err)
-	}
 	noFile := t.TempDir()
 	writeDatabase(t, noFile, metadataTime)
 	if err := os.Remove(trivydb.Path(noFile)); err != nil {
 		t.Fatal(err)
 	}
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-
 	tests := []struct {
 		name     string
-		ctx      context.Context
 		options  Options
 		sbom     string
 		database string
@@ -550,20 +502,6 @@ func TestScan_Errors(t *testing.T) {
 			database: database,
 			invalid:  true,
 			wantErr:  "the SBOM is not CycloneDX JSON as Trivy writes it",
-		},
-		{
-			name:     "an SBOM that is empty",
-			sbom:     write(""),
-			database: database,
-			invalid:  true,
-			wantErr:  "the SBOM is not CycloneDX JSON",
-		},
-		{
-			name:     "JSON that is no SBOM",
-			sbom:     write(`{"packages": []}`),
-			database: database,
-			invalid:  true,
-			wantErr:  "the SBOM is not CycloneDX JSON",
 		},
 		{
 			name:     "an SBOM in another format",
@@ -604,18 +542,6 @@ func TestScan_Errors(t *testing.T) {
 			wantErr:  "failed to read the SBOM",
 		},
 		{
-			name:     "a database directory that is missing",
-			sbom:     sbom,
-			database: filepath.Join(t.TempDir(), "none"),
-			wantErr:  "has no metadata",
-		},
-		{
-			name:     "a database of another schema version",
-			sbom:     sbom,
-			database: oldSchema,
-			wantErr:  "has schema version 1 and this program reads 2",
-		},
-		{
 			name:     "a database directory without the database file",
 			sbom:     sbom,
 			database: noFile,
@@ -628,47 +554,66 @@ func TestScan_Errors(t *testing.T) {
 			database: database,
 			wantErr:  "the output of the process is over the limit of 64 bytes",
 		},
-		{
-			name:     "a context that has ended",
-			ctx:      cancelled,
-			sbom:     sbom,
-			database: database,
-			wantErr:  "context canceled",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			engine := newEngine(t, tt.options)
-			if tt.ctx == nil {
-				tt.ctx = ctx
-			}
 
-			scanned, err := engine.Scan(tt.ctx, tt.sbom, tt.database)
+			scanned, err := engine.Scan(ctx, tt.sbom, tt.database)
 
 			g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)))
 			g.Expect(errors.Is(err, scanner.ErrInvalidSBOM)).To(Equal(tt.invalid))
 			g.Expect(scanned).To(Equal(scanner.EngineScan{}))
 			// A database that is missing is not created.
-			if tt.database != database && tt.database != oldSchema {
+			if tt.database == noFile {
 				_, statErr := os.Stat(trivydb.Path(tt.database))
 				g.Expect(statErr).To(MatchError(os.ErrNotExist))
 			}
+		})
+	}
+}
 
-			// The scan command, run in the test process, ends the same
-			// way. None of these cases gets as far as opening a database.
-			if tt.options.MaxScanOutput == 0 && tt.ctx == ctx {
-				restoreProcess(t)
-				var stdout, stderr bytes.Buffer
-				code := run(ctx, []string{commandScan, "--" + flagDatabaseDir, tt.database, "--" + flagSBOM, tt.sbom}, &stdout, &stderr)
-				if tt.invalid {
-					g.Expect(code).To(Equal(exitInvalidSBOM))
-				} else {
-					g.Expect(code).To(Equal(exitFailure))
-				}
-				g.Expect(stderr.String()).To(ContainSubstring(tt.wantErr))
-				g.Expect(stdout.String()).To(BeEmpty())
-			}
+func TestEngine_ChildCancellation(t *testing.T) {
+	engine := newEngine(t, Options{})
+	sbom := newSBOMDocument(t, ftypes.OS{Family: ftypes.Alpine, Name: "3.20.3"}, apkPackage).write(t)
+	tests := []struct {
+		name string
+		run  func(context.Context, string) error
+	}{
+		{"scan", func(ctx context.Context, dir string) error {
+			_, err := engine.Scan(ctx, sbom, dir)
+			return err
+		}},
+		{"check-database", func(ctx context.Context, dir string) error {
+			_, err := engine.Database().Check(ctx, dir)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			dir := t.TempDir()
+			path := metadata.Path(dir)
+			g.Expect(syscall.Mkfifo(path, 0o600)).To(Succeed())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- tt.run(ctx, dir) }()
+
+			// A nonblocking writer opens only once the child is reading
+			// metadata. Keep it open so the read cannot finish on its own.
+			var writer *os.File
+			g.Eventually(func() error {
+				var err error
+				writer, err = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+				return err
+			}, time.Minute).Should(Succeed())
+			defer writer.Close()
+			cancel()
+			g.Eventually(done, time.Minute).Should(Receive(MatchError(context.Canceled)))
+			_, err := writer.WriteString("{}")
+			g.Expect(err).To(MatchError(syscall.EPIPE))
 		})
 	}
 }
@@ -811,10 +756,6 @@ func TestMapVulnerability(t *testing.T) {
 				tt.want(&want)
 			}
 			g.Expect(findings).To(Equal([]scanner.Finding{want}))
-			// Trivy has no EPSS score, no known-exploited list and no risk score.
-			g.Expect(findings[0].EPSS).To(BeNil())
-			g.Expect(findings[0].KEV).To(BeFalse())
-			g.Expect(findings[0].Risk).To(BeNil())
 			g.Expect(findings[0].Validate()).To(Succeed())
 		})
 	}

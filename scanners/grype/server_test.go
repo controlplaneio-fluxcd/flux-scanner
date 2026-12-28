@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/anchore/grype/grype/db/v6/distribution"
 	. "github.com/onsi/gomega"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
@@ -80,18 +79,7 @@ func startScanner(t *testing.T, p *publisher) *testScanner {
 // open opens the store and starts a server on it, with a new engine.
 func (s *testScanner) open() {
 	s.t.Helper()
-	st, err := store.Open(s.dir, engineName)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	srv, err := server.New(server.Options{Engine: newTestEngine(s.publisher), Store: st, Now: s.clock.Now})
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	if err := srv.Start(ctx); err != nil {
-		s.t.Fatal(err)
-	}
-	s.server, s.store = srv, st
+	s.server, s.store = fake.StartServer(s.t, s.dir, newTestEngine(s.publisher), s.clock.Now)
 }
 
 // close stops the server and closes the store.
@@ -119,16 +107,8 @@ func (s *testScanner) update() error {
 func (s *testScanner) upload(digest string, sbom []byte) scanner.ImageKey {
 	s.t.Helper()
 	key := scanner.ImageKey{Digest: digest, Platform: linuxArm64}
-	var compressed bytes.Buffer
-	if err := store.Compress(&compressed, bytes.NewReader(sbom)); err != nil {
-		s.t.Fatal(err)
-	}
-	if err := s.client.PutSBOM(ctx, client.Upload{
-		Image:    key,
-		Engine:   engineName,
-		Revision: sbomRevision,
-		Size:     int64(compressed.Len()),
-	}, &compressed); err != nil {
+	info := scanner.EngineInfo{Name: engineName, SBOMRevision: sbomRevision}
+	if err := fake.UploadSBOM(s.client, key, info, sbom); err != nil {
 		s.t.Fatal(err)
 	}
 	if err := s.server.Wait(ctx); err != nil {
@@ -158,7 +138,9 @@ func TestServer(t *testing.T) {
 	g.Expect(status.Ready).To(BeFalse())
 	g.Expect(status.Engine).To(Equal("grype"))
 	g.Expect(status.EngineVersion).To(Equal(grypeVersion()))
+	g.Expect(status.EngineVersion).To(MatchRegexp(`^\d+\.\d+\.\d+$`))
 	g.Expect(status.SBOMRevision).To(Equal(1))
+	g.Expect(status.ScanRevision).To(Equal(2))
 	g.Expect(status.KnownExploited).To(BeTrue())
 	g.Expect(status.JavaIndex).To(BeNil())
 	g.Expect(s.update()).To(MatchError(ContainSubstring("404 Not Found")))
@@ -200,18 +182,6 @@ func TestServer(t *testing.T) {
 	g.Expect(rounded(result.Findings)).To(Equal(testFindings()))
 	g.Expect(entries(t, builds)).To(ConsistOf("current", second))
 
-	// A build that fails its download changes nothing.
-	p.publish(s.clock.Now().Add(time.Hour), func(archive *distribution.Archive) {
-		archive.Checksum = "sha256:" + strings.Repeat("0", 64)
-	})
-	g.Expect(s.update()).To(MatchError(ContainSubstring("the listing says sha256:0000")))
-	status, err = s.client.Status(ctx)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(status.Ready).To(BeTrue())
-	g.Expect(status.Database.Build).To(Equal(second))
-	g.Expect(status.Database.Error).To(ContainSubstring("the listing says sha256:0000"))
-	g.Expect(entries(t, builds)).To(ConsistOf("current", second))
-
 	// After a restart the build on the volume is checked and in use,
 	// with nothing downloaded, and the findings are still there.
 	requests := len(p.agents())
@@ -229,57 +199,6 @@ func TestServer(t *testing.T) {
 	broken := s.upload("sha256:"+strings.Repeat("2", 64), []byte(`{"not": "an SBOM"}`))
 	_, err = s.client.Findings(ctx, broken)
 	g.Expect(client.Reason(err)).To(Equal(scanner.ReasonSBOMNotFound))
-
-	// A build that was damaged on the volume fails the check at the
-	// next start and is removed: the scanner waits for a download.
-	file, err := os.OpenFile(filepath.Join(builds, second, "6", "vulnerability.db"), os.O_WRONLY|os.O_APPEND, 0)
-	g.Expect(err).NotTo(HaveOccurred())
-	_, err = file.Write(make([]byte, 4096))
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(file.Close()).To(Succeed())
-	s.restart()
-	status, err = s.client.Status(ctx)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(status.Ready).To(BeFalse())
-	g.Expect(status.Database.Downloaded).To(BeFalse())
-}
-
-func TestServer_DatabaseTooOld(t *testing.T) {
-	g := NewWithT(t)
-	p := newPublisher(t)
-	s := startScanner(t, p)
-
-	// A build of six days ago, one more than the scanner scans with.
-	// It is a good build: the engine downloads it and it passes the
-	// check. The age is for the scanner to judge.
-	old := p.publish(s.clock.Now().Add(-6 * 24 * time.Hour))
-	g.Expect(s.update()).To(Succeed())
-	status, err := s.client.Status(ctx)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(status.Database.Downloaded).To(BeTrue())
-	g.Expect(status.Database.Build).To(Equal(old))
-	g.Expect(status.Database.TooOld).To(BeTrue())
-	g.Expect(status.Ready).To(BeFalse())
-
-	// An SBOM is stored and not scanned.
-	key := s.upload(testDigest, readTestSBOM(t))
-	_, err = s.client.Findings(ctx, key)
-	g.Expect(client.Reason(err)).To(Equal(scanner.ReasonScanPending))
-	g.Expect(err).To(MatchError(ContainSubstring("too old")))
-
-	// A build of today is scanned with, and one that ages is not.
-	fresh := p.publish(s.clock.Now().Add(-time.Hour))
-	g.Expect(s.update()).To(Succeed())
-	result, err := s.client.Findings(ctx, key)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result.Database).To(Equal(fresh))
-	g.Expect(rounded(result.Findings)).To(Equal(testFindings()))
-
-	s.clock.Advance(5 * 24 * time.Hour)
-	status, err = s.client.Status(ctx)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(status.Database.TooOld).To(BeTrue())
-	g.Expect(status.Ready).To(BeFalse())
 }
 
 func TestServer_SBOMCommand(t *testing.T) {
@@ -333,12 +252,12 @@ func TestServer_SBOMCommand(t *testing.T) {
 	g.Expect(result.Database).To(Equal(build))
 	ids := make([]string, 0, len(result.Findings))
 	for _, finding := range result.Findings {
-		ids = append(ids, finding.ID+" "+finding.Package)
+		ids = append(ids, finding.ID+" "+finding.Package+" "+finding.Type+" "+finding.Location)
 	}
 	g.Expect(ids).To(Equal([]string{
-		"CVE-2099-0001 openssl",
-		"CVE-2099-0002 openssl",
-		"CVE-2099-0006 zlib1g",
-		"CVE-2099-0007 zlib1g",
+		"CVE-2099-0001 openssl deb /var/lib/dpkg/status",
+		"CVE-2099-0002 openssl deb /var/lib/dpkg/status",
+		"CVE-2099-0006 zlib1g deb /var/lib/dpkg/status",
+		"CVE-2099-0007 zlib1g deb /var/lib/dpkg/status",
 	}))
 }

@@ -145,8 +145,8 @@ func (d *Database) Latest(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("no repository of the %s answered: %w", d.title, errors.Join(errs...))
 }
 
-// Download downloads a build from the first repository that holds it,
-// unpacks it into dir, and syncs it to disk. A repository that has moved
+// Download downloads a build from the first repository that holds it
+// and unpacks it into dir. A repository that has moved
 // on to another build is not downloaded from.
 //
 // Trivy's own download is not used: it keeps the compressed layer in the
@@ -170,7 +170,7 @@ func (d *Database) Download(ctx context.Context, build, dir string, maxBytes int
 			err = d.unpackLayer(ctx, found.image, dir, limit)
 		}
 		if err == nil {
-			return syncTree(dir)
+			return nil
 		}
 		if ctx.Err() != nil {
 			return errors.Join(context.Cause(ctx), emptyDir(dir))
@@ -326,23 +326,6 @@ func (d *Database) Check(ctx context.Context, dir string) (time.Time, error) {
 // of Java archives for the time it takes.
 func (d *Database) Close(string) error {
 	return nil
-}
-
-// syncTree makes every file and directory under dir durable.
-func syncTree(dir string) error {
-	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() && !entry.Type().IsRegular() {
-			return nil
-		}
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		return errors.Join(file.Sync(), file.Close())
-	})
 }
 
 // checkResult is what the check-database command writes to its standard

@@ -124,11 +124,12 @@ func TestAPI_JSON(t *testing.T) {
 					Fix:      []string{"3.5.1"},
 					PURL:     "pkg:deb/debian/openssl@3.5.0",
 					Type:     "deb",
+					Location: "/var/lib/dpkg/status",
 				}},
 			},
 			want: `{"engine":"grype","engineVersion":"0.115.0","sbomRevision":2,"scanRevision":1,"database":"20261227T060000Z",` +
 				`"findings":[{"id":"CVE-2026-0001","severity":"high","state":"fixed","package":"openssl",` +
-				`"version":"3.5.0","fix":["3.5.1"],"purl":"pkg:deb/debian/openssl@3.5.0","type":"deb"}]}`,
+				`"version":"3.5.0","fix":["3.5.1"],"purl":"pkg:deb/debian/openssl@3.5.0","type":"deb","location":"/var/lib/dpkg/status"}]}`,
 		},
 		{
 			name: "scan result of an image of a distribution without advisories",
@@ -224,21 +225,35 @@ func TestAPI_JSON(t *testing.T) {
 
 func TestExitCode_Reason(t *testing.T) {
 	g := NewWithT(t)
-	reasons := map[string]ExitCode{}
-	for code := ExitCode(0); code < 256; code++ {
-		reason := code.Reason()
-		if code == ExitOK || (code >= ExitUsage && code <= ExitInternal) {
-			g.Expect(reason).ToNot(Equal("Unknown"), "code %d", code)
-			g.Expect(reason).To(MatchRegexp(`^[A-Z][A-Za-z]+$`))
-			g.Expect(reasons).ToNot(HaveKey(reason), "two codes share a reason")
-			reasons[reason] = code
+	codes := [256]struct {
+		code   ExitCode
+		reason string
+	}{
+		0:  {ExitOK, "Uploaded"},
+		10: {ExitUsage, "Usage"},
+		11: {ExitCredentials, "Credentials"},
+		12: {ExitRegistryUnauthorized, "RegistryUnauthorized"},
+		13: {ExitImageNotFound, "ImageNotFound"},
+		14: {ExitRegistryRateLimited, "RegistryRateLimited"},
+		15: {ExitRegistryError, "RegistryError"},
+		16: {ExitNoSuchPlatform, "NoSuchPlatform"},
+		17: {ExitImageTooLarge, "ImageTooLarge"},
+		18: {ExitSBOMFailed, "SBOMFailed"},
+		19: {ExitJavaLookupFailed, "JavaLookupFailed"},
+		20: {ExitUploadRefused, "UploadRefused"},
+		21: {ExitUploadFailed, "UploadFailed"},
+		22: {ExitDeadlineExceeded, "DeadlineExceeded"},
+		23: {ExitTerminated, "Terminated"},
+		24: {ExitInternal, "Internal"},
+	}
+	for number, tt := range codes {
+		if tt.reason == "" {
+			g.Expect(ExitCode(number).Reason()).To(Equal("Unknown"), "code %d", number)
 			continue
 		}
-		g.Expect(reason).To(Equal("Unknown"), "code %d", code)
+		g.Expect(tt.code).To(Equal(ExitCode(number)), tt.reason)
+		g.Expect(tt.code.Reason()).To(Equal(tt.reason))
 	}
-	g.Expect(reasons).To(HaveLen(16))
-	g.Expect(ExitImageTooLarge.Reason()).To(Equal("ImageTooLarge"))
-	g.Expect(ExitCode(137).Reason()).To(Equal("Unknown"))
 
 	message, err := json.Marshal(TerminationMessage{
 		Code:    ExitImageTooLarge,

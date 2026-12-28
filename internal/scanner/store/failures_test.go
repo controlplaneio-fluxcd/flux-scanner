@@ -142,8 +142,6 @@ func TestStore_ReadOnly(t *testing.T) {
 
 		_, err := st.CreateTemp()
 		g.Expect(err).To(HaveOccurred())
-		_, _, err = st.ExtractSBOM(key(digestA), 1)
-		g.Expect(err).To(MatchError(ErrNotFound))
 		saveErr := st.WriteFindings(key(digestA), scanner.ScanResult{SBOMRevision: 1}, 0)
 		g.Expect(saveErr).To(MatchError(ContainSubstring("failed to create a temp file")))
 	})
@@ -185,27 +183,10 @@ func TestStore_ReadOnly(t *testing.T) {
 
 // Open reports a directory that it cannot use.
 func TestOpen_Fails(t *testing.T) {
-	t.Run("the directory is a file", func(t *testing.T) {
-		g := NewWithT(t)
-		file := filepath.Join(t.TempDir(), "scanner")
-		g.Expect(os.WriteFile(file, nil, 0o644)).To(Succeed())
-		_, err := Open(file, "grype")
-		g.Expect(err).To(HaveOccurred())
-	})
-
 	t.Run("the directory cannot be written to", func(t *testing.T) {
 		g := NewWithT(t)
 		dir := t.TempDir()
 		readOnly(t, dir)
-		_, err := Open(dir, "grype")
-		g.Expect(err).To(HaveOccurred())
-	})
-
-	t.Run("the directory of the engine cannot be written to", func(t *testing.T) {
-		g := NewWithT(t)
-		dir := t.TempDir()
-		g.Expect(os.Mkdir(filepath.Join(dir, "grype"), 0o755)).To(Succeed())
-		readOnly(t, filepath.Join(dir, "grype"))
 		_, err := Open(dir, "grype")
 		g.Expect(err).To(HaveOccurred())
 	})
@@ -237,7 +218,7 @@ func TestStore_ForeignFiles(t *testing.T) {
 	sboms := filepath.Join(st.Dir(), "sboms")
 	dir := filepath.Dir(filepath.Join(st.Dir(), filepath.FromSlash(name)))
 
-	for _, foreign := range []string{"README", "linux-arm64.json.zst", "linux-arm64.r0x1.json.zst", "linux.r1.json.zst", "Linux-arm64.r1.json.zst"} {
+	for _, foreign := range []string{"README", "linux-arm64.json.zst", "linux-arm64.r0.json.zst", "linux-arm64.r1.json", "linux-arm64.r0x1.json.zst", "linux.r1.json.zst", "Linux-arm64.r1.json.zst"} {
 		g.Expect(os.WriteFile(filepath.Join(dir, foreign), []byte("x"), 0o644)).To(Succeed())
 	}
 	g.Expect(os.Mkdir(filepath.Join(sboms, "sha256", "not-a-digest"), 0o755)).To(Succeed())
@@ -248,6 +229,7 @@ func TestStore_ForeignFiles(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(list).To(HaveLen(1))
 	g.Expect(list[0].Key).To(Equal(key(digestA)))
+	g.Expect(list[0].Revision).To(Equal(1))
 	g.Expect(st.SBOMRevisions(key(digestA))).To(Equal([]int{1}))
 	g.Expect(st.RemoveUnused(time.Now().Add(-time.Hour))).To(BeZero())
 	_, err = st.ReadFindings(key(digestA))

@@ -120,11 +120,12 @@ func fullPod() *corev1.Pod {
 	}
 }
 
-func TestTransformPod(t *testing.T) {
+func TestNewPodTransform_Workload(t *testing.T) {
 	g := NewWithT(t)
+	transform := NewPodTransform("flux-system")
 
 	pod := fullPod()
-	got, err := TransformPod(pod)
+	got, err := transform(pod)
 	g.Expect(err).ToNot(HaveOccurred())
 
 	// The whole trimmed pod is compared, so that
@@ -186,14 +187,15 @@ func TestTransformPod(t *testing.T) {
 	g.Expect(podWorkload(trimmed, ownerOf)).To(Equal(wantWorkload))
 
 	// The cache can transform an object more than once.
-	again, err := TransformPod(got)
+	again, err := transform(got)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(again).To(Equal(want))
 }
 
 // Of the state of a container the cache keeps one fact, whether the
 // container waits for its image, always written the same way.
-func TestTransformPod_ContainerState(t *testing.T) {
+func TestNewPodTransform_ContainerState(t *testing.T) {
+	transform := NewPodTransform("flux-system")
 	waiting := func(reason, message string) corev1.ContainerState {
 		return corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: message}}
 	}
@@ -230,7 +232,7 @@ func TestTransformPod_ContainerState(t *testing.T) {
 			pod.Status.ContainerStatuses[0].LastTerminationState = tt.state
 			pod.Status.EphemeralContainerStatuses[0].State = tt.state
 
-			got, err := TransformPod(pod)
+			got, err := transform(pod)
 			g.Expect(err).ToNot(HaveOccurred())
 			trimmed := got.(*corev1.Pod)
 			for _, statuses := range [][]corev1.ContainerStatus{
@@ -247,20 +249,11 @@ func TestTransformPod_ContainerState(t *testing.T) {
 			// cache can transform an object more than once.
 			g.Expect(podContainers(trimmed)).To(Equal(podContainers(pod)))
 			g.Expect(podChanged(pod, trimmed)).To(BeFalse())
-			again, err := TransformPod(trimmed)
+			again, err := transform(trimmed)
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(again).To(Equal(trimmed))
 		})
 	}
-}
-
-func TestTransformPod_Empty(t *testing.T) {
-	g := NewWithT(t)
-
-	// A pod without containers and statuses keeps nil lists.
-	got, err := TransformPod(&corev1.Pod{Namespace: "nubis", Name: "empty"})
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(got).To(Equal(&corev1.Pod{Namespace: "nubis", Name: "empty"}))
 }
 
 func TestTransformNode(t *testing.T) {
@@ -339,8 +332,8 @@ func TestTransform_OtherObjects(t *testing.T) {
 		transform func(any) (any, error)
 		obj       any
 	}{
-		{name: "a node given to the transform of pods", transform: TransformPod, obj: &corev1.Node{Name: "node-1"}},
-		{name: "a marker given to the transform of pods", transform: TransformPod, obj: tombstone{Key: "nubis/cache"}},
+		{name: "a node given to the transform of pods", transform: NewPodTransform("flux-system"), obj: &corev1.Node{Name: "node-1"}},
+		{name: "a marker given to the transform of pods", transform: NewPodTransform("flux-system"), obj: tombstone{Key: "nubis/cache"}},
 		{name: "a pod given to the transform of nodes", transform: TransformNode, obj: fullPod()},
 		{name: "a marker given to the transform of nodes", transform: TransformNode, obj: tombstone{Key: "node-1"}},
 	}
@@ -358,7 +351,7 @@ func TestTransform_OtherObjects(t *testing.T) {
 
 // The cache of the program keeps, of the pod of an SBOM Job of the
 // controller, what says why the Job failed, and of every other pod what
-// TransformPod keeps.
+// trimPod keeps.
 func TestNewPodTransform(t *testing.T) {
 	g := NewWithT(t)
 	const namespace = "flux-system"
@@ -401,10 +394,8 @@ func TestNewPodTransform(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 
 	// The whole pod is compared, so that a field that is kept by mistake
-	// fails the test: what is more than TransformPod keeps is listed.
-	base, err := TransformPod(jobPod())
-	g.Expect(err).ToNot(HaveOccurred())
-	want := base.(*corev1.Pod)
+	// fails the test: what is more than trimPod keeps is listed.
+	want := trimPod(jobPod())
 	want.Status.Phase = corev1.PodFailed
 	want.DeletionTimestamp = new(metav1.Date(2026, 12, 27, 14, 5, 0, 0, time.UTC))
 	want.Status.Reason = "Evicted"
@@ -449,7 +440,7 @@ func TestNewPodTransform(t *testing.T) {
 		Running: &corev1.ContainerStateRunning{},
 	}))
 
-	// Every other pod is trimmed as TransformPod trims it: a pod of
+	// Every other pod is trimmed as a workload pod: a pod of
 	// another namespace with the labels of an SBOM Job, a pod of the
 	// namespace of the controller without them, and any pod of a workload.
 	elsewhere := jobPod()
@@ -459,8 +450,7 @@ func TestNewPodTransform(t *testing.T) {
 	for _, pod := range []*corev1.Pod{elsewhere, neighbour, fullPod()} {
 		got, err := transform(pod.DeepCopy())
 		g.Expect(err).ToNot(HaveOccurred())
-		want, err := TransformPod(pod.DeepCopy())
-		g.Expect(err).ToNot(HaveOccurred())
+		want := trimPod(pod.DeepCopy())
 		g.Expect(got).To(Equal(want))
 		g.Expect(got.(*corev1.Pod).DeletionTimestamp).To(BeNil())
 		g.Expect(got.(*corev1.Pod).Status.Reason).To(BeEmpty())

@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -45,10 +44,6 @@ const (
 
 	// trivyModule is the path of the Go module of Trivy.
 	trivyModule = "github.com/aquasecurity/trivy"
-
-	// unknownVersion is the version of the engine when the program has no
-	// build information.
-	unknownVersion = "unknown"
 
 	// defaultMaxScanOutput is the default limit of what one scan process
 	// writes, in bytes. The findings of an image are a few hundred bytes
@@ -245,24 +240,9 @@ func parseRepositories(repositories []string, javaIndex bool) ([]name.Reference,
 }
 
 // trivyVersion returns the version of Trivy that is linked into the
-// program, without the leading v, from the build information.
+// program, or unknown when the build information has no version for it.
 func trivyVersion() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return unknownVersion
-	}
-	for _, dep := range info.Deps {
-		if dep.Path != trivyModule {
-			continue
-		}
-		if dep.Replace != nil {
-			dep = dep.Replace
-		}
-		if version := strings.TrimPrefix(dep.Version, "v"); version != "" {
-			return version
-		}
-	}
-	return unknownVersion
+	return scanner.ModuleVersion(trivyModule)
 }
 
 // Info says what the engine is.

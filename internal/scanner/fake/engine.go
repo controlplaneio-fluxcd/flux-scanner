@@ -7,7 +7,8 @@
 // "downloaded" from a directory, and a scan matches the two by package
 // name. Start runs the real server and the real store with that engine,
 // so a test of the controller covers uploads, findings, retention and
-// database updates as they work with Grype or Trivy.
+// database updates as they work with Grype or Trivy. StartServer and
+// UploadSBOM also work with the scanner programs' own engines and SBOMs.
 package fake
 
 import (

@@ -386,8 +386,8 @@ func (d *Database) listing(ctx context.Context) (*distribution.Archive, *url.URL
 
 // Download downloads the archive of the build into dir, checks it against
 // the checksum of the listing, and has Grype unpack it and add its
-// indexes. It leaves the build in dir as Check and Scan read it, synced
-// to disk. The build has to be the newest of the listing still: the
+// indexes. It leaves the build in dir as Check and Scan read it.
+// The build has to be the newest of the listing still: the
 // listing names no other. The database in the archive has to be the build
 // that the listing says it is.
 //
@@ -460,15 +460,6 @@ func (d *Database) Download(ctx context.Context, build, dir string, maxBytes int
 		return fmt.Errorf("the archive of build %s holds another build, %s", build, imported)
 	}
 
-	// Grype writes the database with the syncing of SQLite off.
-	if err := syncPaths(
-		config.DBFilePath(),
-		filepath.Join(config.DBDirectoryPath(), v6.ImportMetadataFileName),
-		config.DBDirectoryPath(),
-		dir,
-	); err != nil {
-		return err
-	}
 	// The import does not watch ctx: a download whose time has passed
 	// while it ran has not worked.
 	return ctx.Err()
@@ -673,20 +664,6 @@ func curatorConfig(dir string) installation.Config {
 func removeFile(name string) error {
 	if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
-	}
-	return nil
-}
-
-// syncPaths makes files and directories durable.
-func syncPaths(paths ...string) error {
-	for _, p := range paths {
-		file, err := os.Open(p)
-		if err != nil {
-			return err
-		}
-		if err := errors.Join(file.Sync(), file.Close()); err != nil {
-			return fmt.Errorf("failed to sync %s: %w", p, err)
-		}
 	}
 	return nil
 }

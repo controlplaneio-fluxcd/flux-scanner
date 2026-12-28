@@ -50,10 +50,6 @@ const (
 	// sbomContainerName is the name of the container of an SBOM Job.
 	sbomContainerName = "sbom"
 
-	// azureProvider is the provider with which the sbom command gets its
-	// registry credentials from the workload identity of Azure.
-	azureProvider = "azure"
-
 	// azureIdentityLabel is the label by which the workload identity
 	// webhook of Azure picks the pods that it gives a token to.
 	azureIdentityLabel = "azure.workload.identity/use"
@@ -143,7 +139,7 @@ func (o SBOMJobOptions) Validate() error {
 		errs = append(errs, errors.New("the upload URL is not set"))
 	}
 	switch o.Provider {
-	case "generic", "aws", azureProvider, "gcp":
+	case scanner.ProviderGeneric, scanner.ProviderAWS, scanner.ProviderAzure, scanner.ProviderGCP:
 	default:
 		errs = append(errs, fmt.Errorf("provider %q is not one of generic, aws, azure and gcp", o.Provider))
 	}
@@ -287,19 +283,20 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, ima
 		ImageKeyAnnotation: key.String(),
 	}
 	podLabels := sbomJobLabels()
-	if opts.Provider == azureProvider {
+	if opts.Provider == scanner.ProviderAzure {
 		podLabels[azureIdentityLabel] = "true"
 	}
 
+	arg := func(name, value string) string { return "--" + name + "=" + value }
 	args := []string{
 		"sbom",
-		"--image=" + reference,
-		"--platform=" + key.Platform.String(),
-		"--upload-url=" + opts.UploadURL,
-		"--temp-dir=" + sbomTempDir,
-		"--temp-limit=" + opts.TempLimit.String(),
-		"--deadline=" + (opts.Deadline - sbomCommandMargin).String(),
-		"--provider=" + opts.Provider,
+		arg(scanner.FlagImage, reference),
+		arg(scanner.FlagPlatform, key.Platform.String()),
+		arg(scanner.FlagUploadURL, opts.UploadURL),
+		arg(scanner.FlagTempDir, sbomTempDir),
+		arg(scanner.FlagTempLimit, opts.TempLimit.String()),
+		arg(scanner.FlagDeadline, (opts.Deadline - sbomCommandMargin).String()),
+		arg(scanner.FlagProvider, opts.Provider),
 	}
 
 	volumes := make([]corev1.Volume, 0, 1+len(pullSecrets))
@@ -315,7 +312,7 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, ima
 		MountPath: sbomTempDir,
 	})
 	if len(pullSecrets) > 0 {
-		args = append(args, "--pull-secrets-dir="+sbomPullSecretsDir)
+		args = append(args, arg(scanner.FlagPullSecretsDir, sbomPullSecretsDir))
 	}
 	for i, name := range pullSecrets {
 		// The name of a Secret can be longer than the name of a volume.
@@ -372,7 +369,7 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, ima
 						Env: []corev1.EnvVar{{
 							// The command keeps its memory under the limit
 							// of its container, whatever the limit is.
-							Name: "SBOM_MEMORY_LIMIT",
+							Name: scanner.SBOMMemoryLimitEnv,
 							ValueFrom: &corev1.EnvVarSource{
 								ResourceFieldRef: &corev1.ResourceFieldSelector{
 									ContainerName: sbomContainerName,

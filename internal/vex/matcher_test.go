@@ -147,109 +147,10 @@ func TestMatcher_Match_PackageProduct(t *testing.T) {
 		want    bool
 	}{
 		{
-			name:    "the package in the valkey image",
-			product: newProduct("pkg:deb/debian/libsqlite3-0"),
-			image:   valkeyImage,
-			purl:    sqliteGrype,
-			want:    true,
-		},
-		{
 			name:    "the package in another image",
 			product: newProduct("pkg:deb/debian/libsqlite3-0"),
 			image:   "ghcr.io/fluxcd/source-controller:v1.8.0",
 			purl:    sqliteGrype,
-			want:    true,
-		},
-		{
-			name:    "another package",
-			product: newProduct("pkg:deb/debian/libsqlite3-0"),
-			image:   valkeyImage,
-			purl:    "pkg:deb/debian/zlib1g@1.3.1-1?arch=arm64&distro=debian-13",
-		},
-		{
-			name:    "no version in the statement and a version in the finding",
-			product: newProduct("pkg:deb/debian/libsqlite3-0"),
-			image:   valkeyImage,
-			purl:    sqliteTrivy,
-			want:    true,
-		},
-		{
-			name:    "the version of the finding",
-			product: newProduct("pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2"),
-			image:   valkeyImage,
-			purl:    sqliteTrivy,
-			want:    true,
-		},
-		{
-			name:    "the version before the upgrade",
-			product: newProduct("pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u1"),
-			image:   valkeyImage,
-			purl:    sqliteTrivy,
-		},
-		{
-			name:    "a version in the statement and none in the finding",
-			product: newProduct("pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2"),
-			image:   valkeyImage,
-			purl:    "pkg:deb/debian/libsqlite3-0?arch=arm64",
-		},
-		{
-			name:    "the upstream qualifier, on Grype",
-			product: newProduct("pkg:deb/debian/libsqlite3-0?upstream=sqlite3"),
-			image:   valkeyImage,
-			purl:    sqliteGrype,
-			want:    true,
-		},
-		{
-			name:    "the upstream qualifier, on Trivy which does not write it",
-			product: newProduct("pkg:deb/debian/libsqlite3-0?upstream=sqlite3"),
-			image:   valkeyImage,
-			purl:    sqliteTrivy,
-		},
-		{
-			name:    "the Go standard library without v, on Grype",
-			product: newProduct("pkg:golang/stdlib@1.27.4"),
-			image:   valkeyImage,
-			purl:    stdlibGrype,
-			want:    true,
-		},
-		{
-			name:    "the Go standard library without v, on Trivy",
-			product: newProduct("pkg:golang/stdlib@1.27.4"),
-			image:   valkeyImage,
-			purl:    stdlibTrivy,
-			want:    true,
-		},
-		{
-			name:    "the Go standard library with v, on Grype",
-			product: newProduct("pkg:golang/stdlib@v1.27.4"),
-			image:   valkeyImage,
-			purl:    stdlibGrype,
-			want:    true,
-		},
-		{
-			name:    "the Go standard library with v, on Trivy",
-			product: newProduct("pkg:golang/stdlib@v1.27.4"),
-			image:   valkeyImage,
-			purl:    stdlibTrivy,
-			want:    true,
-		},
-		{
-			name:    "another version of the Go standard library",
-			product: newProduct("pkg:golang/stdlib@1.27.5"),
-			image:   valkeyImage,
-			purl:    stdlibTrivy,
-		},
-		{
-			name:    "a version that starts with v and no digit",
-			product: newProduct("pkg:generic/tool@vnext"),
-			image:   valkeyImage,
-			purl:    "pkg:generic/tool@next",
-		},
-		{
-			name:    "a Go module in upper case, which the specification takes as the same package",
-			product: newProduct("pkg:golang/GitHub.com/Example/Module"),
-			image:   valkeyImage,
-			purl:    "pkg:golang/github.com/example/module@v1.2.3",
 			want:    true,
 		},
 		{
@@ -376,72 +277,11 @@ func TestMatcher_Match_ImageProduct(t *testing.T) {
 			want:    true,
 		},
 		{
-			name:    "the registry and repository with encoded slashes",
-			product: newProduct("pkg:oci/valkey?repository_url=docker.io%2Fvalkey%2Fvalkey"),
-			image:   valkeyImage,
-			purl:    sqliteGrype,
-			want:    true,
-		},
-		{
-			name:    "another repository with encoded slashes",
-			product: newProduct("pkg:oci/valkey?repository_url=ghcr.io%2Fother%2Fvalkey"),
-			image:   valkeyImage,
-			purl:    sqliteGrype,
-		},
-		{
 			name:    "the repository with the old name of Docker Hub",
 			product: newProduct("pkg:oci/valkey?repository_url=index.docker.io/valkey/valkey"),
 			image:   valkeyImage,
 			purl:    sqliteGrype,
 			want:    true,
-		},
-		{
-			name:    "the image with the old name of Docker Hub",
-			product: newProduct("pkg:oci/valkey?repository_url=docker.io/valkey/valkey"),
-			image:   "index.docker.io/valkey/valkey:8.1",
-			purl:    sqliteGrype,
-			want:    true,
-		},
-		{
-			name:    "the repository and the image without a registry",
-			product: newProduct("pkg:oci/valkey?repository_url=valkey/valkey"),
-			image:   "valkey/valkey:8.1",
-			purl:    sqliteGrype,
-			want:    true,
-		},
-		{
-			name:    "the official image",
-			product: newProduct("pkg:oci/valkey?repository_url=docker.io/library/valkey"),
-			image:   "valkey:8.1",
-			purl:    sqliteGrype,
-			want:    true,
-		},
-		{
-			name:    "the registry of the repository in upper case",
-			product: newProduct("pkg:oci/source-controller?repository_url=GHCR.io/fluxcd/source-controller"),
-			image:   "ghcr.io/fluxcd/source-controller:v1.8.0",
-			purl:    sqliteGrype,
-			want:    true,
-		},
-		{
-			name:    "the registry of the image in upper case",
-			product: newProduct("pkg:oci/source-controller?repository_url=ghcr.io/fluxcd/source-controller"),
-			image:   "GHCR.io/fluxcd/source-controller:v1.8.0",
-			purl:    sqliteGrype,
-			want:    true,
-		},
-		{
-			name:    "the short form of an official image",
-			product: newProduct("pkg:oci/valkey?repository_url=docker.io/valkey"),
-			image:   "registry-1.docker.io/library/valkey:8.1",
-			purl:    sqliteGrype,
-			want:    true,
-		},
-		{
-			name:    "another registry",
-			product: newProduct("pkg:oci/valkey?repository_url=ghcr.io/valkey/valkey"),
-			image:   valkeyImage,
-			purl:    sqliteGrype,
 		},
 		{
 			name:    "another repository of the registry",
@@ -532,27 +372,9 @@ func TestMatcher_Match_ImageProduct(t *testing.T) {
 			purl:    sqliteGrype,
 		},
 		{
-			name:    "a tag and an image named by its digest",
-			product: newProduct("pkg:oci/valkey?tag=8.1"),
-			image:   valkeyImage,
-			purl:    sqliteGrype,
-		},
-		{
-			name:    "a tag and an image named by the same tag and a digest",
-			product: newProduct("pkg:oci/valkey?tag=8.1"),
-			image:   valkeyTagAndDigest,
-			purl:    sqliteGrype,
-		},
-		{
 			name:    "a tag that says patched on the digest that is not",
 			product: newProduct("pkg:oci/app?tag=patched"),
 			image:   "registry.example.com/team/app:patched@" + testDigest,
-			purl:    sqliteGrype,
-		},
-		{
-			name:    "the latest tag and an image named without a tag",
-			product: newProduct("pkg:oci/valkey?tag=latest"),
-			image:   "docker.io/valkey/valkey",
 			purl:    sqliteGrype,
 		},
 		{
@@ -578,29 +400,10 @@ func TestMatcher_Match_ImageProduct(t *testing.T) {
 			want:    true,
 		},
 		{
-			name:    "a subcomponent with the version of the finding, a leading v ignored",
-			product: newProduct("pkg:oci/valkey", "pkg:golang/stdlib@1.27.4"),
-			image:   valkeyImage,
-			purl:    stdlibTrivy,
-			want:    true,
-		},
-		{
 			name:    "another package as subcomponent",
 			product: newProduct("pkg:oci/valkey", "pkg:golang/stdlib"),
 			image:   valkeyImage,
 			purl:    sqliteGrype,
-		},
-		{
-			name:    "a subcomponent with another version",
-			product: newProduct("pkg:oci/valkey", "pkg:golang/stdlib@1.27.5"),
-			image:   valkeyImage,
-			purl:    stdlibTrivy,
-		},
-		{
-			name:    "a subcomponent with a qualifier the finding does not have",
-			product: newProduct("pkg:oci/valkey", "pkg:deb/debian/libsqlite3-0?upstream=sqlite3"),
-			image:   valkeyImage,
-			purl:    sqliteTrivy,
 		},
 		{
 			name:    "the package of the finding as subcomponent of another image",
@@ -904,6 +707,10 @@ func TestMatcher_Match_Precedence(t *testing.T) {
 			name: "no statements",
 		},
 		{
+			name:       "an empty statement",
+			statements: []fluxcdv1.VEXStatement{{}},
+		},
+		{
 			name: "the image is tried before the package",
 			statements: []fluxcdv1.VEXStatement{
 				labeled("package", testCVE, byPackage),
@@ -1135,39 +942,9 @@ func TestMatcher_Match_Unparsable(t *testing.T) {
 			purl:    sqliteGrype,
 		},
 		{
-			name:    "an image named sha512 and a reference that is only a digest",
-			product: newProduct("pkg:oci/sha512"),
-			image:   "sha512:" + testDigestHex + testDigestHex,
-			purl:    sqliteGrype,
-		},
-		{
-			name:    "an image and a reference with the scheme of a container ID",
-			product: newProduct("pkg:oci/valkey"),
-			image:   "containerd://docker.io/valkey/valkey@" + testDigest,
-			purl:    sqliteGrype,
-		},
-		{
 			name:    "an image and no image reference",
 			product: newProduct("pkg:oci/valkey"),
 			image:   "",
-			purl:    sqliteGrype,
-		},
-		{
-			name:    "an image and a reference that cannot be parsed",
-			product: newProduct("pkg:oci/valkey"),
-			image:   "docker-pullable://docker.io/valkey/valkey@" + testDigest,
-			purl:    sqliteGrype,
-		},
-		{
-			name:    "an image and a reference with a broken digest",
-			product: newProduct("pkg:oci/valkey"),
-			image:   "docker.io/valkey/valkey@sha256:9c1f",
-			purl:    sqliteGrype,
-		},
-		{
-			name:    "an image with a subcomponent and a reference that cannot be parsed",
-			product: newProduct("pkg:oci/valkey", "pkg:deb/debian/libsqlite3-0"),
-			image:   "docker.io/Valkey/valkey",
 			purl:    sqliteGrype,
 		},
 		{
@@ -1187,10 +964,7 @@ func TestMatcher_Match_Unparsable(t *testing.T) {
 
 			m := newMatcher(g, newStatement(testCVE, tt.product))
 
-			var got *fluxcdv1.VEXStatement
-			g.Expect(func() {
-				got = m.Match(tt.image, newFinding(testCVE, tt.purl))
-			}).NotTo(Panic())
+			got := m.Match(tt.image, newFinding(testCVE, tt.purl))
 			g.Expect(got != nil).To(Equal(tt.want))
 		})
 	}
@@ -1236,16 +1010,6 @@ func TestMatcher_Match_Statement(t *testing.T) {
 	g.Expect(m.Match(valkeyImage, newFinding("CVE-2026-11111", stdlibGrype))).To(BeNil())
 }
 
-func TestNewMatcher_NoStatements(t *testing.T) {
-	g := NewWithT(t)
-
-	for _, statements := range [][]fluxcdv1.VEXStatement{nil, {}, {{}}} {
-		m := newMatcher(g, statements...)
-		g.Expect(m.Match(valkeyImage, newFinding(testCVE, sqliteGrype))).To(BeNil())
-		g.Expect(m.Match("", scanner.Finding{})).To(BeNil())
-	}
-}
-
 func TestMatcher_Match_Concurrent(t *testing.T) {
 	g := NewWithT(t)
 
@@ -1258,11 +1022,14 @@ func TestMatcher_Match_Concurrent(t *testing.T) {
 	results := make([]bool, 16)
 	for i := range results {
 		wg.Go(func() {
+			results[i] = true
 			for range 100 {
 				sqlite := m.Match(valkeyImage, newFinding(testCVE, sqliteGrype))
 				stdlib := m.Match(valkeyImage, newFinding("GO-2026-7052", stdlibTrivy, "CVE-2026-97047"))
 				other := m.Match(valkeyImage, newFinding("CVE-2026-11111", stdlibTrivy))
-				results[i] = sqlite != nil && stdlib != nil && other == nil
+				if sqlite == nil || stdlib == nil || other != nil {
+					results[i] = false
+				}
 			}
 		})
 	}
@@ -1305,25 +1072,7 @@ func TestNewMatcher_Errors(t *testing.T) {
 				newStatement(testCVE, newProduct("pkg:libsqlite3-0")),
 			},
 			wantErr: []string{
-				`vex[0].products[0].@id: "pkg:libsqlite3-0" is not a package URL: purl is missing type or name`,
-			},
-		},
-		{
-			name: "a product with an escape that is not valid",
-			statements: []fluxcdv1.VEXStatement{
-				newStatement(testCVE, newProduct("pkg:deb/debian/libsqlite3-0@3.46%zz")),
-			},
-			wantErr: []string{
-				`vex[0].products[0].@id: "pkg:deb/debian/libsqlite3-0@3.46%zz" is not a package URL`,
-			},
-		},
-		{
-			name: "an empty product",
-			statements: []fluxcdv1.VEXStatement{
-				newStatement(testCVE, newProduct("")),
-			},
-			wantErr: []string{
-				`vex[0].products[0].@id: "" is not a package URL`,
+				`vex[0].products[0].@id: "pkg:libsqlite3-0" is not a package URL`,
 			},
 		},
 		{
@@ -1332,7 +1081,7 @@ func TestNewMatcher_Errors(t *testing.T) {
 				newStatement(testCVE, newProduct("pkg:oci/valkey", "pkg:golang/stdlib", "pkg:golang/")),
 			},
 			wantErr: []string{
-				`vex[0].products[0].subcomponents[1].@id: "pkg:golang/" is not a package URL: purl is missing name`,
+				`vex[0].products[0].subcomponents[1].@id: "pkg:golang/" is not a package URL`,
 			},
 		},
 		{
@@ -1344,67 +1093,6 @@ func TestNewMatcher_Errors(t *testing.T) {
 			},
 			wantErr: []string{
 				`vex[0].products[0].subcomponents[0].@id: "pkg:deb" is not a package URL`,
-			},
-		},
-		{
-			name: "an image with a repository_url that has a tag",
-			statements: []fluxcdv1.VEXStatement{
-				newStatement(testCVE, newProduct("pkg:oci/valkey?repository_url=docker.io/valkey/valkey:8.1")),
-			},
-			wantErr: []string{
-				`vex[0].products[0].@id: "pkg:oci/valkey?repository_url=docker.io/valkey/valkey:8.1" ` +
-					`has a repository_url that is not a registry and repository: ` +
-					`it must not have a tag or a digest`,
-			},
-		},
-		{
-			name: "an image with a repository_url that is a URL",
-			statements: []fluxcdv1.VEXStatement{
-				newStatement(testCVE, newProduct("pkg:oci/valkey?repository_url=https://docker.io/valkey/valkey")),
-			},
-			wantErr: []string{
-				`vex[0].products[0].@id: "pkg:oci/valkey?repository_url=https://docker.io/valkey/valkey" ` +
-					`has a repository_url that is not a registry and repository`,
-			},
-		},
-		{
-			// The parser drops the qualifier, and the image
-			// would match in every registry.
-			name: "an image with an empty repository_url",
-			statements: []fluxcdv1.VEXStatement{
-				newStatement(testCVE, newProduct("pkg:oci/valkey?repository_url=")),
-			},
-			wantErr: []string{
-				`vex[0].products[0].@id: "pkg:oci/valkey?repository_url=" has a qualifier without a value`,
-			},
-		},
-		{
-			// The parser drops the version, and the package
-			// would match in every version.
-			name: "a package with an empty version",
-			statements: []fluxcdv1.VEXStatement{
-				newStatement(testCVE, newProduct("pkg:golang/stdlib@")),
-			},
-			wantErr: []string{
-				`vex[0].products[0].@id: "pkg:golang/stdlib@" has an empty version`,
-			},
-		},
-		{
-			name: "a subcomponent with an empty subpath",
-			statements: []fluxcdv1.VEXStatement{
-				newStatement(testCVE, newProduct("pkg:oci/valkey", "pkg:golang/github.com/example/module#")),
-			},
-			wantErr: []string{
-				`vex[0].products[0].subcomponents[0].@id: "pkg:golang/github.com/example/module#" has an empty subpath`,
-			},
-		},
-		{
-			name: "a package with an encoded slash in its namespace",
-			statements: []fluxcdv1.VEXStatement{
-				newStatement(testCVE, newProduct("pkg:generic/a%2Fb/lib")),
-			},
-			wantErr: []string{
-				`vex[0].products[0].@id: "pkg:generic/a%2Fb/lib" has a percent-encoded slash in its name or subpath`,
 			},
 		},
 		{

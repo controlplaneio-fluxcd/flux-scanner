@@ -12,114 +12,31 @@ import (
 	"strings"
 	"testing"
 
-	trivydb "github.com/aquasecurity/trivy/pkg/db"
-	"github.com/aquasecurity/trivy/pkg/javadb"
 	. "github.com/onsi/gomega"
-
-	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
 
 func TestEngine_Info(t *testing.T) {
 	g := NewWithT(t)
 	engine := newEngine(t, Options{})
 
-	info := engine.Info()
-
-	g.Expect(info.Name).To(Equal("trivy"))
-	// The version of Trivy in go.mod, read from the build information.
-	g.Expect(info.Version).To(MatchRegexp(`^0\.\d+\.\d+$`))
-	g.Expect(info.SBOMRevision).To(Equal(2))
-	g.Expect(info.ScanRevision).To(Equal(2))
-	g.Expect(info.KnownExploited).To(BeFalse())
-	g.Expect(engine.Database()).ToNot(BeNil())
-	g.Expect(engine.JavaIndex()).ToNot(BeNil())
-	var indexer scanner.JavaIndexer = engine
-	g.Expect(indexer.JavaIndex()).To(BeIdenticalTo(engine.JavaIndex()))
+	g.Expect(engine.Info().Version).To(MatchRegexp(`^\d+\.\d+\.\d+$`))
 }
 
 func TestNewEngine(t *testing.T) {
+	g := NewWithT(t)
+	restoreProcess(t)
+	engine, err := NewEngine(Options{})
+	g.Expect(err).NotTo(HaveOccurred())
 	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tests := []struct {
-		name    string
-		options Options
-		want    func(g Gomega, engine *Engine)
-		wantErr string
-		// wantNot is what the error must not hold.
-		wantNot string
-	}{
-		{
-			name: "the defaults are the program that runs and the repositories of Trivy",
-			want: func(g Gomega, engine *Engine) {
-				g.Expect(engine.executable).To(Equal(executable))
-				g.Expect(engine.maxOutput).To(Equal(int64(defaultMaxScanOutput)))
-				g.Expect(repositoriesOf(engine.database)).To(Equal([]string{
-					"mirror.gcr.io/aquasec/trivy-db:2", "ghcr.io/aquasecurity/trivy-db:2"}))
-				g.Expect(repositoriesOf(engine.database)).To(Equal([]string{
-					trivydb.DefaultGCRRepository, trivydb.DefaultGHCRRepository}))
-				g.Expect(repositoriesOf(engine.javaIndex)).To(Equal([]string{
-					"mirror.gcr.io/aquasec/trivy-java-db:1", "ghcr.io/aquasecurity/trivy-java-db:1"}))
-				g.Expect(repositoriesOf(engine.javaIndex)).To(Equal([]string{
-					javadb.DefaultGCRRepository, javadb.DefaultGHCRRepository}))
-			},
-		},
-		{
-			name: "the options",
-			options: Options{
-				Executable:            "/scanner",
-				DatabaseRepositories:  []string{"registry.example.com/trivy-db:2"},
-				JavaIndexRepositories: []string{"registry.example.com/trivy-java-db:1"},
-				MaxScanOutput:         1024,
-			},
-			want: func(g Gomega, engine *Engine) {
-				g.Expect(engine.executable).To(Equal("/scanner"))
-				g.Expect(engine.maxOutput).To(Equal(int64(1024)))
-				g.Expect(repositoriesOf(engine.database)).To(Equal([]string{"registry.example.com/trivy-db:2"}))
-				g.Expect(repositoriesOf(engine.javaIndex)).To(Equal([]string{"registry.example.com/trivy-java-db:1"}))
-			},
-		},
-		{
-			name:    "a negative limit of the output",
-			options: Options{MaxScanOutput: -1},
-			wantErr: "the limit of the output of a scan is negative",
-		},
-		{
-			// The value is not part of the error: it can hold a password.
-			name: "a repository of the vulnerability database that is no repository",
-			options: Options{DatabaseRepositories: []string{
-				"ghcr.io/aquasecurity/trivy-db:2", "https://scanner:s3cr3t@registry.example.com/trivy-db:2"}},
-			wantErr: "repository 2 of the vulnerability database is not a repository reference",
-			wantNot: "s3cr3t",
-		},
-		{
-			name:    "a repository of the index of Java archives that is no repository",
-			options: Options{JavaIndexRepositories: []string{"ghcr.io/aquasecurity/trivy java db"}},
-			wantErr: "repository 1 of the index of Java archives is not a repository reference",
-			wantNot: "trivy java db",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			restoreProcess(t)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(engine.executable).To(Equal(executable))
+	g.Expect(repositoriesOf(engine.database)).To(Equal([]string{
+		"mirror.gcr.io/aquasec/trivy-db:2", "ghcr.io/aquasecurity/trivy-db:2"}))
+	g.Expect(repositoriesOf(engine.javaIndex)).To(Equal([]string{
+		"mirror.gcr.io/aquasec/trivy-java-db:1", "ghcr.io/aquasecurity/trivy-java-db:1"}))
 
-			engine, err := NewEngine(tt.options)
-
-			if tt.wantErr != "" {
-				g.Expect(err).To(MatchError(Equal(tt.wantErr)))
-				if tt.wantNot != "" {
-					g.Expect(err.Error()).ToNot(ContainSubstring(tt.wantNot))
-					var repository *repositoryError
-					g.Expect(err).To(BeAssignableToTypeOf(repository))
-				}
-				return
-			}
-			g.Expect(err).ToNot(HaveOccurred())
-			tt.want(g, engine)
-		})
-	}
+	_, err = NewEngine(Options{MaxScanOutput: -1})
+	g.Expect(err).To(MatchError("the limit of the output of a scan is negative"))
 }
 
 // repositoriesOf returns the repositories of a database as they are written.

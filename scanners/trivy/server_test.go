@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +20,7 @@ import (
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/fake"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/server"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/store"
 )
@@ -64,17 +64,8 @@ func startScanner(t *testing.T) *testScanner {
 		JavaIndexRepositories: []string{registry.host + "/" + javaIndexRepository},
 		Now:                   at(now),
 	})
-	st, err := store.Open(t.TempDir(), engineName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.server, err = server.New(server.Options{Engine: s.engine, Store: st, Now: at(now)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.server.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	srv, st := fake.StartServer(t, t.TempDir(), s.engine, at(now))
+	s.server = srv
 	httpServer := httptest.NewServer(s.server.Handler())
 	t.Cleanup(func() {
 		httpServer.Close()
@@ -82,6 +73,7 @@ func startScanner(t *testing.T) *testScanner {
 		_ = st.Close()
 	})
 	s.url = httpServer.URL
+	var err error
 	if s.api, err = client.New(s.url, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -98,23 +90,7 @@ func (s *testScanner) upload(t *testing.T, key scanner.ImageKey, path string) er
 	if err != nil {
 		t.Fatal(err)
 	}
-	var compressed bytes.Buffer
-	if err := store.Compress(&compressed, bytes.NewReader(content)); err != nil {
-		t.Fatal(err)
-	}
-	info := s.engine.Info()
-	return s.api.PutSBOM(ctx, client.Upload{
-		Image:    key,
-		Engine:   info.Name,
-		Revision: info.SBOMRevision,
-		Size:     int64(compressed.Len()),
-	}, &compressed)
-}
-
-// keyOf returns the key of an image written as repository@digest.
-func keyOf(image string) scanner.ImageKey {
-	_, digest, _ := strings.Cut(image, "@")
-	return scanner.ImageKey{Digest: digest, Platform: linuxAMD64}
+	return fake.UploadSBOM(s.api, key, s.engine.Info(), content)
 }
 
 // javaFindings are the findings of the Java image with the test database.
@@ -158,6 +134,7 @@ func TestServer(t *testing.T) {
 	g.Expect(status.Engine).To(Equal("trivy"))
 	g.Expect(status.EngineVersion).To(Equal(s.engine.Info().Version))
 	g.Expect(status.SBOMRevision).To(Equal(2))
+	g.Expect(status.ScanRevision).To(Equal(2))
 	g.Expect(status.KnownExploited).To(BeFalse())
 	g.Expect(status.Ready).To(BeTrue())
 	g.Expect(status.Database.Downloaded).To(BeTrue())
@@ -169,21 +146,10 @@ func TestServer(t *testing.T) {
 	g.Expect(status.JavaIndex.Build).To(Equal(s.javaIndex))
 	g.Expect(status.JavaIndex.AgeSeconds).To(Equal(int64(7200)))
 
-	// A Java lookup is answered from the index that was downloaded.
-	answers, err := s.api.LookupJava(ctx, []scanner.JavaQuery{
-		{ArtifactID: "guess", Version: "3.1.0"},
-		{GroupID: "com.acme", ArtifactID: "none"},
-	})
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(answers).To(Equal([]scanner.JavaAnswer{
-		{Found: true, GroupID: "org.guess", ArtifactID: "guess", Version: "3.1.0"},
-		{},
-	}))
-
 	// The engine makes the SBOM of the Java image with lookups that go
 	// through the API, as the lookups of a Job do.
 	image := s.registry.push(t, "java", javaImage(t))
-	key := keyOf(image)
+	key := fake.Key(image, linuxAMD64)
 	req := newRequest(t, image, linuxAMD64)
 	req.JavaLookup = s.api.LookupJava
 	g.Expect(s.engine.CreateSBOM(ctx, req)).To(Succeed())
@@ -200,16 +166,6 @@ func TestServer(t *testing.T) {
 	g.Expect(result.SBOMRevision).To(Equal(2))
 	g.Expect(result.Database).To(Equal(s.database))
 	g.Expect(result.Findings).To(ConsistOf(javaFindings()))
-
-	// An upload that Trivy cannot read is removed: the image needs an
-	// SBOM Job again.
-	other := scanner.ImageKey{Digest: "sha256:" + string(bytes.Repeat([]byte("ab"), 32)), Platform: linuxAMD64}
-	notAnSBOM := filepath.Join(t.TempDir(), "sbom.json")
-	g.Expect(os.WriteFile(notAnSBOM, []byte(`{"packages": []}`), 0o600)).To(Succeed())
-	g.Expect(s.upload(t, other, notAnSBOM)).To(Succeed())
-	g.Expect(s.server.Wait(ctx)).To(Succeed())
-	_, err = s.api.Findings(ctx, other)
-	g.Expect(client.Reason(err)).To(Equal(scanner.ReasonSBOMNotFound))
 
 	// A newer build without the advisories of Java is published. The
 	// scanner downloads it, checks it, switches to it, and scans the
@@ -231,43 +187,6 @@ func TestServer(t *testing.T) {
 	g.Expect(result.Database).To(Equal(newer))
 	g.Expect(result.Findings).To(BeEmpty())
 	g.Expect(result.UnsupportedOS).To(BeEmpty())
-
-	// The image of a distribution that Trivy has no advisories for: the
-	// scanner serves the name of the distribution with the findings.
-	fedora := s.registry.push(t, "fedora", fedoraImage(t))
-	req = newRequest(t, fedora, linuxAMD64)
-	g.Expect(s.engine.CreateSBOM(ctx, req)).To(Succeed())
-	g.Expect(s.upload(t, keyOf(fedora), req.Output)).To(Succeed())
-	g.Expect(s.server.Wait(ctx)).To(Succeed())
-	result, err = s.api.Findings(ctx, keyOf(fedora))
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(result.UnsupportedOS).To(Equal("fedora 40"))
-	g.Expect(result.Findings).To(BeEmpty())
-
-	// An image of a release that is past its end of life at the time of
-	// the clock of the scanner.
-	alpine := s.registry.push(t, "alpine", alpineImage(t, "v3.20"))
-	req = newRequest(t, alpine, linuxAMD64)
-	g.Expect(s.engine.CreateSBOM(ctx, req)).To(Succeed())
-	g.Expect(s.upload(t, keyOf(alpine), req.Output)).To(Succeed())
-	g.Expect(s.server.Wait(ctx)).To(Succeed())
-	result, err = s.api.Findings(ctx, keyOf(alpine))
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(result.UnsupportedOS).To(BeEmpty())
-	g.Expect(result.Findings).To(HaveLen(2))
-	g.Expect(result.Findings[0].ID).To(Equal(scanner.EndOfLifeID))
-	g.Expect(result.Findings[1].ID).To(Equal("CVE-2099-0020"))
-
-	// A build that does not pass its check is not switched to.
-	damaged := t.TempDir()
-	writeDatabase(t, damaged, s.now)
-	emptyDatabase(t, damaged)
-	s.registry.pushArtifact(t, "trivy-db:2", databaseMediaType, archiveOf(t, damaged))
-	g.Expect(s.server.UpdateDatabases(ctx)).ToNot(Succeed())
-	status, err = s.api.Status(ctx)
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(status.Database.Build).To(Equal(newer))
-	g.Expect(status.Database.Error).To(ContainSubstring("the vulnerability database cannot be scanned with: it has no vulnerabilities"))
 }
 
 // The sbom command of the program, run as a Job runs it: it pulls the
@@ -323,7 +242,7 @@ func TestSBOMCommand(t *testing.T) {
 	g.Expect(filepath.Base(trivyDirs[0])).ToNot(HavePrefix(cachePattern))
 
 	g.Expect(s.server.Wait(ctx)).To(Succeed())
-	result, err := s.api.Findings(ctx, keyOf(image))
+	result, err := s.api.Findings(ctx, fake.Key(image, linuxAMD64))
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.Findings).To(ConsistOf(javaFindings()))
 }

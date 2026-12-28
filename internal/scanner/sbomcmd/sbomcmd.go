@@ -47,8 +47,8 @@
 // scanner.ExitTerminated: a command that exits 0 while its pod is evicted
 // leaves a Job that is complete with no SBOM.
 //
-// The flags, each with an environment variable that is used when the flag
-// is not given:
+// The Job and the command use the flag names from package scanner. Each
+// flag has an environment variable that is used when the flag is not given:
 //
 //	--image                     SBOM_IMAGE                     the image, as repository@digest
 //	--platform                  SBOM_PLATFORM                  the platform, as os/arch

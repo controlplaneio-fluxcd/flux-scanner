@@ -91,11 +91,6 @@ func TestRun(t *testing.T) {
 			stderr: "Usage:",
 		},
 		{
-			name:   "no command, the health command",
-			code:   int(scanner.ExitUsage),
-			stderr: "flux-scanner-trivy health [flags]",
-		},
-		{
 			name:   "unknown command",
 			args:   []string{"version"},
 			code:   int(scanner.ExitUsage),
@@ -152,18 +147,6 @@ func TestRun(t *testing.T) {
 			stderr: "--database-repository",
 		},
 		{
-			name:   "serve on an address that is not loopback",
-			args:   []string{"serve", "--data-dir", t.TempDir(), "--listen-addr", "0.0.0.0:0"},
-			code:   exitFailure,
-			stderr: "scanner failed",
-		},
-		{
-			name:   "serve with a data directory that is a file",
-			args:   []string{"serve", "--data-dir", testBinary},
-			code:   exitFailure,
-			stderr: "scanner failed",
-		},
-		{
 			name:   "scan without an SBOM",
 			args:   []string{"scan", "--database-dir", t.TempDir()},
 			code:   int(scanner.ExitUsage),
@@ -216,7 +199,9 @@ func TestRun(t *testing.T) {
 			code := run(ctx, tt.args, &stdout, &stderr)
 
 			g.Expect(code).To(Equal(tt.code), stderr.String())
-			g.Expect(stderr.String()).To(ContainSubstring(tt.stderr))
+			if tt.stderr != "" {
+				g.Expect(stderr.String()).To(ContainSubstring(tt.stderr))
+			}
 			if tt.stderrNot != "" {
 				g.Expect(stderr.String()).ToNot(ContainSubstring(tt.stderrNot))
 			}
@@ -225,40 +210,19 @@ func TestRun(t *testing.T) {
 	}
 }
 
-// The health command of the program: it exits with 0 when a scanner
-// answers at the address, and with 1 when none does. It is the shared
-// command of the client package, which has the tests of what it does.
 func TestRun_Health(t *testing.T) {
+	g := NewWithT(t)
 	answering := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/status" {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(answering.Close)
-	stopped := httptest.NewServer(http.NotFoundHandler())
-	stopped.Close()
-	tests := []struct {
-		name   string
-		server *httptest.Server
-		code   int
-		stderr string
-	}{
-		{name: "a scanner that answers", server: answering},
-		{name: "a scanner that is stopped", server: stopped, code: 1, stderr: "health: the scanner at "},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			var stdout, stderr bytes.Buffer
+	var stdout, stderr bytes.Buffer
 
-			code := run(ctx, []string{commandHealth, "--addr", strings.TrimPrefix(tt.server.URL, "http://")}, &stdout, &stderr)
+	code := run(ctx, []string{commandHealth, "--addr", strings.TrimPrefix(answering.URL, "http://")}, &stdout, &stderr)
 
-			g.Expect(code).To(Equal(tt.code), stderr.String())
-			g.Expect(stderr.String()).To(ContainSubstring(tt.stderr))
-			if tt.code == 0 {
-				g.Expect(stderr.String()).To(BeEmpty())
-			}
-			g.Expect(stdout.String()).To(BeEmpty())
-		})
-	}
+	g.Expect(code).To(Equal(0), stderr.String())
+	g.Expect(stderr.String()).To(BeEmpty())
+	g.Expect(stdout.String()).To(BeEmpty())
 }

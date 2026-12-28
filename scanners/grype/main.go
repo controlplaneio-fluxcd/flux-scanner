@@ -19,15 +19,11 @@ package main
 
 import (
 	"context"
-	"crypto/fips140"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
-	"os/signal"
-	"syscall"
-	"time"
 
 	// The pure Go SQLite driver, registered under the name sqlite. Grype
 	// reads its database with it, and Syft the package database of an
@@ -41,7 +37,6 @@ import (
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/sbomcmd"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/server"
-	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/store"
 )
 
 // VERSION is the version of the program, set when it is built.
@@ -91,38 +86,21 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 }
 
-// serve runs the scanner until it gets SIGTERM or SIGINT, or until ctx
-// is done. It returns the exit code of the program.
+// serve configures Grype and runs the scanner with the parsed flags.
 func serve(ctx context.Context, args []string, stderr io.Writer) int {
-	var (
-		listenAddr            string
-		dataDir               string
-		databaseURL           string
-		databaseCAFile        string
-		databaseCheckInterval time.Duration
-		databaseMaxAge        time.Duration
-		scanConcurrency       int
-		logLevel              string
-	)
+	var common server.ServeFlags
+	var databaseURL, databaseCAFile string
 
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.StringVar(&listenAddr, "listen-addr", client.DefaultAddr,
-		"The address the API binds to. It has to be a loopback address: the API has no authentication.")
-	flags.StringVar(&dataDir, "data-dir", "/data",
-		"The directory of the scanner on the volume. The engine keeps its files in the grype directory under it.")
+	common.Bind(flags,
+		"The directory of the scanner on the volume. The engine keeps its files in the grype directory under it.",
+		"The time between two checks for a newer build of the vulnerability database.",
+		"The number of scans that run at once. Zero means the number of CPUs of the container.")
 	flags.StringVar(&databaseURL, "database-url", DefaultDatabaseURL,
 		"The URL of the listing of the vulnerability database: a latest.json file, or the URL that holds v6/latest.json.")
 	flags.StringVar(&databaseCAFile, "database-ca-file", "",
 		"The file with the CA certificates, in PEM, that the server of the vulnerability database is verified with.")
-	flags.DurationVar(&databaseCheckInterval, "database-check-interval", server.DefaultDatabaseCheckInterval,
-		"The time between two checks for a newer build of the vulnerability database.")
-	flags.DurationVar(&databaseMaxAge, "database-max-age", server.DefaultDatabaseMaxAge,
-		"The age of the vulnerability database, counted from when it was built, past which nothing is scanned with it.")
-	flags.IntVar(&scanConcurrency, "scan-concurrency", 0,
-		"The number of scans that run at once. Zero means the number of CPUs of the container.")
-	flags.StringVar(&logLevel, "log-level", "info",
-		"The log level: debug, info, warn or error.")
 	if err := flags.Parse(args); err != nil {
 		// The flag set has printed the flags for --help. It prints
 		// nothing for a flag that is not valid.
@@ -138,8 +116,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 
 	var level slog.Level
-	if err := level.UnmarshalText([]byte(logLevel)); err != nil {
-		_, _ = fmt.Fprintf(stderr, "--log-level %q is not a log level\n", logLevel)
+	if err := level.UnmarshalText([]byte(common.LogLevel)); err != nil {
+		_, _ = fmt.Fprintf(stderr, "--log-level %q is not a log level\n", common.LogLevel)
 		return int(scanner.ExitUsage)
 	}
 	engine, err := NewEngine(Options{
@@ -154,44 +132,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	log := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: level}))
 	libraryLog.use(log)
 
-	if err := runServer(ctx, log, server.Options{
-		Logger:                log,
-		Engine:                engine,
-		DatabaseCheckInterval: databaseCheckInterval,
-		DatabaseMaxAge:        databaseMaxAge,
-		ScanConcurrency:       scanConcurrency,
-	}, dataDir, listenAddr); err != nil {
+	if err := common.Run(ctx, engine, log, "version", VERSION); err != nil {
 		log.Error("scanner failed", "error", err)
 		return 1
 	}
 	return int(scanner.ExitOK)
-}
-
-// runServer opens the store of the engine under dataDir, puts the temp
-// directory of the process on the volume, and serves the API of the
-// scanner on listenAddr until ctx is done or the process is told to end.
-func runServer(ctx context.Context, log *slog.Logger, serverOpts server.Options, dataDir, listenAddr string) error {
-	st, err := store.Open(dataDir, engineName)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-
-	// The root filesystem of the container is read-only. What Grype and
-	// SQLite write while a database is imported goes to the volume, where
-	// the store removes it at the next start.
-	if err := os.Setenv(tempDirEnv, st.TempDir()); err != nil {
-		return err
-	}
-
-	serverOpts.Store = st
-	srv, err := server.New(serverOpts)
-	if err != nil {
-		return err
-	}
-
-	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
-	defer stop()
-	log.Info("starting scanner", "version", VERSION, "fips140", fips140.Enabled(), "dataDir", st.Dir())
-	return srv.ListenAndServe(ctx, listenAddr)
 }

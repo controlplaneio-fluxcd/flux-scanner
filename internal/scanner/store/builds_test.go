@@ -324,25 +324,25 @@ func TestValidateBuild(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.build, func(t *testing.T) {
 			g := NewWithT(t)
-			st := openStore(t)
-			b, err := st.Builds(DatabaseDir)
-			g.Expect(err).ToNot(HaveOccurred())
-			download(t, b, "content")
-
 			if tt.valid {
 				g.Expect(ValidateBuild(tt.build)).To(Succeed())
-				g.Expect(b.Switch(tt.build)).To(Succeed())
-				g.Expect(b.Size(tt.build)).To(BeNumerically(">", 0))
 				return
 			}
 			g.Expect(ValidateBuild(tt.build)).To(MatchError(ContainSubstring("cannot be a directory name")))
-			g.Expect(b.Switch(tt.build)).To(MatchError(ContainSubstring("cannot be a directory name")))
-			g.Expect(b.Remove(tt.build)).To(MatchError(ContainSubstring("cannot be a directory name")))
-			_, err = b.Size(tt.build)
-			g.Expect(err).To(MatchError(ContainSubstring("cannot be a directory name")))
-			g.Expect(files(t, st)).To(HaveLen(2), "the download is left as it was")
 		})
 	}
+
+	g := NewWithT(t)
+	st := openStore(t)
+	b, err := st.Builds(DatabaseDir)
+	g.Expect(err).ToNot(HaveOccurred())
+	download(t, b, "content")
+	const bad = "../b1"
+	g.Expect(b.Switch(bad)).To(MatchError(ContainSubstring("cannot be a directory name")))
+	g.Expect(b.Remove(bad)).To(MatchError(ContainSubstring("cannot be a directory name")))
+	_, err = b.Size(bad)
+	g.Expect(err).To(MatchError(ContainSubstring("cannot be a directory name")))
+	g.Expect(files(t, st)).To(HaveLen(2), "the download is left as it was")
 }
 
 func TestStore_Builds_Name(t *testing.T) {

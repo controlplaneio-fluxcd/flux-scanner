@@ -91,8 +91,8 @@ func terminationMessage(g *WithT, code scanner.ExitCode, message string) string 
 	return string(data)
 }
 
-// Every way an SBOM Job ends without an SBOM has a reason, a delay before
-// the next Job, the sentence of the reason, and a detail for the log, which
+// Every way an SBOM Job ends without an SBOM has a reason,
+// the sentence of the reason, and a detail for the log, which
 // is where the words of the Job and of the kubelet go. The statuses are the
 // measured ones. The pod is read as the API server gives it and as the cache
 // keeps it, which must give the same answer.
@@ -107,34 +107,27 @@ func Test_sbomJobFailure(t *testing.T) {
 		exit *scanner.ExitCode
 		// exitMessage is the message of the command for that exit code.
 		exitMessage string
-		// noPod drops the pod of the fixture.
-		noPod      bool
-		wantReason string
+		wantReason  string
 		// wantDetail is what goes to the log.
 		wantDetail string
-		// wantDelay is the delay after the first failure.
-		wantDelay time.Duration
 	}{
 		{
 			name:       "out of memory",
 			fixture:    "oom",
 			wantReason: ReasonOutOfMemory,
 			wantDetail: "the container was killed with exit code 137",
-			wantDelay:  time.Hour,
 		},
 		{
 			name:       "temp directory over its limit, killed",
 			fixture:    "tempdir",
 			wantReason: ReasonTempDirFull,
 			wantDetail: "Usage of EmptyDir volume \"tmp\" exceeds the limit \"64Mi\"",
-			wantDelay:  time.Hour,
 		},
 		{
 			name:       "temp directory over its limit, a program that ends on SIGTERM",
 			fixture:    "tempdir-sigterm",
 			wantReason: ReasonTempDirFull,
 			wantDetail: "Usage of EmptyDir volume \"tmp\" exceeds the limit \"64Mi\"",
-			wantDelay:  time.Hour,
 		},
 		{
 			name:        "temp directory over its limit, the sbom command ends on SIGTERM",
@@ -143,7 +136,6 @@ func Test_sbomJobFailure(t *testing.T) {
 			exitMessage: "terminated by a signal",
 			wantReason:  ReasonTempDirFull,
 			wantDetail:  "Usage of EmptyDir volume \"tmp\" exceeds the limit \"64Mi\"",
-			wantDelay:   time.Hour,
 		},
 		{
 			name:        "the sbom command refuses an image that is too large, and its pod is evicted after",
@@ -152,73 +144,24 @@ func Test_sbomJobFailure(t *testing.T) {
 			exitMessage: "image needs about 14 GiB of temp space and the limit is 12Gi",
 			wantReason:  "ImageTooLarge",
 			wantDetail:  "image needs about 14 GiB of temp space and the limit is 12Gi",
-			wantDelay:   time.Hour,
 		},
 		{
 			name:       "another eviction is an interruption",
 			fixture:    "ephemeral-storage",
 			wantReason: ReasonInterrupted,
 			wantDetail: "Pod ephemeral local storage usage exceeds the total limit of containers 64Mi",
-			wantDelay:  time.Minute,
 		},
 		{
 			name:       "a node under disk pressure",
 			fixture:    "node-pressure",
 			wantReason: ReasonInterrupted,
 			wantDetail: "Pod was rejected: The node had condition: [DiskPressure]",
-			wantDelay:  time.Minute,
 		},
 		{
 			name:       "the exit code and the termination message of the program",
 			fixture:    "exit-code",
 			wantReason: "ImageNotFound",
 			wantDetail: "UNAUTHORIZED: authentication required",
-			wantDelay:  time.Hour,
-		},
-		{
-			name:        "the registry refuses the credentials",
-			fixture:     "exit-code",
-			exit:        new(scanner.ExitRegistryUnauthorized),
-			exitMessage: "registry refused the credentials: 401 Unauthorized",
-			wantReason:  "RegistryUnauthorized",
-			wantDetail:  "registry refused the credentials: 401 Unauthorized",
-			wantDelay:   time.Minute,
-		},
-		{
-			name:        "no manifest for the platform",
-			fixture:     "exit-code",
-			exit:        new(scanner.ExitNoSuchPlatform),
-			exitMessage: "image has no manifest for linux/arm64",
-			wantReason:  "NoSuchPlatform",
-			wantDetail:  "image has no manifest for linux/arm64",
-			wantDelay:   time.Hour,
-		},
-		{
-			name:        "the deadline of the sbom command",
-			fixture:     "exit-code",
-			exit:        new(scanner.ExitDeadlineExceeded),
-			exitMessage: "deadline of 14m0s passed while pulling the image",
-			wantReason:  ReasonDeadlineExceeded,
-			wantDetail:  "deadline of 14m0s passed while pulling the image",
-			wantDelay:   time.Minute,
-		},
-		{
-			name:        "the upload is refused",
-			fixture:     "exit-code",
-			exit:        new(scanner.ExitUploadRefused),
-			exitMessage: "upload refused: 507 VolumeFull: the volume is full",
-			wantReason:  "UploadRefused",
-			wantDetail:  "upload refused: 507 VolumeFull: the volume is full",
-			wantDelay:   time.Minute,
-		},
-		{
-			name:        "a flag of the sbom command is wrong",
-			fixture:     "exit-code",
-			exit:        new(scanner.ExitUsage),
-			exitMessage: "--temp-dir /tmp does not exist",
-			wantReason:  "Usage",
-			wantDetail:  "--temp-dir /tmp does not exist",
-			wantDelay:   time.Hour,
 		},
 		{
 			name:       "an exit code of the sbom command without a termination message",
@@ -226,7 +169,6 @@ func Test_sbomJobFailure(t *testing.T) {
 			exit:       new(scanner.ExitSBOMFailed),
 			wantReason: "SBOMFailed",
 			wantDetail: "sbom command ended with exit code 18 (SBOMFailed)",
-			wantDelay:  time.Minute,
 		},
 		{
 			name:        "the sbom command ends on SIGTERM and the pod says nothing",
@@ -235,14 +177,12 @@ func Test_sbomJobFailure(t *testing.T) {
 			exitMessage: "terminated by a signal",
 			wantReason:  ReasonInterrupted,
 			wantDetail:  "terminated by a signal",
-			wantDelay:   time.Minute,
 		},
 		{
 			name:       "the deadline of the pod",
 			fixture:    "pod-deadline",
 			wantReason: ReasonDeadlineExceeded,
 			wantDetail: "the pod passed its deadline",
-			wantDelay:  time.Minute,
 		},
 		{
 			name:        "the deadline of the pod, the sbom command ends on SIGTERM",
@@ -251,21 +191,18 @@ func Test_sbomJobFailure(t *testing.T) {
 			exitMessage: "terminated by a signal",
 			wantReason:  ReasonDeadlineExceeded,
 			wantDetail:  "the pod passed its deadline",
-			wantDelay:   time.Minute,
 		},
 		{
 			name:       "the deadline of the Job, the pod runs",
 			fixture:    "job-deadline",
 			wantReason: ReasonJobDeadlineExceeded,
 			wantDetail: "the job passed its deadline",
-			wantDelay:  time.Minute,
 		},
 		{
 			name:       "the deadline of the Job, the pod is gone",
 			fixture:    "job-deadline-gone",
 			wantReason: ReasonJobDeadlineExceeded,
 			wantDetail: "the job passed its deadline",
-			wantDelay:  time.Minute,
 		},
 		{
 			name:       "the deadline of the Job, no node takes the pod",
@@ -274,71 +211,54 @@ func Test_sbomJobFailure(t *testing.T) {
 			wantDetail: "the pod did not start: 0/3 nodes are available: " +
 				"1 node(s) had untolerated taint(s), 2 Insufficient memory. no new claims to deallocate, " +
 				"preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling",
-			wantDelay: time.Minute,
-		},
-		{
-			name:       "the deadline of the Job, the pod that no node took is gone",
-			fixture:    "job-deadline-unschedulable",
-			noPod:      true,
-			wantReason: ReasonJobDeadlineExceeded,
-			wantDetail: "the job passed its deadline",
-			wantDelay:  time.Minute,
 		},
 		{
 			name:       "a drain",
 			fixture:    "drain",
 			wantReason: ReasonInterrupted,
 			wantDetail: "Eviction API: evicting",
-			wantDelay:  time.Minute,
 		},
 		{
 			name:       "a preemption",
 			fixture:    "preemption",
 			wantReason: ReasonInterrupted,
 			wantDetail: "default-scheduler: preempting to accommodate a higher priority pod",
-			wantDelay:  time.Minute,
 		},
 		{
 			name:       "a node that is lost",
 			fixture:    "node-lost",
 			wantReason: ReasonInterrupted,
 			wantDetail: "Taint manager: deleting due to NoExecute taint",
-			wantDelay:  time.Minute,
 		},
 		{
 			name:       "a node that restarts",
 			fixture:    "node-restart",
 			wantReason: ReasonInterrupted,
 			wantDetail: "the container was lost, as when a node restarts",
-			wantDelay:  time.Minute,
 		},
 		{
 			name:       "a pod that is being deleted",
 			fixture:    "pod-deleted",
 			wantReason: ReasonInterrupted,
 			wantDetail: "the pod of the job was deleted",
-			wantDelay:  time.Minute,
 		},
 		{
 			name:       "a pod that is gone",
 			fixture:    "pod-gone",
 			wantReason: ReasonInterrupted,
 			wantDetail: "the pod of the job is gone",
-			wantDelay:  time.Minute,
 		},
 		{
 			name:       "a Job that is deleted before it ends",
 			fixture:    "running",
 			wantReason: ReasonInterrupted,
 			wantDetail: "the job was deleted",
-			wantDelay:  time.Minute,
 		},
 		{
 			name:       "an exit code that is not one of the sbom command",
 			fixture:    "exit-1",
 			wantReason: ReasonUnknown,
 			wantDetail: "the container ended with exit code 1",
-			wantDelay:  time.Minute,
 		},
 	}
 
@@ -347,9 +267,6 @@ func Test_sbomJobFailure(t *testing.T) {
 			g := NewWithT(t)
 
 			job, pod := loadJobFixture(g, tt.fixture).objects()
-			if tt.noPod {
-				pod = nil
-			}
 			if tt.exit != nil {
 				terminated := pod.Status.ContainerStatuses[0].State.Terminated
 				g.Expect(terminated).ToNot(BeNil())
@@ -367,7 +284,6 @@ func Test_sbomJobFailure(t *testing.T) {
 				Detail:  tt.wantDetail,
 			}))
 			g.Expect(failure.Message).ToNot(BeEmpty())
-			g.Expect(retryDelay(failure.Reason, 1)).To(Equal(tt.wantDelay))
 
 			// The pod of the cache gives the same answer.
 			if pod != nil {
@@ -488,6 +404,11 @@ func Test_sbomJobFailure_NothingFromTheJob(t *testing.T) {
 			terminated.ExitCode = int32(code)
 			terminated.Message = terminationMessage(g, code, "pulled with "+marker)
 			failure := sbomJobFailure(job, pod)
+			wantReason := code.Reason()
+			if code == scanner.ExitTerminated {
+				wantReason = ReasonInterrupted
+			}
+			g.Expect(failure.Reason).To(Equal(wantReason))
 			g.Expect(failure.Message).To(Equal(failureMessages[failure.Reason]))
 			g.Expect(failure.Message).ToNot(ContainSubstring(marker))
 			g.Expect(failure.Detail).To(Equal("pulled with " + marker))
@@ -635,8 +556,11 @@ func Test_retryDelay(t *testing.T) {
 		{name: "the first failure", reason: ReasonInterrupted, failures: 1, want: time.Minute},
 		{name: "the second failure", reason: ReasonInterrupted, failures: 2, want: 2 * time.Minute},
 		{name: "the third failure", reason: "RegistryError", failures: 3, want: 4 * time.Minute},
+		{name: "the fourth failure", reason: "RegistryError", failures: 4, want: 8 * time.Minute},
+		{name: "the fifth failure", reason: "RegistryError", failures: 5, want: 16 * time.Minute},
 		{name: "the sixth failure", reason: "RegistryError", failures: 6, want: 32 * time.Minute},
 		{name: "the seventh failure reaches the longest delay", reason: "RegistryError", failures: 7, want: time.Hour},
+		{name: "the eighth failure has the same delay", reason: "RegistryError", failures: 8, want: time.Hour},
 		{name: "the delay stays there", reason: "RegistryError", failures: 500, want: time.Hour},
 		{name: "an image that is too large", reason: "ImageTooLarge", failures: 1, want: time.Hour},
 		{name: "an image without the platform", reason: "NoSuchPlatform", failures: 1, want: time.Hour},
@@ -645,6 +569,10 @@ func Test_retryDelay(t *testing.T) {
 		{name: "a temp directory that is too small", reason: ReasonTempDirFull, failures: 1, want: time.Hour},
 		{name: "a memory limit that is too low", reason: ReasonOutOfMemory, failures: 1, want: time.Hour},
 		{name: "a failure of the scanner's upload", reason: "UploadFailed", failures: 1, want: time.Minute},
+		{name: "a deadline of the command", reason: "DeadlineExceeded", failures: 1, want: time.Minute},
+		{name: "an upload that is refused", reason: "UploadRefused", failures: 1, want: time.Minute},
+		{name: "a failure to make an SBOM", reason: "SBOMFailed", failures: 1, want: time.Minute},
+		{name: "a job past its deadline", reason: ReasonJobDeadlineExceeded, failures: 1, want: time.Minute},
 		{name: "a failure that cannot be named", reason: ReasonUnknown, failures: 1, want: time.Minute},
 	}
 

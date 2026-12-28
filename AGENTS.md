@@ -162,7 +162,7 @@ so that the scratch code in it stays out of the main module.
 - An image reference is read by `scanner.ParseImageName` and nowhere else, so
   that every package gives an image the same name.
 - The controller watches pods and nodes cluster-wide and nothing else
-  cluster-wide. The cache keeps of them only what `TransformPod` and
+  cluster-wide. The cache keeps of them only what `NewPodTransform` and
   `TransformNode` in `internal/controller/cache.go` let through: code that
   reads another field of a cached pod or node adds it there first, and to
   `podChanged` when a change of it must start a reconciliation. Of the state
@@ -266,6 +266,8 @@ so that the scratch code in it stays out of the main module.
   with the engine of the program, and `health` is `client.Health`, which
   opens no engine and writes no file. What does not depend on the engine
   goes into the shared packages, not into a scanner program.
+  Each program sets up its logger and engine. `server.ServeFlags` binds
+  the common flags, opens the store and serves until the process stops.
 - The probes of the scanner container run the `health` command: the scanner
   listens on a loopback address, where the kubelet cannot reach it. The
   command exits with 0 when the scanner answers `GET /v1/status` with 200,
@@ -289,8 +291,10 @@ so that the scratch code in it stays out of the main module.
   the first build. `Database.Download` takes it as `maxBytes`, and an engine
   stops at the lower of it and its own size limit, with the archive and the
   files unpacked from it counted together while both are on the volume. A
-  download that fails leaves nothing in its directory. The Grype engine does
-  not count the indexes that Grype's import adds after it has unpacked.
+  download that fails leaves nothing in its directory. After the engine
+  checks the build, the store syncs the whole tree before switching to it.
+  Grype's download limit does not count the indexes its import adds after
+  it has unpacked.
 - The image of a platform is found in an index by `sbomcmd.PlatformImages`,
   for the size check of the `sbom` command and for the engine that pulls it,
   so that both mean the same image. The size check counts the config of an
@@ -298,6 +302,8 @@ so that the scratch code in it stays out of the main module.
   that `PlatformImages` returns. The SBOM names the requested reference
   and repository digest, and the manifest of the selected platform image.
   `TestCreateSBOM_Platform` checks both the source and the packages.
+  Both engines pull with `sbomcmd.Authenticator`, using only the credentials
+  of the request.
 - Every request of a scanner program to a registry or a database server
   has the User-Agent of `scanner.UserAgentFor`, `fluxcd-scanner/<version>`
   with the `VERSION` of the program, which `main.go` also gives
@@ -515,13 +521,15 @@ so that the scratch code in it stays out of the main module.
   `internal/scanner/client` in the same pull request.
 - The exit codes of the `sbom` command (`scanner.ExitCode`) are read by the
   controller from the status of a pod. A code keeps its number.
+  The Job and the command share the flag and provider names in `internal/scanner`.
 - Tests use Gomega with the dot-import and are table-driven. Ginkgo is not used.
 - Tests of the scanner packages use `fake.Start`, which runs the real server
   and store with a made-up engine in a temporary directory, and the
   in-process registry of go-containerregistry for an image to pull. They do
   not sleep to synchronise: the clock (`fake.Clock`), the database check and
   the retry delays are injected, and `Scanner.Wait` returns when the scans
-  are done.
+  are done. The engine suites use `fake.StartServer` to open their store
+  and start the server with their own engine and clock.
 - Tests of the Grype scanner download nothing. They build a small database
   with the writer of Grype and serve its listing and archive from a local
   HTTP server (`publisher`), build their images in the in-process registry,

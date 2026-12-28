@@ -25,7 +25,6 @@ import (
 	"github.com/anchore/syft/syft/sbom"
 	"github.com/anchore/syft/syft/source"
 	"github.com/anchore/syft/syft/source/stereoscopesource"
-	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 
@@ -39,7 +38,7 @@ const (
 
 	// tempDirEnv is the environment variable that says where Syft and
 	// stereoscope, as every Go program, write their temp files.
-	tempDirEnv = "TMPDIR"
+	tempDirEnv = scanner.TempDirEnv
 )
 
 // CreateSBOM pulls the image of the request for its platform from the
@@ -110,7 +109,7 @@ func (e *Engine) catalogImage(ctx context.Context, req scanner.SBOMRequest) (*sb
 	if err != nil {
 		return nil, fmt.Errorf("failed to pull the image: %w", err)
 	}
-	auth := authenticator(req.Auth)
+	auth := sbomcmd.Authenticator(req.Auth)
 	userAgent := scanner.UserAgentFor(e.version)
 	images, err := sbomcmd.PlatformImages(ref, req.Platform,
 		remote.WithContext(ctx),
@@ -187,20 +186,6 @@ func setProgramName(program string) (restore func()) {
 	previous := os.Args[0]
 	os.Args[0] = program
 	return func() { os.Args[0] = previous }
-}
-
-// authenticator supplies only the credentials of the request for both
-// the index lookup and stereoscope's pull, also when there are none.
-func authenticator(auth scanner.RegistryAuth) authn.Authenticator {
-	if auth == (scanner.RegistryAuth{}) {
-		return authn.Anonymous
-	}
-	return authn.FromConfig(authn.AuthConfig{
-		Username:      auth.Username,
-		Password:      auth.Password,
-		IdentityToken: auth.IdentityToken,
-		RegistryToken: auth.RegistryToken,
-	})
 }
 
 // sbomConfig returns the settings Syft makes an SBOM with. They are the

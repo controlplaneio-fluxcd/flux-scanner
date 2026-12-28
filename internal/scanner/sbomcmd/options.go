@@ -21,9 +21,6 @@ import (
 )
 
 const (
-	// envPrefix starts the name of the environment variable of a flag.
-	envPrefix = "SBOM_"
-
 	// defaultDeadline is the time the command has when none is set, a
 	// little less than the deadline of a Job.
 	defaultDeadline = 14 * time.Minute
@@ -31,14 +28,10 @@ const (
 	// defaultMessagePath is where the kubelet reads the termination
 	// message of a container from.
 	defaultMessagePath = "/dev/termination-log"
-
-	// providerGeneric is the provider of a Job that has no identity of a
-	// cloud.
-	providerGeneric = "generic"
 )
 
 // providers are the clouds that give a Job registry credentials.
-var providers = []string{"aws", "azure", "gcp"}
+var providers = []string{scanner.ProviderAWS, scanner.ProviderAzure, scanner.ProviderGCP}
 
 // options holds the settings of the command.
 type options struct {
@@ -65,31 +58,32 @@ type options struct {
 }
 
 // parse reads the settings from the arguments and, for a flag that is
-// not given, from its environment variable. The termination message path
-// is set also when it returns an error.
+// not given, from its environment variable. A Job gets its memory limit
+// from the kubelet through SBOMMemoryLimitEnv. The termination message
+// path is set also when parse returns an error.
 func (c *command) parse(args []string) (options, error) {
 	opts := options{messagePath: defaultMessagePath}
 	var platform, tempLimit, memoryLimit string
 
 	flags := pflag.NewFlagSet("sbom", pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	flags.StringVar(&opts.image, "image", "", "the image, as repository@digest")
-	flags.StringVar(&platform, "platform", "", "the platform, as os/arch")
-	flags.StringVar(&opts.uploadURL, "upload-url", "", "the URL of the controller's upload port")
-	flags.StringVar(&opts.tempDir, "temp-dir", os.TempDir(), "the directory to work in")
-	flags.StringVar(&tempLimit, "temp-limit", "0", "the size limit of the temp directory")
-	flags.StringVar(&memoryLimit, "memory-limit", "0", "the memory limit of the container")
-	flags.DurationVar(&opts.deadline, "deadline", defaultDeadline, "the time the command has")
-	flags.StringVar(&opts.provider, "provider", providerGeneric, "the cloud to get registry credentials from")
-	flags.StringVar(&opts.pullSecretsDir, "pull-secrets-dir", "", "the directory the pull secrets are mounted in")
-	flags.StringVar(&opts.messagePath, "termination-message-path", defaultMessagePath, "the file the result is written to")
+	flags.StringVar(&opts.image, scanner.FlagImage, "", "the image, as repository@digest")
+	flags.StringVar(&platform, scanner.FlagPlatform, "", "the platform, as os/arch")
+	flags.StringVar(&opts.uploadURL, scanner.FlagUploadURL, "", "the URL of the controller's upload port")
+	flags.StringVar(&opts.tempDir, scanner.FlagTempDir, os.TempDir(), "the directory to work in")
+	flags.StringVar(&tempLimit, scanner.FlagTempLimit, "0", "the size limit of the temp directory")
+	flags.StringVar(&memoryLimit, scanner.FlagMemoryLimit, "0", "the memory limit of the container")
+	flags.DurationVar(&opts.deadline, scanner.FlagDeadline, defaultDeadline, "the time the command has")
+	flags.StringVar(&opts.provider, scanner.FlagProvider, scanner.ProviderGeneric, "the cloud to get registry credentials from")
+	flags.StringVar(&opts.pullSecretsDir, scanner.FlagPullSecretsDir, "", "the directory the pull secrets are mounted in")
+	flags.StringVar(&opts.messagePath, scanner.FlagTerminationMessagePath, defaultMessagePath, "the file the result is written to")
 
 	err := flags.Parse(args)
 	flags.VisitAll(func(flag *pflag.Flag) {
 		if flag.Changed || err != nil {
 			return
 		}
-		env := envPrefix + strings.ToUpper(strings.ReplaceAll(flag.Name, "-", "_"))
+		env := flagEnv(flag.Name)
 		if value := c.getenv(env); value != "" {
 			if setErr := flag.Value.Set(value); setErr != nil {
 				err = fmt.Errorf("%s: %w", env, setErr)
@@ -134,11 +128,20 @@ func (c *command) parse(args []string) (options, error) {
 	if opts.deadline <= 0 {
 		return opts, fmt.Errorf("--deadline %s is not a time to work in", opts.deadline)
 	}
-	if opts.provider != providerGeneric && !slices.Contains(providers, opts.provider) {
+	if opts.provider != scanner.ProviderGeneric && !slices.Contains(providers, opts.provider) {
 		return opts, fmt.Errorf("--provider %q is not one of %s or %s",
-			opts.provider, strings.Join(providers, ", "), providerGeneric)
+			opts.provider, strings.Join(providers, ", "), scanner.ProviderGeneric)
 	}
 	return opts, nil
+}
+
+// flagEnv returns the environment variable of an sbom flag. The memory
+// limit variable is also named explicitly in the Job's container spec.
+func flagEnv(flagName string) string {
+	if flagName == scanner.FlagMemoryLimit {
+		return scanner.SBOMMemoryLimitEnv
+	}
+	return scanner.SBOMEnvPrefix + strings.ToUpper(strings.ReplaceAll(flagName, "-", "_"))
 }
 
 // parseSize reads a size in bytes written as a Kubernetes quantity, such

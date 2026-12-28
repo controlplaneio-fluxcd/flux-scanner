@@ -13,6 +13,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -152,9 +153,8 @@ func (r *testRegistry) push(t *testing.T, repository string, image v1.Image) str
 	return ref.String()
 }
 
-// pushIndex pushes an index of the images, each for the platform of its
-// config, and returns its reference with the digest of the index.
-func (r *testRegistry) pushIndex(t *testing.T, repository string, images ...v1.Image) string {
+// imageIndex builds an index with the platform of each image's config.
+func imageIndex(t *testing.T, images ...v1.Image) v1.ImageIndex {
 	t.Helper()
 	var index v1.ImageIndex = empty.Index
 	for _, image := range images {
@@ -167,6 +167,12 @@ func (r *testRegistry) pushIndex(t *testing.T, repository string, images ...v1.I
 			Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: config.OS, Architecture: config.Architecture}},
 		})
 	}
+	return index
+}
+
+// pushIndex pushes an index to a repository and returns its reference by digest.
+func (r *testRegistry) pushIndex(t *testing.T, repository string, index v1.ImageIndex) string {
+	t.Helper()
 	digest, err := index.Digest()
 	if err != nil {
 		t.Fatal(err)
@@ -176,37 +182,6 @@ func (r *testRegistry) pushIndex(t *testing.T, repository string, images ...v1.I
 		t.Fatal(err)
 	}
 	if err := remote.WriteIndex(ref, index); err != nil {
-		t.Fatal(err)
-	}
-	return ref.String()
-}
-
-// pushNestedIndex pushes an index that holds, with no platform, an index
-// of the images, each for the platform of its config. It returns its
-// reference with the digest of the outer index.
-func (r *testRegistry) pushNestedIndex(t *testing.T, repository string, images ...v1.Image) string {
-	t.Helper()
-	var inner v1.ImageIndex = empty.Index
-	for _, image := range images {
-		config, err := image.ConfigFile()
-		if err != nil {
-			t.Fatal(err)
-		}
-		inner = mutate.AppendManifests(inner, mutate.IndexAddendum{
-			Add:        image,
-			Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: config.OS, Architecture: config.Architecture}},
-		})
-	}
-	outer := mutate.AppendManifests(empty.Index, mutate.IndexAddendum{Add: inner})
-	digest, err := outer.Digest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ref, err := name.NewDigest(r.host + "/" + repository + "@" + digest.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := remote.WriteIndex(ref, outer); err != nil {
 		t.Fatal(err)
 	}
 	return ref.String()
@@ -537,18 +512,26 @@ const (
 	mavenBucket     = "maven::GitHub Security Advisory Maven"
 )
 
+// updateDatabase runs one write transaction on the test database in dir.
+func updateDatabase(t *testing.T, dir string, update func(*bolt.Tx) error) {
+	t.Helper()
+	db, err := bolt.Open(trivydb.Path(dir), 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(db.Update(update), db.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // writeDatabase writes a small vulnerability database to dir, in the
 // layout that trivy-db publishes, with the public functions of trivy-db
 // and a bolt handle of its own: the one handle that trivy-db has for the
 // process is not used.
 func writeDatabase(t *testing.T, dir string, built time.Time) {
 	t.Helper()
-	db, err := bolt.Open(trivydb.Path(dir), 0o600, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config := trivydb.Config{}
-	err = db.Update(func(tx *bolt.Tx) error {
+	updateDatabase(t, dir, func(tx *bolt.Tx) error {
+		config := trivydb.Config{}
 		sources := map[string]dbtypes.DataSource{
 			alpine320Bucket: {ID: vulnerability.Alpine, Name: "Alpine Secdb", URL: "https://secdb.alpinelinux.org/"},
 			alpine321Bucket: {ID: vulnerability.Alpine, Name: "Alpine Secdb", URL: "https://secdb.alpinelinux.org/"},
@@ -631,13 +614,7 @@ func writeDatabase(t *testing.T, dir string, built time.Time) {
 		}
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	err = metadata.NewClient(dir).Update(metadata.Metadata{
+	err := metadata.NewClient(dir).Update(metadata.Metadata{
 		Version:    trivydb.SchemaVersion,
 		NextUpdate: built.Add(24 * time.Hour),
 		UpdatedAt:  built,
@@ -715,7 +692,6 @@ func publishJavaIndex(t *testing.T, images *testRegistry, built time.Time) strin
 type component struct {
 	Type    string `json:"type"`
 	Name    string `json:"name"`
-	Group   string `json:"group"`
 	Version string `json:"version"`
 	PURL    string `json:"purl"`
 
@@ -892,72 +868,19 @@ var metadataTime = time.Date(2026, 12, 27, 6, 0, 0, 0, time.UTC)
 // advisoryBuckets are the buckets of advisories of the test database.
 var advisoryBuckets = []string{alpine320Bucket, alpine321Bucket, debianBucket, goBucket, mavenBucket}
 
-// createBucket adds an empty bucket to the test database in dir, with a
-// bolt handle of its own.
+// createBucket adds an empty bucket to the test database in dir.
 func createBucket(t *testing.T, dir, bucket string) {
 	t.Helper()
-	db, err := bolt.Open(trivydb.Path(dir), 0o600, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = db.Update(func(tx *bolt.Tx) error {
+	updateDatabase(t, dir, func(tx *bolt.Tx) error {
 		_, err := tx.CreateBucket([]byte(bucket))
 		return err
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
 }
 
-// clearBucket removes a bucket from the test database in dir, with a
-// bolt handle of its own.
+// clearBucket removes a bucket from the test database in dir.
 func clearBucket(t *testing.T, dir, bucket string) {
 	t.Helper()
-	db, err := bolt.Open(trivydb.Path(dir), 0o600, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = db.Update(func(tx *bolt.Tx) error {
+	updateDatabase(t, dir, func(tx *bolt.Tx) error {
 		return tx.DeleteBucket([]byte(bucket))
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// emptyDatabase removes every bucket from the test database in dir, with
-// a bolt handle of its own.
-func emptyDatabase(t *testing.T, dir string) {
-	t.Helper()
-	db, err := bolt.Open(trivydb.Path(dir), 0o600, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = db.Update(func(tx *bolt.Tx) error {
-		var buckets [][]byte
-		if err := tx.ForEach(func(name []byte, _ *bolt.Bucket) error {
-			buckets = append(buckets, slices.Clone(name))
-			return nil
-		}); err != nil {
-			return err
-		}
-		for _, bucket := range buckets {
-			if err := tx.DeleteBucket(bucket); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
 }

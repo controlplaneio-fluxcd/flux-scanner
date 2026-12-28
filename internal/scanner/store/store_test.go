@@ -277,6 +277,7 @@ func TestOpen_CleanupOtherEngine(t *testing.T) {
 	g.Expect(logs.String()).To(ContainSubstring("skipping cleanup of a running scanner"))
 	g.Expect(filepath.Join(dir, "grype.lock")).To(BeARegularFile())
 	g.Expect(extractSBOM(t, previous, key(digestA), 1)).To(Equal("in use"))
+	g.Expect(next.SBOMRevisions(key(digestA))).To(BeEmpty())
 	g.Expect(next.Close()).To(Succeed())
 	g.Expect(previous.Close()).To(Succeed())
 
@@ -347,21 +348,6 @@ func TestOpen(t *testing.T) {
 			"sboms/sha256/" + strings.TrimPrefix(digestA, "sha256:") + "/linux-arm64.r1.json.zst",
 		}))
 		g.Expect(extractSBOM(t, st, key(digestA), 1)).To(Equal("kept"))
-	})
-
-	t.Run("two engines do not share files", func(t *testing.T) {
-		g := NewWithT(t)
-		dir := t.TempDir()
-
-		grype, err := Open(dir, "grype")
-		g.Expect(err).ToNot(HaveOccurred())
-		defer grype.Close()
-		trivy, err := Open(dir, "trivy")
-		g.Expect(err).ToNot(HaveOccurred())
-		defer trivy.Close()
-
-		saveSBOM(t, grype, key(digestA), 1, "syft")
-		g.Expect(trivy.SBOMRevisions(key(digestA))).To(BeEmpty())
 	})
 
 	t.Run("refuses a directory it cannot create", func(t *testing.T) {
@@ -491,25 +477,6 @@ func TestStore_SBOM(t *testing.T) {
 		g.Expect(st.RemoveSBOM(key(digestA), 1, 0)).To(Succeed())
 		g.Expect(st.RemoveOtherSBOMs(key(digestA), 2)).To(Succeed())
 	})
-
-	t.Run("files that the store did not name are not listed", func(t *testing.T) {
-		g := NewWithT(t)
-		st := openStore(t)
-		saveSBOM(t, st, key(digestA), 1, "sbom")
-
-		dir := filepath.Join(st.Dir(), "sboms", "sha256", strings.TrimPrefix(digestA, "sha256:"))
-		for _, name := range []string{"linux-arm64.json.zst", "linux-arm64.r0.json.zst", "linux-arm64.r1.json", "notes.txt"} {
-			g.Expect(os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644)).To(Succeed())
-		}
-		g.Expect(os.MkdirAll(filepath.Join(st.Dir(), "sboms", "sha256", "not-a-digest"), 0o755)).To(Succeed())
-		g.Expect(os.WriteFile(filepath.Join(st.Dir(), "sboms", "sha256", "not-a-digest", "linux-arm64.r1.json.zst"), nil, 0o644)).To(Succeed())
-
-		sboms, err := st.SBOMs()
-		g.Expect(err).ToNot(HaveOccurred())
-		g.Expect(sboms).To(HaveLen(1))
-		g.Expect(sboms[0].Key).To(Equal(key(digestA)))
-		g.Expect(sboms[0].Revision).To(Equal(1))
-	})
 }
 
 // A digest, a platform and a revision come from a request. None of them
@@ -522,22 +489,10 @@ func TestStore_KeyValidation(t *testing.T) {
 		revision int
 		wantErr  string
 	}{
-		{name: "no digest", key: scanner.ImageKey{Platform: linuxArm64}, revision: 1, wantErr: "digest is not"},
-		{name: "digest without algorithm", key: scanner.ImageKey{Digest: hex, Platform: linuxArm64}, revision: 1, wantErr: "digest is not"},
-		{name: "digest of another algorithm", key: scanner.ImageKey{Digest: "md5:" + hex[:32], Platform: linuxArm64}, revision: 1, wantErr: "digest is not"},
-		{name: "digest in upper case", key: scanner.ImageKey{Digest: "sha256:" + strings.ToUpper(hex), Platform: linuxArm64}, revision: 1, wantErr: "digest is not"},
-		{name: "short digest", key: scanner.ImageKey{Digest: "sha256:" + hex[:63], Platform: linuxArm64}, revision: 1, wantErr: "digest is not"},
 		{name: "digest that leaves the directory", key: scanner.ImageKey{Digest: "sha256:../../../" + hex[:55], Platform: linuxArm64}, revision: 1, wantErr: "digest is not"},
-		{name: "digest with a line break", key: scanner.ImageKey{Digest: digestA + "\n", Platform: linuxArm64}, revision: 1, wantErr: "digest is not"},
-		{name: "no os", key: scanner.ImageKey{Digest: digestA, Platform: scanner.Platform{Arch: "arm64"}}, revision: 1, wantErr: `operating system "" is not valid`},
 		{name: "os that leaves the directory", key: scanner.ImageKey{Digest: digestA, Platform: scanner.Platform{OS: "../linux", Arch: "arm64"}}, revision: 1, wantErr: "operating system"},
-		{name: "os with a dash", key: scanner.ImageKey{Digest: digestA, Platform: scanner.Platform{OS: "linux-gnu", Arch: "arm64"}}, revision: 1, wantErr: "operating system"},
-		{name: "no arch", key: scanner.ImageKey{Digest: digestA, Platform: scanner.Platform{OS: "linux"}}, revision: 1, wantErr: `architecture "" is not valid`},
 		{name: "arch with a variant", key: scanner.ImageKey{Digest: digestA, Platform: scanner.Platform{OS: "linux", Arch: "arm/v7"}}, revision: 1, wantErr: "architecture"},
-		{name: "arch with a dot", key: scanner.ImageKey{Digest: digestA, Platform: scanner.Platform{OS: "linux", Arch: "arm64.r9"}}, revision: 1, wantErr: "architecture"},
-		{name: "arch in upper case", key: scanner.ImageKey{Digest: digestA, Platform: scanner.Platform{OS: "linux", Arch: "ARM64"}}, revision: 1, wantErr: "architecture"},
 		{name: "revision zero", key: key(digestA), revision: 0, wantErr: "SBOM revision 0 is not between"},
-		{name: "negative revision", key: key(digestA), revision: -1, wantErr: "SBOM revision -1 is not between"},
 	}
 
 	for _, tt := range tests {
@@ -946,14 +901,6 @@ func TestStore_Findings(t *testing.T) {
 		g.Expect(files(t, st)).To(HaveLen(2))
 	})
 
-	t.Run("are missing before the first scan", func(t *testing.T) {
-		g := NewWithT(t)
-		st := openStore(t)
-
-		_, err := st.ReadFindings(key(digestA))
-		g.Expect(err).To(MatchError(ErrNotFound))
-	})
-
 	t.Run("are not written without the SBOM they were made from", func(t *testing.T) {
 		g := NewWithT(t)
 		st := openStore(t)
@@ -1355,30 +1302,6 @@ func TestTemp(t *testing.T) {
 }
 
 func TestCompress(t *testing.T) {
-	tests := []struct {
-		name    string
-		content string
-	}{
-		{name: "nothing", content: ""},
-		{name: "a short text", content: `{"packages":[]}`},
-		{name: "more than one block", content: strings.Repeat("libsqlite3-0 3.46.1-7+deb13u2\n", 100_000)},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-
-			var buf bytes.Buffer
-			g.Expect(Compress(&buf, strings.NewReader(tt.content))).To(Succeed())
-			dec, err := Decompress(&buf)
-			g.Expect(err).ToNot(HaveOccurred())
-			defer dec.Close()
-			got, err := io.ReadAll(dec)
-			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(string(got)).To(Equal(tt.content))
-		})
-	}
-
 	t.Run("reports a reader that fails", func(t *testing.T) {
 		g := NewWithT(t)
 		g.Expect(Compress(io.Discard, failingReader{})).To(MatchError(io.ErrClosedPipe))

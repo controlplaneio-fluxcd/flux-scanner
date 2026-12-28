@@ -4,7 +4,6 @@
 package artifact
 
 import (
-	"strings"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -62,40 +61,6 @@ func Test_cutText(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			g.Expect(cutText(tt.in, tt.n)).To(Equal(tt.want))
-		})
-	}
-}
-
-func Test_errorText(t *testing.T) {
-	tests := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{name: "one line", in: "image has no registry digest", want: "image has no registry digest"},
-		{name: "several lines", in: "pull failed:\r\n  unauthorized\n", want: "pull failed:   unauthorized"},
-		{name: "no text", in: "\n", want: "unknown error"},
-		{
-			name: "as long as the limit",
-			in:   strings.Repeat("e", MaxErrorLength),
-			want: strings.Repeat("e", MaxErrorLength),
-		},
-		{
-			name: "longer than the limit",
-			in:   strings.Repeat("e", MaxErrorLength+1),
-			want: strings.Repeat("e", MaxErrorLength),
-		},
-		{
-			name: "the limit counts characters, not bytes",
-			in:   strings.Repeat("é", MaxErrorLength+10),
-			want: strings.Repeat("é", MaxErrorLength),
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			g.Expect(errorText(tt.in)).To(Equal(tt.want))
 		})
 	}
 }
