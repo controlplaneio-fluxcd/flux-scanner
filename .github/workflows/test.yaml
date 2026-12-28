@@ -30,10 +30,39 @@ jobs:
         run: make build
       - name: Check if working tree is dirty
         run: |
-          if [[ $(git diff --stat) != '' ]]; then
+          # Any change fails, in a file of the repository or in a new file.
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git status --porcelain
             git --no-pager diff
             echo 'run make test and commit changes'
             exit 1
           fi
-  # TODO(scanners): the scanner-grype and scanner-trivy jobs are added with
-  # the scanner modules: lint, make <engine>-test and make <engine>-build.
+  scanner-grype:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.x
+          cache-dependency-path: |
+            **/go.sum
+            **/go.mod
+      - name: Run linters
+        run: make grype-lint
+      - name: Run Grype scanner tests
+        run: make grype-test
+      - name: Build Grype scanner
+        run: make grype-build
+      - name: Check if working tree is dirty
+        run: |
+          # Any change fails, in a file of the repository or in a new file.
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git status --porcelain
+            git --no-pager diff
+            echo 'run make grype-test and commit changes'
+            exit 1
+          fi
+  # TODO(scanners): the scanner-trivy job is added with the scanner
+  # module: lint, make trivy-test and make trivy-build.

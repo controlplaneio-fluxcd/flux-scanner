@@ -19,8 +19,10 @@ The scanning is done by a scanner program, one per engine (Grype, Trivy),
 which runs as a second container next to the controller and as the `sbom`
 command of the Jobs that pull the images. The repository holds the code that
 the scanner programs share: the engine interface, the files on the volume,
-the HTTP API of the scanner with its client, and the `sbom` command. It holds
-no scanner program yet, and the controller does not call the scanner yet.
+the HTTP API of the scanner with its client, and the `sbom` command. The
+scanner program of Grype is a Go module of its own under `scanners/grype`.
+There is no scanner program of Trivy yet, and the controller does not call
+the scanner yet.
 
 ### Repository Structure
 
@@ -41,6 +43,9 @@ no scanner program yet, and the controller does not call the scanner yet.
 │   │   ├── sbomcmd/  # The sbom command that an SBOM Job runs
 │   │   └── fake/     # Made-up engine and a running scanner, for tests
 │   └── vex/          # Matches VEX statements to findings
+├── scanners/
+│   └── grype/        # Scanner program of the Grype engine, a Go module of its own: the engine
+│                     # (Syft and Grype as libraries), the serve and sbom commands, its Dockerfile
 ├── config/
 │   ├── crd/          # CRD generated from the API types
 │   ├── rbac/         # Roles and bindings, role.yaml is generated from the rbac markers
@@ -58,6 +63,11 @@ no scanner program yet, and the controller does not call the scanner yet.
 ```
 
 Shared Go packages go under `internal/`. There is no `pkg/` directory.
+
+The repository has two Go modules, the root and `scanners/grype`, and no
+`go.work`. The scanner module requires the root module with a `replace` to
+`../..`, which lets it import the packages under `internal/`. The go command
+skips a nested module: `./...` in the root does not reach `scanners/`.
 
 The `plans/` directory is local, ignored by git and a Go module of its own,
 so that the scratch code in it stays out of the main module.
@@ -115,6 +125,33 @@ so that the scratch code in it stays out of the main module.
 - The root module imports no engine library (Grype, Syft, Trivy). An engine
   is linked into its scanner program only, behind the `scanner.Engine`
   interface.
+- A scanner program is one `package main` with two commands: `serve` is
+  `internal/scanner/server` and `sbom` is `internal/scanner/sbomcmd`, each
+  with the engine of the program. What does not depend on the engine goes
+  into the shared packages, not into a scanner program.
+- The Grype engine matches with the defaults of the `grype` program, which
+  are copied from unexported code of Grype (`scanners/grype/scan.go` and
+  `sbom.go`). An upgrade of Grype or Syft compares the findings with the ones
+  of the `grype` program of the same version on the same SBOMs, and raises
+  `sbomRevision` when what an SBOM holds changes.
+- The Grype scanner program imports the pure Go SQLite driver by name. Syft
+  reads the package database of an RPM image with it, and finds no package
+  without it.
+- Grype logs a failed database lookup and returns the findings it has, with
+  no error. A scan of the Grype engine fails instead, when a statement on the
+  database failed while it ran (`readFailures` in `scanners/grype/database.go`).
+  Any other error of a lookup is about a package: Grype skips the package and
+  the scan logs a warning. The provider of a scan (`skippedLookups` in
+  `scanners/grype/scan.go`) has every method of the provider that Grype makes
+  for its database. An upgrade of Grype that adds a method to that provider
+  adds it there, which `TestSkippedLookups` checks.
+- Grype, Syft and stereoscope log through `scanners/grype/log.go`: their
+  warnings and errors go to the log of the program, and nothing below.
+- The settings Syft makes an SBOM with are written into the SBOM. None of them
+  comes from the environment of the process (`sbomConfig`).
+- An error of the Grype engine shows a database URL without its user
+  information and its query (`redacted`), as a mirror can have a password or
+  a token there.
 - The controller links `internal/scanner`, `internal/scanner/client` and, in
   its tests, `internal/scanner/fake`. It must not import
   `internal/scanner/sbomcmd`, the only package that imports
@@ -141,6 +178,10 @@ so that the scratch code in it stays out of the main module.
   not sleep to synchronise: the clock (`fake.Clock`), the database check and
   the retry delays are injected, and `Scanner.Wait` returns when the scans
   are done.
+- Tests of the Grype scanner download nothing. They build a small database
+  with the writer of Grype and serve its listing and archive from a local
+  HTTP server (`publisher`), build their images in the in-process registry,
+  and run the real server and store with the Grype engine (`startScanner`).
 - Controller tests run against a real API server started by
   `github.com/fluxcd/pkg/runtime/testenv`, and call `Reconcile` directly.
   envtest has no kubelet: no pod and no Job ever runs, so a test writes the
@@ -187,6 +228,13 @@ into `bin/` and stamps `main.VERSION`.
 - Run `make lint` after completing a task and fix lint errors
 - Run `make fix` to apply the `go fix` modernizers
 - Run `make build` to build `./bin/flux-scanner`
+- Run `make grype-test` to execute the tests of the Grype scanner, it runs
+  `grype-tidy`, `grype-fmt` and `grype-vet` first
+    - Single test: `make grype-test GO_TEST_ARGS="-run TestScan"`
+- Run `make grype-lint` after changing the Grype scanner and fix lint errors
+- Run `make grype-build` to build `./bin/flux-scanner-grype`
+- Run `make grype-docker-build` to build the container image of the Grype
+  scanner, with the root of the repository as the build context
 - Run `make run` to run the controller against the cluster in the current kubeconfig
 - Run `make docker-build` to build the container image
 - Run `make kind-load` to build the image and load it into a local kind cluster
@@ -194,5 +242,13 @@ into `bin/` and stamps `main.VERSION`.
   the RBAC and the controller with kustomize. The `flux-system` namespace
   must exist.
 
-CI runs `make lint`, `make test` and `make build`, and fails if the working
-tree becomes dirty, so run `make test` before committing.
+`make tidy`, `make fmt`, `make vet`, `make fix`, `make test`, `make build`
+and `make lint` are for the root module alone. The Grype scanner has its own:
+`make grype-test` and `make grype-build` run `grype-tidy`, `grype-fmt` and
+`grype-vet` first, and `make grype-fix` applies the `go fix` modernizers.
+`make all` runs the targets of both modules.
+
+CI runs `make lint`, `make test` and `make build` in the `controller` job,
+and `make grype-lint`, `make grype-test` and `make grype-build` in the
+`scanner-grype` job. Both fail if the working tree has a changed or a new
+file after that, so run `make test` and `make grype-test` before committing.

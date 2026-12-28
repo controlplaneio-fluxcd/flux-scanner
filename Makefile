@@ -31,10 +31,11 @@ SHELL = /usr/bin/env bash -o pipefail
 # Delete the target of a recipe that fails, so that a partial download is not kept.
 .DELETE_ON_ERROR:
 
-# TODO(scanners): the repository will hold three Go modules, the root and one
-# per scanner under scanners/grype and scanners/trivy. When they are added,
-# the tidy, fmt, vet, fix and lint targets loop over the three modules, and
-# 'all' also runs the tests and builds of the two scanners.
+# The repository holds a Go module per scanner next to the root module. The
+# targets above the scanner sections are for the root module alone. The
+# targets of a scanner are in a section of their own below and run tidy,
+# fmt and vet for their module. Only 'all' runs both.
+# TODO(scanners): the Trivy scanner under scanners/trivy is added the same way.
 
 .PHONY: all
 all: test lint build ## Run all build and test targets.
@@ -99,8 +100,52 @@ docker-build: ## Build flux-scanner docker image.
 kind-load: docker-build ## Build the flux-scanner docker image and load it into the local kind cluster.
 	kind load docker-image ${IMG} --name $(KIND_CLUSTER)
 
-# TODO(scanners): the Grype scanner targets are added with scanners/grype:
-# grype-test, grype-build, grype-docker-build.
+##@ Grype scanner
+
+# The Grype scanner is a Go module of its own, built with the packages of
+# the root module. The targets of the root module do not touch it, so the
+# CI job of the controller does not download or vet what Grype depends on.
+GRYPE_DIR = scanners/grype
+GRYPE_IMG ?= ghcr.io/controlplaneio-fluxcd/flux-scanner-grype:latest
+
+all: grype-test grype-lint grype-build
+
+.PHONY: grype-tidy
+grype-tidy: ## Run go mod tidy in the Grype scanner module.
+	cd $(GRYPE_DIR) && go mod tidy
+
+.PHONY: grype-fmt
+grype-fmt: ## Run go fmt against the Grype scanner.
+	cd $(GRYPE_DIR) && go fmt ./...
+
+.PHONY: grype-vet
+grype-vet: ## Run go vet against the Grype scanner.
+	cd $(GRYPE_DIR) && go vet ./...
+
+.PHONY: grype-fix
+grype-fix: ## Run go fix against the Grype scanner until it makes no changes.
+	@while :; do \
+		before=$$(git diff --no-ext-diff --no-color HEAD -- '$(GRYPE_DIR)/*.go' | cksum); \
+		(cd $(GRYPE_DIR) && go fix ./...); \
+		after=$$(git diff --no-ext-diff --no-color HEAD -- '$(GRYPE_DIR)/*.go' | cksum); \
+		if [ "$$before" = "$$after" ]; then break; fi; \
+	done
+
+.PHONY: grype-test
+grype-test: grype-tidy grype-fmt grype-vet ## Run the tests of the Grype scanner.
+	cd $(GRYPE_DIR) && go test ./... -race $(GO_TEST_ARGS) -coverprofile cover.out
+
+.PHONY: grype-lint
+grype-lint: golangci-lint ## Run golangci linters against the Grype scanner.
+	cd $(GRYPE_DIR) && $(GOLANGCI_LINT) run --config $(CURDIR)/.golangci.yml
+
+.PHONY: grype-build
+grype-build: grype-fmt grype-vet ## Build the flux-scanner-grype binary.
+	cd $(GRYPE_DIR) && CGO_ENABLED=0 GOFIPS140=latest go build -ldflags="-s -w -X main.VERSION=$(FLUX_SCANNER_DEV_VERSION)" -o $(CURDIR)/bin/flux-scanner-grype .
+
+.PHONY: grype-docker-build
+grype-docker-build: ## Build the flux-scanner-grype docker image.
+	$(CONTAINER_TOOL) build -t ${GRYPE_IMG} --build-arg VERSION=$(FLUX_SCANNER_DEV_VERSION) -f $(GRYPE_DIR)/Dockerfile .
 
 # TODO(scanners): the Trivy scanner targets are added with scanners/trivy:
 # trivy-test, trivy-build, trivy-docker-build.
