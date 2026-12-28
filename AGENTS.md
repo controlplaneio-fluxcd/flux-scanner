@@ -15,6 +15,13 @@ watches the pods and the nodes of the cluster to list the images that the
 selected pods run. It does not scan images and does not publish the artifact
 yet.
 
+The scanning is done by a scanner program, one per engine (Grype, Trivy),
+which runs as a second container next to the controller and as the `sbom`
+command of the Jobs that pull the images. The repository holds the code that
+the scanner programs share: the engine interface, the files on the volume,
+the HTTP API of the scanner with its client, and the `sbom` command. It holds
+no scanner program yet, and the controller does not call the scanner yet.
+
 ### Repository Structure
 
 ```bash
@@ -25,7 +32,14 @@ yet.
 ├── internal/
 │   ├── artifact/     # Writes the CSV files of the published artifact
 │   ├── controller/   # VulnerabilityScan reconciler, pod and node watches, and the envtest suite
-│   ├── scanner/      # What is shared: the Finding type and the reading of an image reference
+│   ├── scanner/      # What the scanner programs of the two engines share: the Finding type,
+│   │   │             # the reading of an image reference, the Engine interface, the bodies of
+│   │   │             # the scanner API, the exit codes of a Job
+│   │   ├── store/    # Files of the scanner on the volume: SBOMs, findings, database builds
+│   │   ├── server/   # The scanner: its HTTP API, the scans and the life of the databases
+│   │   ├── client/   # Client of the scanner API, for the controller and for the Jobs
+│   │   ├── sbomcmd/  # The sbom command that an SBOM Job runs
+│   │   └── fake/     # Made-up engine and a running scanner, for tests
 │   └── vex/          # Matches VEX statements to findings
 ├── config/
 │   ├── crd/          # CRD generated from the API types
@@ -98,7 +112,35 @@ so that the scratch code in it stays out of the main module.
 - ReplicaSets and Jobs are not watched. The owner of one is read from the API
   server with the uncached `APIReader` when a pod points at it, and the answer
   is used by the reconciliations of the next hour.
+- The root module imports no engine library (Grype, Syft, Trivy). An engine
+  is linked into its scanner program only, behind the `scanner.Engine`
+  interface.
+- The controller links `internal/scanner`, `internal/scanner/client` and, in
+  its tests, `internal/scanner/fake`. It must not import
+  `internal/scanner/sbomcmd`, the only package that imports
+  go-containerregistry and the Flux auth packages with their cloud SDKs. For
+  the same reason the `scanner` package itself imports none of them.
+- A digest, a platform, an engine name, an SBOM revision and a database
+  build name are validated before they become a path, and the store reaches
+  the volume through `os.Root`.
+- The store serves no findings of an SBOM other than the stored one: an
+  upload removes the findings of the SBOM it replaces before it replaces it,
+  and a scan writes its findings only if no SBOM was uploaded since it read
+  its own.
+- The API of the scanner is not a user-facing API and has no page under
+  `docs/`. It is documented in the package comment of
+  `internal/scanner/server` (`doc.go`): a change to a route, a body, a
+  status code or a limit updates that comment and the typed method of
+  `internal/scanner/client` in the same pull request.
+- The exit codes of the `sbom` command (`scanner.ExitCode`) are read by the
+  controller from the status of a pod. A code keeps its number.
 - Tests use Gomega with the dot-import and are table-driven. Ginkgo is not used.
+- Tests of the scanner packages use `fake.Start`, which runs the real server
+  and store with a made-up engine in a temporary directory, and the
+  in-process registry of go-containerregistry for an image to pull. They do
+  not sleep to synchronise: the clock (`fake.Clock`), the database check and
+  the retry delays are injected, and `Scanner.Wait` returns when the scans
+  are done.
 - Controller tests run against a real API server started by
   `github.com/fluxcd/pkg/runtime/testenv`, and call `Reconcile` directly.
   envtest has no kubelet: no pod and no Job ever runs, so a test writes the

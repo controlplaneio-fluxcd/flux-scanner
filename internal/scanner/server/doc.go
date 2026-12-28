@@ -1,0 +1,216 @@
+// Copyright 2026 Stefan Prodan.
+// SPDX-License-Identifier: AGPL-3.0
+
+// Package server is the scanner: the second container of the controller's
+// pod. It stores the SBOMs that the SBOM Jobs make, scans them with the
+// engine of the scanner program, keeps the findings, and downloads and
+// replaces the databases of the engine. The controller is its only client.
+//
+// # The API
+//
+// The API is plain HTTP with JSON bodies. It has no authentication, so it
+// is served on a loopback address only, which the containers of a pod
+// share and no other pod can reach. An image is named in a path by its
+// digest and its platform: {digest} is sha256:<64 hex> or sha512:<128
+// hex>, and {os} and {arch} are lower case letters, digits and
+// underscores, such as linux and arm64. The types of the bodies are in
+// the scanner package.
+//
+// An answer that is not a success has the body of an APIError:
+//
+//	{"reason": "SBOMNotFound", "message": "the scanner has no SBOM of the image"}
+//
+// The reason is what a client acts on. A path or a body that cannot be
+// read is answered with 400 InvalidRequest, a JSON body over the limit of
+// its route with 413 TooLarge, and a failure of the scanner itself with
+// 500 Internal, on every route. A JSON body is one value: a body with
+// anything but white space after it is not read as far as it goes, it is
+// refused with 400. No route answers with a redirect, and the client
+// follows none.
+//
+// A request has a time limit. A client has five minutes to send a
+// request, an upload or any other, and five minutes to read the answer
+// once the scanner starts to write it. A client that stalls loses its
+// connection: an upload that stops half-way is answered with 400 and its
+// part is removed. The headers of a request are limited to 64 KiB. A
+// request ends when the scanner stops: its context is cancelled, and a
+// connection that is still open ten seconds later is closed.
+//
+// # PUT /v1/sboms/{digest}/{os}/{arch}?engine={name}&revision={n}
+//
+// Stores the SBOM of an image and has it scanned. The body is the SBOM in
+// the format of the engine, compressed with zstd. It is read as a stream
+// and never held in memory. The query names the engine that made the SBOM
+// and its SBOM revision.
+//
+//	201  The SBOM is on the volume, synced and renamed into place. The scan
+//	     follows: the findings are there when a GET of them answers 200.
+//	     No other status acknowledges an upload.
+//	409  EngineMismatch: the engine or the revision is not the scanner's
+//	     own. The SBOM was made by a Job from before an upgrade.
+//	413  TooLarge: the body is over 64 MiB, or it decompresses to more
+//	     than 512 MiB. Both limits are settings, and both cut the upload
+//	     off while it is read.
+//	507  VolumeFull: the volume has less room left than the largest
+//	     upload takes, or a write found it full.
+//
+// The checks that need no body are made before the body is read, so a
+// client that sends "Expect: 100-continue" is refused without sending it.
+// The same image can be sent again: the SBOM replaces the stored one of
+// its revision, the findings of the replaced SBOM are removed before it
+// is replaced, and a GET of the findings answers ScanPending until the
+// new SBOM is scanned. An SBOM of a new revision does not remove the one
+// of the old revision. The old SBOM and its findings stay in use until
+// the new SBOM is scanned and its findings are stored.
+//
+// An upload is not bound to the Job that made it, and the number of
+// uploads at once is not limited: the scanner trusts its one client on
+// loopback. The controller's upload endpoint, which the Jobs reach, is
+// where a Job is checked and where its uploads are bounded.
+//
+// # GET /v1/findings/{digest}/{os}/{arch}
+//
+// Returns the findings of an image, before the severities and the VEX
+// statements of any namespace.
+//
+//	200  A ScanResult: the findings, the build of the vulnerability
+//	     database they were made with, the SBOM revision and the name and
+//	     version of the engine.
+//	404  SBOMNotFound: the scanner has no SBOM of the image that its
+//	     engine can scan. The image needs an SBOM Job.
+//	409  ScanPending: the SBOM is stored and has no findings yet. Its scan
+//	     waits for its turn, or for a database that can be scanned with.
+//	409  ScanFailed: the engine failed on the SBOM, or was stopped at the
+//	     time limit of a scan. The message is the error. The SBOM is
+//	     scanned again at the next check of the databases, whether that
+//	     finds a newer build or not, and when it is uploaded again. An
+//	     image that has findings of an earlier scan is answered with
+//	     those and not with this error.
+//
+// Findings are served only next to the SBOM they were made from, and for
+// as long as that SBOM is stored, also when the database has become too
+// old to scan with. A client compares the database build and the SBOM
+// revision of the answer with the status to tell whether a rescan or a
+// new SBOM is due.
+//
+// # PUT /v1/images
+//
+// Takes the full list of the images that pods run, as an ImagesInUse, and
+// applies the retention. Every SBOM of the list is marked as in use now.
+// An image that no list has named for the retention period, 30 days
+// unless set, is removed: its findings first, then its SBOMs. The time is
+// kept on the file, so a restart does not start the period again, and
+// nothing is removed before the first list after a start, since only a
+// list removes. An image that is uploaded or listed while the retention
+// runs is kept.
+//
+// The images field is required. A cluster that runs nothing sends an
+// empty list, and a body without the field or with null for it is
+// refused with 400: it is not taken for that list. The body is limited
+// to 64 MiB.
+//
+//	200  A Retention: the number of SBOMs removed.
+//
+// # GET /v1/status
+//
+//	200  A Status: the name, the version and the SBOM revision of the
+//	     engine, the build and the age of each database, whether each is
+//	     downloaded, whether the vulnerability database is too old, why
+//	     the last update failed, and the usage of the volume.
+//
+// The controller starts no SBOM Job while ready is false.
+//
+// # POST /v1/java/lookups
+//
+// Answers a batch of questions about Java archives, a JavaLookup, from
+// the index of the engine. A batch holds at most 10,000 queries
+// (scanner.MaxJavaQueries) in a body of at most 4 MiB
+// (scanner.MaxJavaLookupSize). The client sends a longer list as several
+// batches, one after the other, and joins the answers.
+//
+//	200  A JavaAnswers: one answer per query, in the order of the queries.
+//	404  NotSupported: the engine has no index of Java archives.
+//	413  TooLarge: the batch has more queries or more bytes than the limit.
+//	503  DatabaseNotReady: the index is not downloaded yet.
+//
+// # Scans
+//
+// A scan matches one stored SBOM against the build of the vulnerability
+// database in use and writes the findings file of the image again. The
+// number of scans that run at once is bounded, and the scans of one image
+// run one after the other. However many uploads and requests name an
+// image, one scan of it runs and at most one more waits.
+//
+// A scan has a time limit, 15 minutes unless set. At the limit the
+// context of the scan is cancelled, and an engine that then returns an
+// error is reported as a scan that took too long. Findings that the
+// engine returns after the limit are kept: they are valid. The same
+// holds for the time limits of a database below. The limits count on an
+// engine that watches its context: the scanner does not leave a call of
+// the engine behind.
+//
+// A scan that fails is recorded for the SBOM that it read. An engine
+// error, an error of the volume and a time limit may all pass, so every
+// check of the databases scans again the SBOMs whose last scan failed.
+//
+// The findings of an image are the findings of the SBOM that is stored,
+// byte for byte. A scan writes its findings only if the SBOM it read is
+// still the stored one. When another was uploaded meanwhile, the result
+// is thrown away and the image is scanned again. A kill at any point
+// leaves an SBOM with the findings made from it, or an SBOM without
+// findings, which the next start scans: never findings of other bytes
+// than the stored ones.
+//
+// The engine scans the SBOM of its own SBOM revision, or else the one of
+// the highest revision below it. It does not scan an SBOM of a revision
+// above its own, which a newer engine made before the scanner image was
+// rolled back. Once the findings of its own revision are stored, the
+// SBOMs of the other revisions are removed.
+//
+// Every stored SBOM is scanned again after a switch to a new database
+// build. At start, the findings that have no SBOM are removed, and the
+// SBOMs whose findings are missing or name another database build,
+// another engine version or another SBOM revision are scanned: that
+// covers a kill, a restart during a rescan and an upgrade of the engine.
+//
+// A file that does not decompress or parse is treated as missing. A
+// damaged findings file is written again by the next scan of its SBOM. A
+// damaged SBOM, and one that the engine reports as not valid, is removed
+// with the findings made from it, and the image is answered with
+// SBOMNotFound, unless the SBOM of an older revision is still in use.
+// Only what zstd, its checksum or the engine refuses is damage: a file
+// that cannot be read is a failed scan, and nothing is removed.
+//
+// # Databases
+//
+// The scanner asks the engine for the newest build of each of its
+// databases at an interval, two hours unless set. A newer build is
+// downloaded into an empty directory, checked by the engine, and then put
+// in use with one rename. Scans that run finish on the old build, which
+// is removed once nothing reads it. A failed update changes nothing, and
+// a kill at any step leaves the build in use as it was. What follows a
+// switch, the rescan and the removal of the old build, is done by the
+// next check when the one that switched was interrupted.
+//
+// A build is told from another by its name, which is the name of its
+// directory. Names that differ only in the case of their letters are two
+// builds: the volume is a Linux file system. A build that the engine
+// finds to be older than the one in use is not put in use, whatever its
+// name: the status says so, and the build is not downloaded again.
+//
+// The engine has two minutes to name the newest build. It has an hour,
+// unless set, to download a build, and that time again to check one: a
+// check reads the whole build. A check that is cut short, as when the
+// pod is stopped while it starts, says nothing about a build: only a
+// build that fails its check is removed.
+//
+// A build that a scan or a lookup reads is never removed, and never
+// replaced by a build of the same name: the removal and the switch wait
+// until nothing reads it.
+//
+// An update is skipped while the volume has no room for a second build
+// next to the one in use. Nothing is scanned with a vulnerability
+// database that was built more than the maximum age ago, five days unless
+// set. Until a newer build arrives, the status says so and the stored
+// findings are still served.
+package server
