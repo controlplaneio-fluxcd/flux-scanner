@@ -59,6 +59,16 @@ func Test_parseImageName(t *testing.T) {
 			want:      "docker.io/library/busybox@" + d,
 		},
 		{
+			name:      "the registry of Docker Hub",
+			reference: "registry-1.docker.io/team/app:v1@" + d,
+			want:      "docker.io/team/app@" + d,
+		},
+		{
+			name:      "the registry of Docker Hub and an official image",
+			reference: "registry-1.docker.io/busybox@" + d,
+			want:      "docker.io/library/busybox@" + d,
+		},
+		{
 			name:      "Docker Hub in another letter case",
 			reference: "Docker.IO/busybox@" + d,
 			want:      "docker.io/library/busybox@" + d,
@@ -270,7 +280,7 @@ func Test_parseImageName_Grammar(t *testing.T) {
 	pieces := []string{
 		"", ".", "..", "...", "/", "//", `\`, `..\`, "%2e%2e", "~", "*", "?", " ", "\t", "\x00", ":", "@", "#",
 		"a", "A", "app", "a-b", "a_b", "a__b", "a.b", "a..b", "a___b", "-a", "a-", ".a", "a.", "_a",
-		"docker.io", "Docker.IO", "index.docker.io", "localhost", "localhost:5000", "ghcr.io:", "ghcr.io:x",
+		"docker.io", "Docker.IO", "index.docker.io", "registry-1.docker.io", "localhost", "localhost:5000", "ghcr.io:", "ghcr.io:x",
 		"[::1]", "[::1]:5000", "[../..]", "10.0.0.1", "library", "é", "a\nb",
 	}
 	suffixes := []string{
