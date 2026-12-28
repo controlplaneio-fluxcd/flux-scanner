@@ -71,11 +71,10 @@ const (
 // pod that the cache does not show, or not as ended, is read from the API
 // server before anything is concluded from it.
 //
-// Its methods can be called from several goroutines. The lock is held for
-// what is in memory and for the reads of the cache, never for a call to
-// the API server or to the scanner: a call that hangs keeps its own
-// reconciliation waiting and no other. Every call to the scanner has a
-// time limit.
+// Its methods can be called from several goroutines. Sync calls wait for
+// the startup check. The lock of the Jobs is held for what is in memory
+// and for reads of the cache, never for a call to the API server or to
+// the scanner. Every call to the scanner has a time limit.
 type SBOMJobs struct {
 	// Client reads the Jobs and their pods from the cache, and creates and
 	// deletes the Jobs.
@@ -104,6 +103,10 @@ type SBOMJobs struct {
 	// scannerTimeout is the time a call to the scanner has,
 	// which is scannerTimeout when it is not set. It is for tests.
 	scannerTimeout time.Duration
+
+	startupMu sync.Mutex
+	// checkedUnscheduled says the startup check of the earlier controller's Jobs succeeded.
+	checkedUnscheduled bool
 
 	mu sync.Mutex
 
@@ -545,6 +548,9 @@ func (s *SBOMJobs) request(key scanner.ImageKey, reference string) (state sbomSt
 // sbomUploaded. When that takes the scanner and the scanner does not
 // answer in its time, the Job is left for the next call.
 func (s *SBOMJobs) Sync(ctx context.Context) error {
+	if err := s.deleteUnscheduled(ctx); err != nil {
+		return err
+	}
 	seen, err := s.observe(ctx)
 	if err != nil {
 		return err
@@ -570,6 +576,57 @@ func (s *SBOMJobs) Sync(ctx context.Context) error {
 		return err
 	}
 	return s.dispatch(ctx)
+}
+
+// deleteUnscheduled deletes Jobs left waiting for a node at startup. Such a Job
+// has done no work and would keep its place until its deadline with the settings
+// of the earlier controller.
+func (s *SBOMJobs) deleteUnscheduled(ctx context.Context) error {
+	s.startupMu.Lock()
+	defer s.startupMu.Unlock()
+	if s.checkedUnscheduled {
+		return nil
+	}
+	var list batchv1.JobList
+	if err := s.APIReader.List(ctx, &list, client.InNamespace(s.Options.Namespace),
+		client.MatchingLabelsSelector{Selector: SBOMJobSelector()}); err != nil {
+		return fmt.Errorf("failed to list the SBOM jobs: %w", err)
+	}
+jobs:
+	for i := range list.Items {
+		job := &list.Items[i]
+		if finished, _ := sbomJobFinished(job); finished || !job.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if key, err := sbomJobImageKey(job); err != nil || job.Name != sbomJobName(key) {
+			continue
+		}
+		var pods corev1.PodList
+		if err := s.APIReader.List(ctx, &pods, client.InNamespace(job.Namespace),
+			client.MatchingLabels{jobNameLabel: job.Name}); err != nil {
+			return fmt.Errorf("failed to read the pods of SBOM job %s: %w", job.Name, err)
+		}
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			if pod.Spec.NodeName != "" && metav1.IsControlledBy(pod, job) {
+				continue jobs
+			}
+		}
+
+		// Request can start a Job before the first Sync.
+		s.mu.Lock()
+		_, known := s.jobs[job.Name]
+		s.mu.Unlock()
+		if known {
+			continue
+		}
+		if err := s.delete(ctx, job); err != nil {
+			return err
+		}
+		ctrl.LoggerFrom(ctx).Info("Replacing an unscheduled SBOM job", "job", job.Name, "image", job.Annotations[ImageAnnotation])
+	}
+	s.checkedUnscheduled = true
+	return nil
 }
 
 // observed is what one look at the cache found to do.
@@ -985,19 +1042,18 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 		return nil
 	}
 
-	// The service account and the scanner image
-	// are read once for all the Jobs of a call.
+	// One read of the service account and controller pod serves all these Jobs.
 	pullSecrets, err := sbomJobPullSecrets(ctx, s.APIReader, s.Options.Namespace)
 	if err != nil {
 		s.unreserve(starts)
 		return err
 	}
-	image, started, err := s.scannerImage(ctx)
+	template, ready, err := s.Options.JobTemplate(ctx, s.APIReader)
 	if err != nil {
 		s.unreserve(starts)
 		return err
 	}
-	if !started {
+	if !ready {
 		// The images wait in the queue: the round that asked for them
 		// comes back for them.
 		s.unreserve(starts)
@@ -1006,7 +1062,7 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 	}
 
 	for i, start := range starts {
-		job := newSBOMJob(s.Options, start.key, start.reference, image, pullSecrets)
+		job := newSBOMJob(s.Options, start.key, start.reference, template, pullSecrets)
 		err := s.Create(ctx, job)
 		switch {
 		case err == nil:
@@ -1066,16 +1122,6 @@ func readSBOMJob(ctx context.Context, reader client.Reader, namespace string, ke
 		return nil, nil
 	}
 	return job, nil
-}
-
-// scannerImage returns the image that the Jobs run: the one of the
-// settings, or else the one that the scanner container of the pod of the
-// controller runs. It is false while that container has not started.
-func (s *SBOMJobs) scannerImage(ctx context.Context) (SBOMJobImage, bool, error) {
-	if s.Options.ScannerImage != "" {
-		return SBOMJobImage{Image: s.Options.ScannerImage}, true, nil
-	}
-	return ScannerImage(ctx, s.APIReader, s.Options.Namespace, s.Options.PodName)
 }
 
 // reserve takes a place for every image of the queue that can get its Job

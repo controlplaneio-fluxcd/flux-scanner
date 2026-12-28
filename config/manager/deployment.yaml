@@ -23,6 +23,8 @@ spec:
         app.kubernetes.io/name: flux-scanner
     spec:
       serviceAccountName: flux-scanner
+      # Only the manager gets the token: the scanner reads SBOMs of untrusted images.
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 10
       securityContext:
         fsGroup: 65532
@@ -50,6 +52,9 @@ spec:
           subPath: artifacts
         - name: tmp
           mountPath: /tmp
+        - name: kube-api-access
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
         env:
         - name: RUNTIME_NAMESPACE
           valueFrom:
@@ -162,6 +167,22 @@ spec:
       volumes:
       - name: tmp
         emptyDir: {}
+      - name: kube-api-access
+        projected:
+          sources:
+          - serviceAccountToken:
+              path: token
+              expirationSeconds: 3607
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
+          - downwardAPI:
+              items:
+              - path: namespace
+                fieldRef:
+                  fieldPath: metadata.namespace
       - name: data
         persistentVolumeClaim:
           claimName: flux-scanner
