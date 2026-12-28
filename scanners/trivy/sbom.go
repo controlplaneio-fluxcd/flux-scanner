@@ -315,7 +315,8 @@ func userAgent() string {
 // openImage opens the image of the request on its registry, for the
 // platform of the request when the digest is of an index. Trivy's own way
 // in would also try the credentials of the machine, and it does not pass
-// the context on to the registry.
+// the context on to the registry. The transport marks errors reading the
+// response body so a broken connection can be told from a damaged archive.
 //
 // The image of the platform is found as the sbom command finds it when it
 // checks the size of the image (sbomcmd.PlatformImages), also in an index
@@ -330,6 +331,7 @@ func openImage(ctx context.Context, req scanner.SBOMRequest) (ftypes.Image, erro
 	}
 	images, err := sbomcmd.PlatformImages(ref, req.Platform,
 		remote.WithContext(ctx),
+		remote.WithTransport(sbomcmd.RegistryTransport{}),
 		remote.WithUserAgent(userAgent()),
 		remote.WithAuth(sbomcmd.Authenticator(req.Auth)),
 	)

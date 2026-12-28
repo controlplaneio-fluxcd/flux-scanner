@@ -82,6 +82,9 @@ type testRegistry struct {
 	// host is the address of the registry.
 	host string
 
+	// routes serves the registry and any blob responses supplied by a test.
+	routes *http.ServeMux
+
 	// mu guards the fields below.
 	mu sync.Mutex
 
@@ -93,11 +96,11 @@ type testRegistry struct {
 	onRequest func(r *http.Request)
 }
 
-// newRegistry starts a registry.
+// newRegistry starts a registry with a default route for all images.
 func newRegistry(t *testing.T) *testRegistry {
 	t.Helper()
-	r := &testRegistry{}
-	images := registry.New(registry.Logger(log.New(io.Discard, "", 0)))
+	r := &testRegistry{routes: http.NewServeMux()}
+	r.routes.Handle("/", registry.New(registry.Logger(log.New(io.Discard, "", 0))))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.mu.Lock()
 		login, onRequest := r.login, r.onRequest
@@ -114,7 +117,7 @@ func newRegistry(t *testing.T) *testRegistry {
 				return
 			}
 		}
-		images.ServeHTTP(w, req)
+		r.routes.ServeHTTP(w, req)
 	}))
 	t.Cleanup(server.Close)
 	r.host = strings.TrimPrefix(server.URL, "http://")

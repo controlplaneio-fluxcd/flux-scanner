@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// SetTicks replaces the ticker of Run, so that a test
-// decides when the interval of the database check has passed.
+// SetTicks replaces the timer of Run, so that a test decides when each
+// wait between database updates ends.
 func (s *Server) SetTicks(ticks func(time.Duration) (<-chan time.Time, func())) {
 	s.ticks = ticks
 }

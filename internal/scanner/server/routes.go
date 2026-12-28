@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -230,7 +231,8 @@ func (s *Server) putSBOM(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusCreated)
 }
 
-// getFindings returns the findings of an image, or says why it has none.
+// getFindings returns stored findings, or says why there are none and,
+// after a failed scan, when the scanner will try again.
 func (s *Server) getFindings(w http.ResponseWriter, r *http.Request) {
 	key, err := keyFromPath(r)
 	if err != nil {
@@ -265,8 +267,10 @@ func (s *Server) getFindings(w http.ResponseWriter, r *http.Request) {
 			"the scanner has no SBOM of the image that its engine can scan")
 		return
 	}
-	if failure := s.failure(key); failure != "" {
-		s.writeError(w, http.StatusConflict, scanner.ReasonScanFailed, failure)
+	if failure := s.failure(key); failure != nil {
+		seconds := math.Ceil(failure.retryAt.Sub(s.opts.Now()).Seconds())
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(seconds))))
+		s.writeError(w, http.StatusConflict, scanner.ReasonScanFailed, failure.message)
 		return
 	}
 

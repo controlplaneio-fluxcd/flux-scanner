@@ -149,7 +149,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	common.Bind(flags,
 		"The directory of the scanner on the volume. The engine keeps its files in the trivy directory under it.",
-		"The time between two checks for a newer build of the databases.",
+		"The wait after a successful check for newer databases. Failed updates are retried sooner.",
 		"The number of scans that run at once, each in a process of its own. Zero means the number of CPUs of the container.")
 	flags.StringSliceVar(&databaseRepositories, "database-repository", nil,
 		"An OCI repository of the vulnerability database, with its tag. Repeat the flag to name several, which are "+

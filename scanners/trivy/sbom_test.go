@@ -8,11 +8,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -24,9 +26,12 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/static"
+	v1types "github.com/google/go-containerregistry/pkg/v1/types"
 	. "github.com/onsi/gomega"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/sbomcmd"
 )
 
 // newRequest returns the request for the SBOM of an image, with the temp
@@ -468,6 +473,51 @@ func TestCreateSBOM_ContextCancelled(t *testing.T) {
 
 			g.Expect(err).To(MatchError(context.Canceled))
 			expectNothingLeft(g, req)
+		})
+	}
+}
+
+// Both reads deliver the same partial tar header. Only the short HTTP
+// response is a registry failure; the complete but damaged layer is not.
+func TestRun_TruncatedLayer(t *testing.T) {
+	g := NewWithT(t)
+	registry := newRegistry(t)
+	layer, err := newLayer(t, file{"app/version", []byte("1.0")}).Uncompressed()
+	g.Expect(err).NotTo(HaveOccurred())
+	raw, err := io.ReadAll(layer)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(layer.Close()).To(Succeed())
+	header := raw[:32]
+	whole := static.NewLayer(raw, v1types.OCIUncompressedLayer)
+	short := static.NewLayer(header, v1types.OCIUncompressedLayer)
+	image := registry.push(t, "demo", newImage(t, linuxAMD64, whole))
+	damaged := registry.push(t, "demo", newImage(t, linuxAMD64, short))
+	digest, err := whole.Digest()
+	g.Expect(err).NotTo(HaveOccurred())
+	registry.routes.HandleFunc("GET /v2/demo/blobs/"+digest.String(), func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+		_, _ = w.Write(header)
+	})
+
+	for _, tt := range []struct {
+		name  string
+		image string
+		code  scanner.ExitCode
+	}{
+		{"transfer cut short", image, scanner.ExitRegistryError},
+		{"archive cut short", damaged, scanner.ExitSBOMFailed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			path := filepath.Join(t.TempDir(), "termination-log")
+			code := sbomcmd.Run(t.Context(), newEngine(t, Options{}), VERSION, []string{
+				"--image", tt.image, "--platform", linuxAMD64.String(), "--temp-dir", sbomTempDir,
+				"--upload-url", "http://" + registry.host, "--termination-message-path", path,
+			})
+			data, err := os.ReadFile(path)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(code).To(Equal(int(tt.code)), string(data))
+			g.Expect(string(data)).To(ContainSubstring(io.ErrUnexpectedEOF.Error()))
 		})
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/store"
@@ -22,6 +23,10 @@ import (
 // those of the stored SBOM.
 func (s *Server) enqueue(key scanner.ImageKey) {
 	s.mu.Lock()
+	if s.ctx.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
 	if _, queued := s.queued[key]; queued {
 		s.queued[key] = true
 		s.mu.Unlock()
@@ -34,7 +39,7 @@ func (s *Server) enqueue(key scanner.ImageKey) {
 	go func() {
 		defer s.end()
 		for {
-			s.scan(s.ctx, key)
+			s.scan(s.ctx, key, scanRequest{})
 			if !s.again(key) {
 				return
 			}
@@ -73,12 +78,21 @@ func (s *Server) end() {
 	}
 }
 
+// scanRequest distinguishes a scan for an upload or a findings read (the
+// zero value), the retry of a specific failure, and a full rescan on
+// startup or a database switch.
+type scanRequest struct {
+	retry  *scanFailure
+	rescan bool
+}
+
 // scan scans the SBOM of an image once it has a slot, and records what
 // came of it. Scans of one image run one after the other. A scan whose
 // SBOM was replaced while it ran is thrown away and done again. The
 // error of a scan is recorded for the SBOM that it read, and not when
 // another was uploaded since: that one has a scan of its own to come.
-func (s *Server) scan(ctx context.Context, key scanner.ImageKey) {
+// After taking the lock, only a full rescan may bypass a failure's backoff.
+func (s *Server) scan(ctx context.Context, key scanner.ImageKey, request scanRequest) {
 	// The lock comes first: a scan that waits for another scan of its
 	// image must not hold a slot while it does.
 	unlock, err := s.lockImage(ctx, key)
@@ -93,19 +107,27 @@ func (s *Server) scan(ctx context.Context, key scanner.ImageKey) {
 		return
 	}
 
-	upload := s.uploadOf(key)
-	err = s.scanStored(ctx, key)
-	for errors.Is(err, store.ErrReplaced) && ctx.Err() == nil {
-		s.log.Info("scan thrown away, the SBOM changed while it was scanned", "image", key.String())
-		upload = s.uploadOf(key)
+	var upload uint64
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		upload = s.uploadForScan(key, request)
+		if upload == 0 {
+			return
+		}
 		err = s.scanStored(ctx, key)
+		if !errors.Is(err, store.ErrReplaced) {
+			break
+		}
+		s.log.Info("scan thrown away, the SBOM changed while it was scanned", "image", key.String())
 	}
 	switch {
 	case err == nil:
-		s.setFailure(key, "")
+		s.forgetFailure(key)
 	case errors.Is(err, store.ErrNotFound):
 		// The SBOM is gone, or it was of no use and is gone now.
-		s.setFailure(key, "")
+		s.forgetFailure(key)
 		s.log.Info("no SBOM to scan", "image", key.String(), "reason", err.Error())
 	case errors.Is(err, errNoDatabase), errors.Is(err, errDatabaseTooOld):
 		// The SBOM is scanned after the next switch of the database.
@@ -238,8 +260,7 @@ func madeBy(have, want scanner.ScanResult) bool {
 // according to madeBy, and returns when the scans are done. After a switch
 // of the database that is every SBOM. It does nothing while no database
 // can be scanned with. An unfinished rescan is due at the next database update.
-// A scan of it that fails is recorded for its image, and rescanFailed
-// tries it again.
+// A scan that fails schedules its own retry.
 func (s *Server) rescanStale(ctx context.Context) error {
 	build, built := s.vulnDB.current()
 	if build == "" || s.opts.Now().Sub(built) > s.opts.DatabaseMaxAge {
@@ -261,18 +282,6 @@ func (s *Server) rescanStale(ctx context.Context) error {
 	return nil
 }
 
-// rescanFailed scans again the SBOMs whose last scan failed, and returns
-// when the scans are done. An engine error, a storage error and a scan
-// that was stopped at its time limit may all pass, so every database
-// update tries them again: without it such an image would be answered
-// with its error for as long as the build stays in use.
-func (s *Server) rescanFailed(ctx context.Context) error {
-	s.mu.Lock()
-	failed := slices.Collect(maps.Keys(s.failures))
-	s.mu.Unlock()
-	return s.scanEach(ctx, failed)
-}
-
 // scanEach scans the SBOMs of the given images, as many at once as the
 // server has slots, and returns when the scans are done. The error is
 // the one of ctx when it ended before that.
@@ -283,7 +292,7 @@ func (s *Server) scanEach(ctx context.Context, keys []scanner.ImageKey) error {
 		workers.Go(func() {
 			for key := range queue {
 				s.begin()
-				s.scan(ctx, key)
+				s.scan(ctx, key, scanRequest{rescan: true})
 				s.end()
 			}
 		})
@@ -304,45 +313,78 @@ func (s *Server) uploaded(key scanner.ImageKey) {
 	defer s.mu.Unlock()
 	s.uploadSequence++
 	s.uploads[key] = s.uploadSequence
-	delete(s.failures, key)
+	s.forgetFailureLocked(key)
 }
 
-// uploadOf returns the number of the last upload of an image, zero when
-// it had none since the server started.
-func (s *Server) uploadOf(key scanner.ImageKey) uint64 {
+// uploadForScan returns zero if another attempt superseded this request.
+// An SBOM found on the volume also gets a number: if retention removes it
+// while the scan runs, that scan must not schedule a retry for it.
+func (s *Server) uploadForScan(key scanner.ImageKey, request scanRequest) uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !request.rescan && s.failures[key] != request.retry {
+		return 0
+	}
+	if s.uploads[key] == 0 {
+		s.uploadSequence++
+		s.uploads[key] = s.uploadSequence
+	}
 	return s.uploads[key]
 }
 
-// setFailureOf records the error of a scan of an image, unless the image
-// was uploaded since the scan took the number upload: the error is then
-// the one of an SBOM that is gone. It says whether it recorded it.
+// scanFailure records a failed attempt and the timer for its next try.
+type scanFailure struct {
+	message string
+	delay   time.Duration
+	retryAt time.Time
+	stop    func() bool
+}
+
+// setFailureOf records a scan error and schedules its retry, unless the image
+// was removed or replaced since the scan took its upload number, or the
+// server is closing. It says whether it recorded the failure.
 func (s *Server) setFailureOf(key scanner.ImageKey, upload uint64, text string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.uploads[key] != upload {
+	if s.ctx.Err() != nil || s.uploads[key] != upload {
 		return false
 	}
-	s.failures[key] = text
+	var previous time.Duration
+	if old := s.failures[key]; old != nil {
+		previous = old.delay
+		s.forgetFailureLocked(key)
+	}
+	delay := nextRetry(previous)
+	f := &scanFailure{message: text, delay: delay, retryAt: s.opts.Now().Add(delay)}
+	s.failures[key] = f
+	s.retries.Add(1)
+	f.stop = s.opts.AfterFunc(delay, func() {
+		defer s.retries.Done()
+		s.begin()
+		defer s.end()
+		s.scan(s.ctx, key, scanRequest{retry: f})
+	})
 	return true
 }
 
-// setFailure records the error of the last scan of an image.
-// An empty text says that the scan worked.
-func (s *Server) setFailure(key scanner.ImageKey, text string) {
+// forgetFailure cancels the retry and clears the backoff for the image.
+func (s *Server) forgetFailure(key scanner.ImageKey) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if text == "" {
-		delete(s.failures, key)
-		return
-	}
-	s.failures[key] = text
+	s.forgetFailureLocked(key)
 }
 
-// failure returns the error of the last scan of an image, empty when it
-// worked or when the image was never scanned.
-func (s *Server) failure(key scanner.ImageKey) string {
+// forgetFailureLocked stops a timer under mu. A callback already running
+// checks the identity of the failure under the image lock and counts its own end.
+func (s *Server) forgetFailureLocked(key scanner.ImageKey) {
+	if f := s.failures[key]; f != nil && f.stop() {
+		s.retries.Done()
+	}
+	delete(s.failures, key)
+}
+
+// failure returns the last failed attempt, or nil when there is none.
+func (s *Server) failure(key scanner.ImageKey) *scanFailure {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.failures[key]
@@ -354,11 +396,6 @@ func (s *Server) failure(key scanner.ImageKey) string {
 func (s *Server) forgetRemoved() {
 	s.mu.Lock()
 	uploads := maps.Clone(s.uploads)
-	for key := range s.failures {
-		if _, ok := uploads[key]; !ok {
-			uploads[key] = 0
-		}
-	}
 	s.mu.Unlock()
 
 	for key, upload := range uploads {
@@ -370,7 +407,7 @@ func (s *Server) forgetRemoved() {
 		// that came since the look at the volume has another number.
 		if s.uploads[key] == upload {
 			delete(s.uploads, key)
-			delete(s.failures, key)
+			s.forgetFailureLocked(key)
 		}
 		s.mu.Unlock()
 	}

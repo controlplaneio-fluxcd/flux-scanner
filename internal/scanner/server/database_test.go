@@ -6,6 +6,7 @@ package server_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -291,6 +292,93 @@ func TestServer_DatabaseOlderThanTheOneInUse(t *testing.T) {
 	g.Expect(s.Engine.PublishDatabase("db-1b", s.Clock.Now().Add(-time.Hour))).To(Succeed())
 	s.Update()
 	g.Expect(databaseBuild(g, s)).To(Equal("db-1b"))
+}
+
+// Two failed checks of a downloaded build hold that name for one check
+// interval. A further failed check renews the hold; a new name has its own.
+func TestServer_DatabaseCheckHold(t *testing.T) {
+	g := NewWithT(t)
+	const interval = 45 * time.Minute
+	s := fake.Start(t, fake.WithoutDatabase(), fake.WithServerOptions(func(o *server.Options) {
+		o.DatabaseCheckInterval = interval
+	}))
+	db := s.Engine.FakeDatabase()
+	db.FailCheck(errors.New("missing table"))
+	var downloads []string
+	for _, step := range []struct {
+		build    string
+		advance  time.Duration
+		download bool
+	}{
+		{"db-1", 0, true},
+		{"db-1", time.Minute, true},
+		{"db-1", interval - time.Second, false},
+		{"db-1", time.Second, true},
+		{"db-2", 0, true},
+		{"db-1", time.Minute, false},
+		{"db-2", 0, true},
+		{"db-2", time.Minute, false},
+	} {
+		s.Clock.Advance(step.advance)
+		g.Expect(s.Engine.PublishDatabase(step.build, s.Clock.Now())).To(Succeed())
+		err := s.Server().UpdateDatabases(ctx)
+		status, statusErr := s.Client.Status(ctx)
+		g.Expect(statusErr).ToNot(HaveOccurred())
+		why := "build " + step.build + " failed its check"
+		if step.download {
+			downloads = append(downloads, step.build)
+			why += ": missing table"
+		} else {
+			why += " repeatedly: missing table; download deferred until "
+		}
+		g.Expect(status.Database.Error).To(ContainSubstring(why))
+		g.Expect(err).To(MatchError("vulnerability database: " + status.Database.Error))
+		g.Expect(db.Downloads()).To(Equal(downloads))
+	}
+
+	// A new, healthy build is put in use while both others are held.
+	g.Expect(s.Engine.PublishDatabase("db-3", s.Clock.Now())).To(Succeed())
+	db.FailCheck(nil)
+	s.Update()
+	g.Expect(databaseBuild(g, s)).To(Equal("db-3"))
+}
+
+// Failing to close a checked build neither blames its check nor holds
+// the next download, even after repeated close failures.
+func TestServer_DatabaseCloseAfterCheck(t *testing.T) {
+	g := NewWithT(t)
+	s := fake.Start(t)
+	db := s.Engine.FakeDatabase()
+	db.FailClose(errors.New("I/O error"))
+	g.Expect(s.Engine.PublishDatabase("db-2", s.Clock.Now())).To(Succeed())
+	for range 2 {
+		g.Expect(s.Server().UpdateDatabases(ctx)).To(MatchError("vulnerability database: failed to close build db-2: I/O error"))
+		g.Expect(databaseBuild(g, s)).To(Equal("db-1"))
+	}
+	db.FailClose(nil)
+	s.Update()
+	g.Expect(databaseBuild(g, s)).To(Equal("db-2"))
+}
+
+// Neither a failed check at open nor a download whose check ended at
+// shutdown counts towards the two failed checks of a download.
+func TestServer_DatabaseCheckHold_Interrupted(t *testing.T) {
+	g := NewWithT(t)
+	s := fake.Start(t)
+	db := s.Engine.FakeDatabase()
+	db.FailCheck(errors.New("missing table"))
+	s.Restart()
+	g.Expect(databaseBuild(g, s)).To(BeEmpty())
+
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	db.FailCheck(context.Canceled)
+	g.Expect(s.Server().UpdateDatabases(stopped)).To(MatchError(context.Canceled))
+	db.FailCheck(errors.New("missing table"))
+	g.Expect(s.Server().UpdateDatabases(ctx)).To(MatchError(ContainSubstring("failed its check: missing table")))
+	db.FailCheck(nil)
+	s.Update()
+	g.Expect(databaseBuild(g, s)).To(Equal("db-1"))
 }
 
 // A build that says it was built in the future has a time that cannot be

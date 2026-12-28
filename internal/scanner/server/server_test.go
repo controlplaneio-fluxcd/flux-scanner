@@ -1082,8 +1082,8 @@ func TestServer_ScanFails(t *testing.T) {
 		g.Expect(sbomFile(s, hexA, "1")).To(BeARegularFile(), "the SBOM is kept")
 		g.Expect(os.ReadDir(s.Store().TempDir())).To(BeEmpty())
 
-		// The other images are not affected, and the next database
-		// update tries the image again.
+		// The other images are not affected, and switching database
+		// builds tries this image again.
 		s.Engine.OnScan(nil)
 		s.Upload(imageB, linuxArm64)
 		_, err = s.Client.Findings(ctx, key)
@@ -1097,7 +1097,7 @@ func TestServer_ScanFails(t *testing.T) {
 
 	t.Run("the failure of a removed image is forgotten", func(t *testing.T) {
 		g := NewWithT(t)
-		s := fake.Start(t)
+		s, timers := scannerWithTimers(t)
 		s.Engine.OnScan(func(context.Context, string, string) error { return errors.New("failed") })
 		key := s.Upload(imageA, linuxArm64)
 		_, err := s.Client.Findings(ctx, key)
@@ -1105,6 +1105,7 @@ func TestServer_ScanFails(t *testing.T) {
 
 		s.Clock.Advance(31 * day)
 		g.Expect(s.Client.SetImagesInUse(ctx, nil)).To(Equal(1))
+		g.Expect((<-timers).Fire()).To(BeFalse(), "retention cancelled the retry")
 		_, err = s.Client.Findings(ctx, key)
 		g.Expect(err).To(apiError(http.StatusNotFound, scanner.ReasonSBOMNotFound))
 
@@ -1466,48 +1467,72 @@ func readyClient(t *testing.T, addr net.Addr) *client.Client {
 	return c
 }
 
-// Run checks for a newer build at once and then at every interval.
+// Run checks at once. It retries a failed update of either database and
+// returns to the check interval once both updates succeed.
 func TestServer_Run(t *testing.T) {
-	g := NewWithT(t)
-	dir := t.TempDir()
-	engine := publishedEngine(t, dir)
-	srv, st := newServer(t, dir, server.Options{Engine: engine, DatabaseCheckInterval: time.Hour})
-	ticks := make(chan time.Time)
-	var interval time.Duration
-	stopped := false
-	srv.SetTicks(func(d time.Duration) (<-chan time.Time, func()) {
-		interval = d
-		return ticks, func() { stopped = true }
-	})
+	const m = time.Minute
+	for _, tt := range []struct {
+		interval time.Duration
+		waits    []time.Duration
+	}{
+		{time.Hour, []time.Duration{m, 2 * m, 4 * m, 8 * m, 16 * m, 30 * m, 30 * m}},
+		{3 * m, []time.Duration{m, 2 * m, 3 * m, 3 * m}},
+		{20 * time.Second, []time.Duration{20 * time.Second, 20 * time.Second}},
+	} {
+		t.Run(tt.interval.String(), func(t *testing.T) {
+			g := NewWithT(t)
+			dir := t.TempDir()
+			engine := publishedEngine(t, dir)
+			clock := fake.NewClock()
+			g.Expect(engine.PublishJavaIndex("java-1", clock.Now(), nil)).To(Succeed())
+			srv, st := newServer(t, dir, server.Options{
+				Engine: fake.JavaEngine{Engine: engine}, DatabaseCheckInterval: tt.interval, Now: clock.Now,
+			})
+			ticks := make(chan time.Time)
+			waits := make(chan time.Duration, 1)
+			stopped := false
+			srv.SetTicks(func(d time.Duration) (<-chan time.Time, func()) {
+				waits <- d
+				return ticks, func() { stopped = true }
+			})
+			db := engine.FakeDatabase()
+			db.FailDownload(io.ErrUnexpectedEOF)
+			runCtx, cancel := context.WithCancel(ctx)
+			done := make(chan error, 1)
+			go func() { done <- srv.Run(runCtx) }()
+			defer func() {
+				cancel()
+				g.Expect(<-done).ToNot(HaveOccurred())
+				g.Expect(stopped).To(BeTrue())
+			}()
 
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- srv.Run(runCtx) }()
+			// The first download fails on an empty volume. Each wait
+			// starts after a fresh attempt, even at the cap.
+			for i, wait := range tt.waits {
+				g.Expect(<-waits).To(Equal(wait))
+				g.Expect(db.Downloads()).To(HaveLen(i + 1))
+				clock.Advance(wait)
+				if i == len(tt.waits)-1 {
+					db.FailDownload(nil)
+				}
+				ticks <- clock.Now()
+			}
+			g.Expect(<-waits).To(Equal(tt.interval))
+			g.Expect(os.Readlink(filepath.Join(st.Dir(), "db", "current"))).To(Equal("db-1"))
 
-	// Run takes a tick only between two checks, so each send returns
-	// once the check before it is done.
-	ticks <- time.Now()
-	g.Expect(engine.FakeDatabase().Downloads()).To(Equal([]string{"db-1"}), "the first check is made at once")
-	g.Expect(os.Readlink(filepath.Join(st.Dir(), "db", "current"))).To(Equal("db-1"))
-
-	g.Expect(engine.PublishDatabase("db-2", time.Now())).To(Succeed())
-	ticks <- time.Now()
-	ticks <- time.Now()
-	g.Expect(engine.FakeDatabase().Downloads()).To(Equal([]string{"db-1", "db-2"}))
-
-	// A check that fails does not end the loop.
-	engine.FakeDatabase().FailLatest(errors.New("connection refused"))
-	ticks <- time.Now()
-	engine.FakeDatabase().FailLatest(nil)
-	g.Expect(engine.PublishDatabase("db-3", time.Now())).To(Succeed())
-	ticks <- time.Now()
-	ticks <- time.Now()
-	g.Expect(engine.FakeDatabase().Downloads()).To(Equal([]string{"db-1", "db-2", "db-3"}))
-
-	cancel()
-	g.Expect(<-done).ToNot(HaveOccurred())
-	g.Expect(interval).To(Equal(time.Hour))
-	g.Expect(stopped).To(BeTrue())
+			// Only the Java index fails this time. The vulnerability
+			// database is updated, and the backoff starts over.
+			engine.FakeJavaIndex().FailLatest(errors.New("connection refused"))
+			g.Expect(engine.PublishDatabase("db-2", clock.Now())).To(Succeed())
+			ticks <- clock.Now()
+			g.Expect(<-waits).To(Equal(tt.waits[0]))
+			engine.FakeJavaIndex().FailLatest(nil)
+			g.Expect(engine.PublishDatabase("db-3", clock.Now())).To(Succeed())
+			ticks <- clock.Now()
+			g.Expect(<-waits).To(Equal(tt.interval))
+			g.Expect(db.Downloads()[len(tt.waits):]).To(Equal([]string{"db-1", "db-2", "db-3"}))
+		})
+	}
 }
 
 func TestServer_ListenAndServe(t *testing.T) {

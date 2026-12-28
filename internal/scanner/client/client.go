@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
@@ -38,6 +39,9 @@ type Error struct {
 
 	// Message says what happened, for a person.
 	Message string
+
+	// RetryAfter is the wait in Retry-After, zero when absent or invalid.
+	RetryAfter time.Duration
 }
 
 // Error returns the status, the reason and the message of the answer.
@@ -148,7 +152,8 @@ func (c *Client) PutSBOM(ctx context.Context, upload Upload, body io.Reader) err
 // version, SBOM and scan revisions, and database build that made them.
 // The error has the reason SBOMNotFound when the image needs an SBOM Job,
 // ScanPending when its SBOM is stored and not scanned yet, and ScanFailed
-// when the engine failed on its SBOM.
+// when the engine failed on its SBOM. A ScanFailed Error includes the
+// scanner's retry delay when supplied.
 func (c *Client) Findings(ctx context.Context, image scanner.ImageKey) (*scanner.ScanResult, error) {
 	if err := image.Validate(); err != nil {
 		return nil, err
@@ -285,9 +290,12 @@ func (c *Client) do(req *http.Request, status int, out any) error {
 	return nil
 }
 
-// readError turns an answer that is not a success into an Error.
+// readError turns an unsuccessful answer and its Retry-After seconds into an Error.
 func readError(resp *http.Response) error {
 	apiErr := &Error{StatusCode: resp.StatusCode}
+	if seconds, err := strconv.ParseUint(resp.Header.Get("Retry-After"), 10, 32); err == nil {
+		apiErr.RetryAfter = time.Duration(seconds) * time.Second
+	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
 
 	var parsed scanner.APIError
