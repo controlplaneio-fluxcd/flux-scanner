@@ -49,8 +49,12 @@ func expired(ctx context.Context) bool {
 }
 
 // interrupted returns the error of a step, or what ended the command when
-// the step failed because the context ended.
+// the step failed because the context ended. An interrupted Java lookup
+// reports its last error alongside the reason the command ended.
 func interrupted(ctx context.Context, opts options, step string, err error) error {
+	if ctx.Err() != nil && exitCode(err) == scanner.ExitJavaLookupFailed {
+		step += ": " + err.Error()
+	}
 	switch {
 	case ctx.Err() == nil:
 		return err

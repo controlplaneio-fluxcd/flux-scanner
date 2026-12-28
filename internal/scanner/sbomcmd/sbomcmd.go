@@ -23,7 +23,11 @@
 //     an error of the registry.
 //  5. It has the engine make the SBOM in the temp directory, with the
 //     credential that worked and the number of CPUs of the container. A
-//     file that is at the path of the SBOM already is removed first.
+//     file that is at the path of the SBOM already is removed first. A
+//     missing manifest means the image was not found; a missing layer
+//     after that manifest was read is a retryable registry error. Java
+//     lookups retry temporary errors until the command ends, with the
+//     same waits as the upload.
 //  6. It compresses the SBOM and uploads it, and tries again until the
 //     upload is acknowledged with a 201, refused for good, or the
 //     deadline passes.
@@ -102,11 +106,12 @@ const (
 	// compressed layers.
 	tempFactor = 4
 
-	// javaLookupAttempts is the number of times a batch of Java lookups
-	// is sent before the SBOM is given up.
-	javaLookupAttempts = 3
+	// The Job gives the controller ten seconds beyond its endpoint
+	// deadlines (uploadSBOMTimeout and uploadLookupTimeout) to reply.
+	uploadTimeout = 5*time.Minute + 10*time.Second
+	lookupTimeout = time.Minute + 10*time.Second
 
-	// maxRetryDelay is the longest wait between two tries of an upload.
+	// maxRetryDelay is the longest wait between upload or lookup attempts.
 	maxRetryDelay = 30 * time.Second
 )
 
@@ -254,19 +259,37 @@ func (c *command) execute(ctx context.Context, opts options) (int64, error) {
 	return size, nil
 }
 
-// createSBOM has the engine make the SBOM. It does not wait for an engine
-// that goes on after the context has ended: the process ends then.
+// createSBOM keeps lookup errors separate from registry and local errors.
+// A lookup cancelled by the engine fails the SBOM only if the engine
+// would otherwise report success.
+// Before accepting an SBOM it collects errors from outstanding lookups.
+// When the command ends it waits only for those lookups, not the engine.
 func (c *command) createSBOM(ctx context.Context, api *client.Client, req scanner.SBOMRequest) error {
 	// The error of a lookup is kept here, since an engine may log it and
 	// go on, and an SBOM made without the answers lacks packages.
 	var mu sync.Mutex
 	var lookupErr error
+	var lookupCancelled bool
+	var lookups sync.RWMutex
 	if _, ok := c.engine.(scanner.JavaIndexer); ok {
-		req.JavaLookup = func(ctx context.Context, queries []scanner.JavaQuery) ([]scanner.JavaAnswer, error) {
-			answers, err := c.lookupJava(ctx, api, queries)
+		req.JavaLookup = func(lookupCtx context.Context, queries []scanner.JavaQuery) ([]scanner.JavaAnswer, error) {
+			lookups.RLock()
+			defer lookups.RUnlock()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			// End with the command even if the engine detached its context.
+			lookupCtx, cancel := context.WithCancel(lookupCtx)
+			defer cancel()
+			defer context.AfterFunc(ctx, cancel)()
+			answers, err := c.lookupJava(lookupCtx, api, queries)
 			if err != nil {
 				mu.Lock()
-				lookupErr = errors.Join(lookupErr, err)
+				if lookupCtx.Err() != nil && ctx.Err() == nil && retryable(err) {
+					lookupCancelled = true
+				} else {
+					lookupErr = errors.Join(lookupErr, err)
+				}
 				mu.Unlock()
 			}
 			return answers, err
@@ -285,7 +308,11 @@ func (c *command) createSBOM(ctx context.Context, api *client.Client, req scanne
 	select {
 	case err = <-done:
 	case <-ctx.Done():
-		return ctx.Err()
+		err = ctx.Err()
+	}
+	if err == nil || ctx.Err() != nil {
+		lookups.Lock()
+		defer lookups.Unlock()
 	}
 
 	mu.Lock()
@@ -296,24 +323,26 @@ func (c *command) createSBOM(ctx context.Context, api *client.Client, req scanne
 	if err != nil {
 		return layerFailure(err)
 	}
+	if lookupCancelled {
+		return failf(scanner.ExitJavaLookupFailed, "the engine cancelled a lookup of Java archives")
+	}
 	if info, err := os.Stat(req.Output); err != nil || info.Size() == 0 {
 		return failf(scanner.ExitSBOMFailed, "the engine wrote no SBOM")
 	}
 	return nil
 }
 
-// lookupJava sends one batch of Java lookups, a few times when it gets no
-// answer.
+// lookupJava retries a batch with the upload backoff until it gets an
+// answer, is refused for good, or its context ends.
 func (c *command) lookupJava(ctx context.Context, api *client.Client, queries []scanner.JavaQuery) ([]scanner.JavaAnswer, error) {
 	for attempt := 1; ; attempt++ {
-		answers, err := api.LookupJava(ctx, queries)
+		try, cancel := context.WithTimeout(ctx, lookupTimeout)
+		answers, err := api.LookupJava(try, queries)
+		cancel()
 		if err == nil {
 			return answers, nil
 		}
-		if !retryable(err) || attempt == javaLookupAttempts {
-			return nil, err
-		}
-		if c.wait(ctx, attempt) != nil {
+		if !retryable(err) || ctx.Err() != nil || c.wait(ctx, attempt) != nil {
 			return nil, err
 		}
 	}
@@ -367,7 +396,7 @@ func (r *contextReader) Read(p []byte) (int, error) {
 // upload sends the compressed SBOM until the upload is acknowledged or
 // refused for good, or until the context ends. The pull is the costly
 // part, and it is done by now: a finished SBOM is not thrown away over an
-// upload that fails.
+// upload that fails. Each try ends shortly after the endpoint's time limit.
 func (c *command) upload(ctx context.Context, opts options, path string, size int64) error {
 	info := c.engine.Info()
 	target := client.Upload{
@@ -378,7 +407,9 @@ func (c *command) upload(ctx context.Context, opts options, path string, size in
 	}
 
 	for attempt := 1; ; attempt++ {
-		err := put(ctx, opts.api, target, path)
+		try, cancel := context.WithTimeout(ctx, uploadTimeout)
+		err := put(try, opts.api, target, path)
+		cancel()
 		if err == nil {
 			return nil
 		}

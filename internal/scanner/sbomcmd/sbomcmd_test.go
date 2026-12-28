@@ -1066,26 +1066,32 @@ func TestRun_JavaLookupFails(t *testing.T) {
 		wantText  string
 	}{
 		{
-			name:      "the controller cannot take the lookup",
+			name:      "the deadline passes while the controller is down",
 			status:    http.StatusBadGateway,
-			wantCode:  scanner.ExitJavaLookupFailed,
-			wantWaits: []int{1, 2},
+			wantCode:  scanner.ExitDeadlineExceeded,
+			wantWaits: []int{1, 2, 3, 4},
 			wantText:  "a lookup of Java archives failed: scanner answered 502",
 		},
 		{
-			name:      "the engine goes on without the answers",
-			status:    http.StatusBadGateway,
-			swallow:   true,
-			wantCode:  scanner.ExitJavaLookupFailed,
-			wantWaits: []int{1, 2},
-			wantText:  "a lookup of Java archives failed: scanner answered 502",
+			name:     "the engine goes on without the answers",
+			status:   http.StatusForbidden,
+			swallow:  true,
+			wantCode: scanner.ExitJavaLookupFailed,
+			wantText: "a lookup of Java archives failed: scanner answered 403",
 		},
 		{
-			name:      "the third try is answered",
+			name:      "the Job stops during a lookup",
 			status:    http.StatusServiceUnavailable,
-			failures:  2,
+			wantCode:  scanner.ExitTerminated,
+			wantWaits: []int{1, 2, 3, 4},
+			wantText:  "terminated by a signal while making the SBOM: a lookup of Java archives failed: scanner answered 503",
+		},
+		{
+			name:      "the fifth try is answered",
+			status:    http.StatusServiceUnavailable,
+			failures:  4,
 			wantCode:  scanner.ExitOK,
-			wantWaits: []int{1, 2},
+			wantWaits: []int{1, 2, 3, 4},
 		},
 		{
 			name:     "the lookup is refused",
@@ -1117,11 +1123,125 @@ func TestRun_JavaLookupFails(t *testing.T) {
 			defer controller.Close()
 			j.uploadURL = controller.URL
 
+			j.onWait = func(ctx context.Context, attempt int) {
+				if attempt != 4 {
+					return
+				}
+				switch tt.wantCode {
+				case scanner.ExitDeadlineExceeded:
+					j.expire()
+				case scanner.ExitTerminated:
+					if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+						panic(err)
+					}
+					<-ctx.Done()
+				}
+			}
 			code, message := j.run(image)
 			g.Expect(code).To(Equal(tt.wantCode), message.Message)
 			g.Expect(message.Message).To(ContainSubstring(tt.wantText))
 			g.Expect(j.waits).To(Equal(tt.wantWaits))
 			g.Expect(j.stored(image)).To(Equal(tt.wantCode == scanner.ExitOK), "an SBOM without its Java packages is not uploaded")
+		})
+	}
+}
+
+// A layer failure can cancel another layer's Java lookup during its backoff.
+// If the engine instead writes an SBOM, the missing answer still fails the Job.
+func TestRun_EngineCancelsLookup(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		engineErr error
+		want      scanner.ExitCode
+	}{
+		{"another layer is rate limited", &transport.Error{StatusCode: 429}, scanner.ExitRegistryRateLimited},
+		{"the engine writes an incomplete SBOM", nil, scanner.ExitJavaLookupFailed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			j := javaJob(t)
+			image, _ := j.pushImage("zipkin/zipkin")
+			var lookups atomic.Int32
+			controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/java/lookups" && lookups.Add(1) == 1 {
+					http.Error(w, "scanner unavailable", http.StatusBadGateway)
+					return
+				}
+				j.scanner.Server().Handler().ServeHTTP(w, r)
+			}))
+			t.Cleanup(controller.Close)
+			j.uploadURL = controller.URL
+			j.engine.OnCreateSBOM(func(ctx context.Context, req scanner.SBOMRequest) error {
+				layerCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				j.onWait = func(context.Context, int) { cancel() }
+				_, err := req.JavaLookup(layerCtx, []scanner.JavaQuery{{SHA1: fake.JarSHA1(image)}})
+				if err == nil {
+					return errors.New("expected the lookup to fail")
+				}
+				return tt.engineErr
+			})
+			code, message := j.run(image)
+			g.Expect(code).To(Equal(tt.want), message.Message)
+			g.Expect(j.waits).To(Equal([]int{1}))
+			g.Expect(j.stored(image)).To(BeFalse())
+		})
+	}
+}
+
+// attemptTransport lets the virtual clock expire a request without a socket.
+type attemptTransport func(*http.Request) (*http.Response, error)
+
+// RoundTrip delegates the request to the test.
+func (f attemptTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// A stuck attempt on either route times out and is retried while the
+// command still has time. The second upload sends the file from the start.
+func TestControllerAttemptDeadlines(t *testing.T) {
+	for _, lookup := range []bool{false, true} {
+		route := "upload"
+		want := 5*time.Minute + 10*time.Second
+		if lookup {
+			route, want = "lookup", time.Minute+10*time.Second
+		}
+		t.Run(route, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := NewWithT(t)
+				commandCtx, cancel := context.WithTimeout(t.Context(), 14*time.Minute)
+				defer cancel()
+				attempts := 0
+				api, err := client.New("http://controller", &http.Client{Transport: attemptTransport(func(req *http.Request) (*http.Response, error) {
+					attempts++
+					deadline, ok := req.Context().Deadline()
+					g.Expect(ok).To(BeTrue())
+					g.Expect(time.Until(deadline)).To(Equal(want))
+					defer req.Body.Close()
+					if attempts == 1 {
+						<-req.Context().Done()
+						return nil, req.Context().Err()
+					}
+					status := http.StatusOK
+					if !lookup {
+						g.Expect(io.ReadAll(req.Body)).To(Equal([]byte("compressed")))
+						status = http.StatusCreated
+					}
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"answers":[]}`))}, nil
+				})})
+				g.Expect(err).NotTo(HaveOccurred())
+				cmd := newCommand(fake.NewEngine(t.TempDir()), "test")
+				start := time.Now()
+				if lookup {
+					_, err = cmd.lookupJava(commandCtx, api, nil)
+				} else {
+					path := filepath.Join(t.TempDir(), "upload")
+					g.Expect(os.WriteFile(path, []byte("compressed"), 0o600)).To(Succeed())
+					err = cmd.upload(commandCtx, options{api: api, digest: "sha256:" + strings.Repeat("1", 64), platform: linuxArm64}, path, 10)
+				}
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(attempts).To(Equal(2))
+				g.Expect(time.Since(start)).To(Equal(want + time.Second))
+				g.Expect(commandCtx.Err()).NotTo(HaveOccurred())
+			})
 		})
 	}
 }
