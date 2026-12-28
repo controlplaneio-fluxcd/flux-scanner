@@ -50,6 +50,9 @@ func (f *ServeFlags) Run(ctx context.Context, engine scanner.Engine, log *slog.L
 		return err
 	}
 	defer st.Close()
+	// The root filesystem of the container is read-only. The engine and SQLite
+	// write temporary files on the volume, where the store removes them at the
+	// next start. Child processes inherit the variable.
 	if err := os.Setenv(scanner.TempDirEnv, st.TempDir()); err != nil {
 		return err
 	}

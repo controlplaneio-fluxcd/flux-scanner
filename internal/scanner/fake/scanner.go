@@ -228,6 +228,7 @@ func StartServer(t testing.TB, dir string, engine scanner.Engine, now func() tim
 		t.Fatalf("failed to create the server: %v", err)
 	}
 	if err := srv.Start(context.Background()); err != nil {
+		srv.Close()
 		_ = st.Close()
 		t.Fatalf("failed to start the server: %v", err)
 	}

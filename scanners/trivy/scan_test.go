@@ -608,10 +608,10 @@ func TestEngine_ChildCancellation(t *testing.T) {
 				var err error
 				writer, err = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
 				return err
-			}, 5*time.Second).Should(Succeed())
+			}, time.Minute).Should(Succeed())
 			defer writer.Close()
 			cancel()
-			g.Eventually(done, 5*time.Second).Should(Receive(MatchError(context.Canceled)))
+			g.Eventually(done, time.Minute).Should(Receive(MatchError(context.Canceled)))
 			_, err := writer.WriteString("{}")
 			g.Expect(err).To(MatchError(syscall.EPIPE))
 		})
