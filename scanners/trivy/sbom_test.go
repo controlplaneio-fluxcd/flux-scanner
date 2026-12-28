@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
@@ -381,6 +382,13 @@ func TestCreateSBOM_Credentials(t *testing.T) {
 	registry := newRegistry(t)
 	image := registry.push(t, "private/debian", debianImage(t, linuxAMD64))
 	registry.requireLogin("scanner", "secret")
+	var mu sync.Mutex
+	var agents []string
+	registry.watch(func(req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		agents = append(agents, req.UserAgent())
+	})
 
 	tests := []struct {
 		name    string
@@ -424,6 +432,12 @@ func TestCreateSBOM_Credentials(t *testing.T) {
 			g.Expect(purlsOf(t, req.Output)).ToNot(BeEmpty())
 		})
 	}
+
+	g := NewWithT(t)
+	mu.Lock()
+	defer mu.Unlock()
+	g.Expect(agents).ToNot(BeEmpty())
+	g.Expect(agents).To(HaveEach(HavePrefix("fluxcd-scanner/" + VERSION + " ")))
 }
 
 func TestCreateSBOM_ContextCancelled(t *testing.T) {

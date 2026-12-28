@@ -73,7 +73,7 @@ func ImageKeyFrom(ctx context.Context) (ImageKey, bool) {
 	return key, ok
 }
 
-// EngineInfo says what an engine is.
+// EngineInfo identifies an engine, the SBOMs it makes and how it scans them.
 type EngineInfo struct {
 	// Name is the name of the engine, grype or trivy. It is the name of
 	// the engine's directory on the volume, so it holds lower case
@@ -87,6 +87,11 @@ type EngineInfo struct {
 	// It starts at 1 and is raised when an upgrade of the engine changes
 	// what its SBOMs hold.
 	SBOMRevision int
+
+	// ScanRevision is our own revision of the engine's scans. Raise it
+	// when the same SBOM, library version and database build can give a
+	// different result.
+	ScanRevision int
 
 	// KnownExploited says that the engine's database has a known-exploited
 	// list, so a finding without that mark is known not to be on it.

@@ -247,8 +247,8 @@ func (c *failingLister) List(ctx context.Context, list client.ObjectList, opts .
 	return c.Client.List(ctx, list, opts...)
 }
 
-// The list is sent when the caches are filled and then at every interval,
-// by the leader.
+// The leader waits for filled caches and the first scanner answer, even one
+// without a database. It sends the first list then and the next at the tick.
 func Test_imagesInUseSender(t *testing.T) {
 	g := NewWithT(t)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -259,6 +259,10 @@ func Test_imagesInUseSender(t *testing.T) {
 	// A scanner that says what it is sent.
 	lists := make(chan scanner.ImagesInUse)
 	recorder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/status" {
+			_, _ = w.Write([]byte(`{"engine":"fake","ready":false}`))
+			return
+		}
 		g.Expect(r.Method + " " + r.URL.Path).To(Equal("PUT /v1/images"))
 		body, err := io.ReadAll(r.Body)
 		g.Expect(err).ToNot(HaveOccurred())
@@ -272,8 +276,10 @@ func Test_imagesInUseSender(t *testing.T) {
 	var err error
 	s.Scanner, err = scannerclient.New(recorder.URL, nil)
 	g.Expect(err).ToNot(HaveOccurred())
+	s.ScannerMonitor = NewScannerMonitor(unreachableScanner(g), 0)
+	s.ScannerMonitor.Poll(ctx)
 
-	lister := &failingLister{Client: s.Client, failed: make(chan struct{})}
+	lister := &failingLister{Client: s.Client, failed: make(chan struct{}, 1)}
 	s.Client = lister
 
 	ticks := make(chan time.Time)
@@ -284,12 +290,35 @@ func Test_imagesInUseSender(t *testing.T) {
 	}
 	g.Expect(sender.NeedLeaderElection()).To(BeTrue())
 
-	runCtx, stop := context.WithCancel(ctx)
+	// Stop after cache sync but before the scanner answers. The sender
+	// must exit without even trying to compute the list.
+	lister.fail.Store(true)
+	waitCtx, cancelWait := context.WithCancel(ctx)
+	synced := make(chan struct{})
+	sender.synced = func(context.Context) bool { close(synced); return true }
 	stopped := make(chan error, 1)
+	go func() { stopped <- sender.Start(waitCtx) }()
+	<-synced
+	cancelWait()
+	g.Expect(<-stopped).To(Succeed())
+	g.Expect(lister.failed).To(BeEmpty())
+	lister.fail.Store(false)
+
+	sender.synced = func(context.Context) bool { return true }
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
 	go func() { stopped <- sender.Start(runCtx) }()
 
-	// The first list is sent at once, and the next one at the tick.
-	g.Expect((<-lists).Images).To(Equal(s.want))
+	// The scanner now answers but cannot scan. No hourly tick is needed.
+	s.ScannerMonitor.Scanner = s.Scanner
+	s.ScannerMonitor.Poll(ctx)
+	g.Expect(s.ScannerMonitor.Ready()).To(BeFalse())
+	select {
+	case list := <-lists:
+		g.Expect(list.Images).To(Equal(s.want))
+	case <-ctx.Done():
+		t.Fatal("the first scanner answer did not send the list")
+	}
 	ticks <- time.Now()
 	g.Expect((<-lists).Images).To(Equal(s.want))
 

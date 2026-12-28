@@ -6,11 +6,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -275,6 +277,13 @@ func TestSBOMCommand(t *testing.T) {
 	g := NewWithT(t)
 	s := startScanner(t)
 	image := s.registry.push(t, "java", javaImage(t))
+	var mu sync.Mutex
+	var agents []string
+	s.registry.watch(func(req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		agents = append(agents, req.UserAgent())
+	})
 	tempDir, elsewhere := t.TempDir(), t.TempDir()
 	messagePath := filepath.Join(t.TempDir(), "termination-log")
 
@@ -290,6 +299,12 @@ func TestSBOMCommand(t *testing.T) {
 	command.Env = append(os.Environ(), tempDirEnv+"="+elsewhere)
 	output, err := command.CombinedOutput()
 	g.Expect(err).ToNot(HaveOccurred(), string(output))
+
+	// The size check and the pull give the registry the version of the
+	// program.
+	s.registry.watch(nil)
+	g.Expect(agents).ToNot(BeEmpty())
+	g.Expect(agents).To(HaveEach(HavePrefix("fluxcd-scanner/" + VERSION + " ")))
 
 	var message scanner.TerminationMessage
 	data, err := os.ReadFile(messagePath)

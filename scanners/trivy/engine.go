@@ -39,6 +39,10 @@ const (
 	// image.
 	sbomRevision = 2
 
+	// scanRevision is our revision of Trivy scans. Revision 2 reports
+	// Red Hat releases without advisories as unsupported.
+	scanRevision = 2
+
 	// trivyModule is the path of the Go module of Trivy.
 	trivyModule = "github.com/aquasecurity/trivy"
 
@@ -164,6 +168,7 @@ func NewEngine(opts Options) (*Engine, error) {
 			Name:         engineName,
 			Version:      trivyVersion(),
 			SBOMRevision: sbomRevision,
+			ScanRevision: scanRevision,
 			// Trivy's database has no known-exploited list.
 			KnownExploited: false,
 		},

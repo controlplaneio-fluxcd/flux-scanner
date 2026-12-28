@@ -22,6 +22,7 @@ func TestEngine_Info(t *testing.T) {
 	// The version of the Grype library in go.mod, not one written here.
 	g.Expect(info.Version).To(MatchRegexp(`^0\.\d+\.\d+$`))
 	g.Expect(info.SBOMRevision).To(Equal(1))
+	g.Expect(info.ScanRevision).To(Equal(2))
 	g.Expect(info.KnownExploited).To(BeTrue())
 	g.Expect(engine.Database()).NotTo(BeNil())
 

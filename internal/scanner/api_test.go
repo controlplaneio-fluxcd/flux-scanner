@@ -113,6 +113,7 @@ func TestAPI_JSON(t *testing.T) {
 				Engine:        "grype",
 				EngineVersion: "0.115.0",
 				SBOMRevision:  2,
+				ScanRevision:  1,
 				Database:      "20261227T060000Z",
 				Findings: []Finding{{
 					ID:       "CVE-2026-0001",
@@ -125,7 +126,7 @@ func TestAPI_JSON(t *testing.T) {
 					Type:     "deb",
 				}},
 			},
-			want: `{"engine":"grype","engineVersion":"0.115.0","sbomRevision":2,"database":"20261227T060000Z",` +
+			want: `{"engine":"grype","engineVersion":"0.115.0","sbomRevision":2,"scanRevision":1,"database":"20261227T060000Z",` +
 				`"findings":[{"id":"CVE-2026-0001","severity":"high","state":"fixed","package":"openssl",` +
 				`"version":"3.5.0","fix":["3.5.1"],"purl":"pkg:deb/debian/openssl@3.5.0","type":"deb"}]}`,
 		},
@@ -135,6 +136,7 @@ func TestAPI_JSON(t *testing.T) {
 				Engine:        "trivy",
 				EngineVersion: "0.77.0",
 				SBOMRevision:  2,
+				ScanRevision:  2,
 				Database:      "sha256-1789cb99",
 				Findings: []Finding{{
 					ID:       EndOfLifeID,
@@ -145,14 +147,14 @@ func TestAPI_JSON(t *testing.T) {
 				}},
 				UnsupportedOS: "gentoo 2.17",
 			},
-			want: `{"engine":"trivy","engineVersion":"0.77.0","sbomRevision":2,"database":"sha256-1789cb99",` +
+			want: `{"engine":"trivy","engineVersion":"0.77.0","sbomRevision":2,"scanRevision":2,"database":"sha256-1789cb99",` +
 				`"findings":[{"id":"END-OF-LIFE","severity":"critical","state":"wont-fix","package":"debian",` +
 				`"version":"9.13"}],"unsupportedOS":"gentoo 2.17"}`,
 		},
 		{
 			name:  "status before the first download",
-			value: Status{Engine: "trivy", EngineVersion: "0.71.0", SBOMRevision: 1, JavaIndex: &DatabaseStatus{}},
-			want: `{"engine":"trivy","engineVersion":"0.71.0","sbomRevision":1,"knownExploited":false,"ready":false,` +
+			value: Status{Engine: "trivy", EngineVersion: "0.71.0", SBOMRevision: 1, ScanRevision: 2, JavaIndex: &DatabaseStatus{}},
+			want: `{"engine":"trivy","engineVersion":"0.71.0","sbomRevision":1,"scanRevision":2,"knownExploited":false,"ready":false,` +
 				`"database":{"downloaded":false},"javaIndex":{"downloaded":false},` +
 				`"volume":{"capacityBytes":0,"availableBytes":0,"full":false}}`,
 		},
@@ -162,12 +164,13 @@ func TestAPI_JSON(t *testing.T) {
 				Engine:         "grype",
 				EngineVersion:  "0.115.0",
 				SBOMRevision:   2,
+				ScanRevision:   1,
 				KnownExploited: true,
 				Ready:          true,
 				Database:       DatabaseStatus{Downloaded: true, Build: "20261227T060000Z", Built: &built, AgeSeconds: 7200},
 				Volume:         VolumeStatus{CapacityBytes: 32 << 30, AvailableBytes: 20 << 30},
 			},
-			want: `{"engine":"grype","engineVersion":"0.115.0","sbomRevision":2,"knownExploited":true,"ready":true,` +
+			want: `{"engine":"grype","engineVersion":"0.115.0","sbomRevision":2,"scanRevision":1,"knownExploited":true,"ready":true,` +
 				`"database":{"downloaded":true,"build":"20261227T060000Z","built":"2026-12-27T06:00:00Z","ageSeconds":7200},` +
 				`"volume":{"capacityBytes":34359738368,"availableBytes":21474836480,"full":false}}`,
 		},

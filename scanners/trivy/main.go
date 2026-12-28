@@ -129,7 +129,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, err)
 			return int(scanner.ExitInternal)
 		}
-		return sbomcmd.Run(ctx, engine, args[1:])
+		return sbomcmd.Run(ctx, engine, VERSION, args[1:])
 	case commandHealth:
 		// No engine: the command starts at once and writes nothing.
 		return client.Health(ctx, args[1:], stderr)

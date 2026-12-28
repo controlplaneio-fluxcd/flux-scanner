@@ -81,7 +81,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		// The warnings of Syft and of stereoscope, next to the result
 		// that the command writes there.
 		libraryLog.use(slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
-		return sbomcmd.Run(ctx, engine, args[1:])
+		return sbomcmd.Run(ctx, engine, VERSION, args[1:])
 	case "health":
 		// No engine: the command starts at once and writes nothing.
 		return client.Health(ctx, args[1:], stderr)

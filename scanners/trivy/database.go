@@ -109,7 +109,7 @@ type published struct {
 // and no layer, and refuses a layer that the manifest says is over the
 // size limit. The registry is asked without credentials.
 func (d *Database) find(ctx context.Context, repository name.Reference) (*published, error) {
-	image, err := remote.Image(repository, remote.WithContext(ctx), remote.WithUserAgent(userAgent))
+	image, err := remote.Image(repository, remote.WithContext(ctx), remote.WithUserAgent(userAgent()))
 	if err != nil {
 		return nil, err
 	}
@@ -420,7 +420,8 @@ const (
 // it has with the size of its file, looks for what a scan reads, and
 // returns the time the publisher built it. A database whose file is cut
 // short opens, and Trivy then dies on a memory fault when it reads past
-// the end.
+// the end. Before a build can be used by scan processes the check makes
+// sure its index of products with Red Hat advisories is available.
 //
 // A scan reads the advisories of a package and then what is known of each
 // vulnerability. A build without them opens and finds nothing in any
@@ -463,6 +464,9 @@ func checkDatabaseDir(dir string) (time.Time, error) {
 	})
 	if err != nil {
 		return time.Time{}, fmt.Errorf("the vulnerability database cannot be scanned with: %w", err)
+	}
+	if err := ensureRedHatIndex(dir); err != nil {
+		return time.Time{}, fmt.Errorf("failed to index the Red Hat advisories: %w", err)
 	}
 	return meta.UpdatedAt, nil
 }

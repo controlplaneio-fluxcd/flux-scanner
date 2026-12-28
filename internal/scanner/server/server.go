@@ -302,8 +302,8 @@ func (s *Server) Handler() http.Handler {
 
 // Start opens the databases that are on the volume, removes the findings
 // that have no SBOM, and scans every stored SBOM whose findings are
-// missing or were made by another database build, another version of the
-// engine or another SBOM revision. That is what a kill, a restart during
+// missing or name a different database build, engine version, SBOM
+// revision or scan revision. That is what a kill, a restart during
 // a rescan and an upgrade of the engine leave to do. It returns when
 // those scans are done.
 func (s *Server) Start(ctx context.Context) error {

@@ -272,7 +272,7 @@ func TestRun_Serve(t *testing.T) {
 	volume, err := filepath.EvalSymlinks(dataDir)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(tempDir).To(Equal(filepath.Join(volume, "grype", "tmp")))
-	g.Expect(p.agents()).To(HaveEach("flux-scanner-grype/" + VERSION))
+	g.Expect(p.agents()).To(HaveEach("fluxcd-scanner/" + VERSION))
 
 	// The program ends without an error when it is told to.
 	stop()

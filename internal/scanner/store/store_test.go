@@ -236,6 +236,76 @@ func TestOpen_Lock(t *testing.T) {
 	})
 }
 
+func TestTryLockFile_Replaced(t *testing.T) {
+	g := NewWithT(t)
+	volume, err := os.OpenRoot(t.TempDir())
+	g.Expect(err).NotTo(HaveOccurred())
+	defer volume.Close()
+
+	const name = "grype.lock"
+	stale, err := volume.Create(name)
+	g.Expect(err).NotTo(HaveOccurred())
+	defer stale.Close()
+
+	// Cleanup unlinks the file after the first scanner opens it. Another
+	// scanner creates and locks its replacement before the first takes flock.
+	g.Expect(volume.Remove(name)).To(Succeed())
+	current, err := lockDir(volume, "grype", 0)
+	g.Expect(err).NotTo(HaveOccurred())
+	defer current.Close()
+
+	locked, err := tryLockFile(volume, name, stale)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(locked).To(BeFalse())
+}
+
+func TestOpen_CleanupOtherEngine(t *testing.T) {
+	g := NewWithT(t)
+	dir := t.TempDir()
+	g.Expect(os.Mkdir(filepath.Join(dir, "other"), 0o755)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(dir, "other.lock"), []byte("keep"), 0o644)).To(Succeed())
+	previous, err := Open(dir, "grype")
+	g.Expect(err).NotTo(HaveOccurred())
+	saveSBOM(t, previous, key(digestA), 1, "in use")
+
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	next, err := Open(dir, "trivy")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(logs.String()).To(ContainSubstring("skipping cleanup of a running scanner"))
+	g.Expect(filepath.Join(dir, "grype.lock")).To(BeARegularFile())
+	g.Expect(extractSBOM(t, previous, key(digestA), 1)).To(Equal("in use"))
+	g.Expect(next.Close()).To(Succeed())
+	g.Expect(previous.Close()).To(Succeed())
+
+	next, err = Open(dir, "trivy")
+	g.Expect(err).NotTo(HaveOccurred())
+	defer next.Close()
+	for _, name := range []string{"grype", "grype.lock"} {
+		_, err := os.Lstat(filepath.Join(dir, name))
+		g.Expect(err).To(MatchError(os.ErrNotExist))
+	}
+	g.Expect(filepath.Join(dir, "other")).To(BeADirectory())
+	g.Expect(os.ReadFile(filepath.Join(dir, "other.lock"))).To(Equal([]byte("keep")))
+}
+
+func TestOpen_CleanupError(t *testing.T) {
+	g := NewWithT(t)
+	dir := t.TempDir()
+	g.Expect(os.WriteFile(filepath.Join(dir, "trivy"), []byte("not a directory"), 0o644)).To(Succeed())
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	st, err := Open(dir, "grype")
+	g.Expect(err).NotTo(HaveOccurred())
+	defer st.Close()
+	g.Expect(logs.String()).To(ContainSubstring("trivy is not an engine directory"))
+	g.Expect(os.ReadFile(filepath.Join(dir, "trivy"))).To(Equal([]byte("not a directory")))
+}
+
 func TestOpen(t *testing.T) {
 	t.Run("creates the layout of the engine", func(t *testing.T) {
 		g := NewWithT(t)

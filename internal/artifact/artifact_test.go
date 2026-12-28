@@ -1052,6 +1052,7 @@ func TestWrite_Files(t *testing.T) {
 								Status:          fluxcdv1.VEXStatusFixed,
 								ImpactStatement: "Patched in the base image",
 							},
+							{Finding: scanner.EndOfLifeFinding("debian", "10.13"), Status: fluxcdv1.VEXStatusFixed},
 						},
 					},
 					{
@@ -1059,7 +1060,7 @@ func TestWrite_Files(t *testing.T) {
 						OS:        "linux",
 						Arch:      "arm64",
 						Workloads: []string{cacheDeploy},
-						Findings:  []scanner.Finding{perlFinding()},
+						Findings:  []scanner.Finding{perlFinding(), scanner.EndOfLifeFinding("debian", "10.13")},
 						Suppressed: []Suppressed{
 							sqliteSuppressed(),
 							{
@@ -1085,13 +1086,13 @@ func TestWrite_Files(t *testing.T) {
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Scanned: 2},
 				Summary: fluxcdv1.Summary{
-					Critical:       new(1),
+					Critical:       new(2),
 					High:           new(0),
 					Medium:         new(0),
 					Low:            new(0),
 					Unknown:        new(0),
 					KnownExploited: new(0),
-					Suppressed:     4,
+					Suppressed:     5,
 				},
 			},
 		},

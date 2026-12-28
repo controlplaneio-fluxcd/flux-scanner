@@ -428,9 +428,15 @@ func TestCreateSBOM(t *testing.T) {
 	engine := newTestEngine(p)
 
 	// While the image is pulled, its files are in the temp directory
-	// of the request.
-	var pulling []string
+	// of the request. The lookup of the platform and the pull give the
+	// registry the same name.
+	program := os.Args[0]
+	var mu sync.Mutex
+	var pulling, agents []string
 	images.setIntercept(func(_ http.ResponseWriter, r *http.Request) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		agents = append(agents, r.UserAgent())
 		if strings.Contains(r.URL.Path, "/blobs/") {
 			if matches, err := filepath.Glob(filepath.Join(os.Getenv(tempDirEnv), "stereoscope-*")); err == nil {
 				pulling = append(pulling, matches...)
@@ -442,6 +448,8 @@ func TestCreateSBOM(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(pulling).NotTo(BeEmpty())
 	g.Expect(pulling).To(HaveEach(HavePrefix(filepath.Dir(path))))
+	g.Expect(agents).To(HaveEach(HavePrefix("fluxcd-scanner/1.2.3 ")))
+	g.Expect(os.Args[0]).To(Equal(program), "the name of the process is put back")
 
 	// The packages of dpkg and of the Go binary.
 	g.Expect(packagesOf(result)).To(ContainElements("openssl@3.5.0-1", "zlib1g@1:1.3.1-1"))

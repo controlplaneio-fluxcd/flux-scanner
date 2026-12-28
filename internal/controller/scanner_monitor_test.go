@@ -4,7 +4,9 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,7 +14,9 @@ import (
 
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
@@ -140,33 +144,104 @@ func TestScannerMonitor_Poll(t *testing.T) {
 	g.Expect(changed(monitor)).To(BeFalse())
 }
 
-// The monitor reads the status when it starts and then at every tick.
+// A missing first answer is logged once at info, then once at error if the
+// startup period ends. Losing a scanner that answered is always an error.
+func TestScannerMonitor_StartupLogs(t *testing.T) {
+	sc := fake.Start(t, fake.WithoutDatabase())
+	for _, answered := range []bool{false, true} {
+		name := "startup period expires"
+		if answered {
+			name = "scanner answers then stops during startup"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			var log bytes.Buffer
+			ctx := ctrl.LoggerInto(t.Context(), zap.New(zap.WriteTo(&log)))
+			unreachable := unreachableScanner(g)
+			monitor := NewScannerMonitor(unreachable, 0)
+			clock := fake.NewClock()
+			monitor.now = clock.Now
+			monitor.startupDeadline = clock.Now().Add(scannerStartupPeriod)
+			expectFailureLog := func(level string) {
+				t.Helper()
+				_, err := monitor.Status()
+				g.Expect(err).To(HaveOccurred())
+				var entry map[string]any
+				g.Expect(json.Unmarshal(log.Bytes(), &entry)).To(Succeed())
+				g.Expect(entry).To(HaveKeyWithValue("level", level))
+				g.Expect(entry).To(HaveKeyWithValue("error", err.Error()))
+				log.Reset()
+			}
+
+			monitor.Poll(ctx)
+			expectFailureLog("info")
+			g.Expect(changed(monitor)).To(BeTrue())
+			clock.Advance(149 * time.Second)
+			monitor.Poll(ctx)
+			g.Expect(log.Len()).To(BeZero())
+			if answered {
+				monitor.Scanner = sc.Client
+				monitor.Poll(ctx)
+				g.Expect(changed(monitor)).To(BeTrue())
+				log.Reset()
+				monitor.Scanner = unreachable
+			} else {
+				clock.Advance(time.Second)
+			}
+			monitor.Poll(ctx)
+			expectFailureLog("error")
+			g.Expect(changed(monitor)).To(Equal(answered), "the deadline alone does not reconcile scans")
+			monitor.Poll(ctx)
+			g.Expect(log.Len()).To(BeZero())
+		})
+	}
+}
+
+// The monitor reads the status at start and chooses the next interval
+// from each answer, including the first read after the scanner stops.
 func TestScannerMonitor_Start(t *testing.T) {
 	g := NewWithT(t)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	sc := fake.Start(t)
+	sc := fake.Start(t, fake.WithoutDatabase())
 	ticks := make(chan time.Time)
-	monitor := NewScannerMonitor(sc.Client, 0)
-	monitor.Ticks = ticks
+	delays := make(chan time.Duration, 1)
+	unreachable := unreachableScanner(g)
+	monitor := NewScannerMonitor(unreachable, 0)
+	monitor.after = func(delay time.Duration) <-chan time.Time {
+		delays <- delay
+		return ticks
+	}
 
 	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
 	stopped := make(chan error, 1)
 	go func() { stopped <- monitor.Start(runCtx) }()
 
-	// The read at the start.
-	<-monitor.Changes()
-	g.Expect(monitor.Ready()).To(BeTrue())
+	// Retry soon both before the scanner listens and while it opens a database.
+	g.Expect(<-delays).To(Equal(time.Second))
+	g.Expect(changed(monitor)).To(BeTrue())
+	monitor.Scanner = sc.Client
+	ticks <- time.Now()
+	g.Expect(<-delays).To(Equal(time.Second))
+	g.Expect(changed(monitor)).To(BeTrue())
+	g.Expect(monitor.Ready()).To(BeFalse())
 
-	// The read of a tick finds the new build.
+	// The read of a retry tick finds the new build and resumes normal polling.
 	g.Expect(sc.Engine.PublishDatabase("db-2", sc.Clock.Now(), fake.DefaultAdvisories()...)).To(Succeed())
 	sc.Update()
 	ticks <- time.Now()
-	<-monitor.Changes()
+	g.Expect(<-delays).To(Equal(DefaultScannerPollInterval))
+	g.Expect(changed(monitor)).To(BeTrue())
 	status, err := monitor.Status()
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(status.Database.Build).To(Equal("db-2"))
+
+	monitor.Scanner = unreachable
+	ticks <- time.Now()
+	g.Expect(<-delays).To(Equal(time.Second))
+	g.Expect(changed(monitor)).To(BeTrue())
 
 	stop()
 	g.Expect(<-stopped).ToNot(HaveOccurred())

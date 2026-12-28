@@ -14,6 +14,8 @@ import (
 
 	trivydb "github.com/aquasecurity/trivy-db/pkg/db"
 	dbtypes "github.com/aquasecurity/trivy-db/pkg/types"
+	"github.com/aquasecurity/trivy-db/pkg/vulnsrc/bucket"
+	oval "github.com/aquasecurity/trivy-db/pkg/vulnsrc/redhat-oval"
 	"github.com/aquasecurity/trivy/pkg/detector/ospkg/coreos"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/purl"
@@ -37,7 +39,8 @@ const systemRef = "8f1b9d0a-6a57-4a3e-9c1d-000000000001"
 // newSBOMDocument returns the SBOM of an image of a distribution with
 // packages of it. The package URLs are made by Trivy. A package of the
 // family that Trivy gives the packages of a distribution it cannot name
-// has no package URL, as in the SBOMs of Trivy.
+// has no package URL, as in the SBOMs of Trivy. RPM build information is
+// written as the content set, NVR and architecture properties of Trivy.
 func newSBOMDocument(t *testing.T, system ftypes.OS, packages ...ftypes.Package) sbomDocument {
 	t.Helper()
 	property := func(name, value string) map[string]any {
@@ -57,17 +60,27 @@ func newSBOMDocument(t *testing.T, system ftypes.OS, packages ...ftypes.Package)
 	})
 	refs := make([]any, 0, len(packages))
 	for _, pkg := range packages {
+		properties := []any{
+			property("aquasecurity:trivy:PkgID", pkg.Name+"@"+utils.FormatVersion(pkg)),
+			property("aquasecurity:trivy:PkgType", string(system.Family)),
+			property("aquasecurity:trivy:SrcName", pkg.SrcName),
+			property("aquasecurity:trivy:SrcVersion", pkg.SrcVersion),
+			property("aquasecurity:trivy:SrcRelease", pkg.SrcRelease),
+		}
+		if info := pkg.BuildInfo; info != nil {
+			for _, repo := range info.ContentSets {
+				properties = append(properties, property("aquasecurity:trivy:ContentSet", repo))
+			}
+			if info.Nvr != "" {
+				properties = append(properties, property("aquasecurity:trivy:NVR", info.Nvr))
+			}
+			if info.Arch != "" {
+				properties = append(properties, property("aquasecurity:trivy:Arch", info.Arch))
+			}
+		}
 		component := map[string]any{
-			"type":    "library",
-			"name":    pkg.Name,
-			"version": utils.FormatVersion(pkg),
-			"properties": []any{
-				property("aquasecurity:trivy:PkgID", pkg.Name+"@"+utils.FormatVersion(pkg)),
-				property("aquasecurity:trivy:PkgType", string(system.Family)),
-				property("aquasecurity:trivy:SrcName", pkg.SrcName),
-				property("aquasecurity:trivy:SrcVersion", pkg.SrcVersion),
-				property("aquasecurity:trivy:SrcRelease", pkg.SrcRelease),
-			},
+			"type": "library", "name": pkg.Name, "version": utils.FormatVersion(pkg),
+			"properties": properties,
 		}
 		ref := pkg.Name
 		if system.Family != unknownFamily {
@@ -131,18 +144,23 @@ func (d sbomDocument) write(t *testing.T) string {
 	return path
 }
 
-// putRedHatRepositories adds repositories of Red Hat to the test database
-// in dir, each as the repository of one product, with a bolt handle of
-// its own.
-func putRedHatRepositories(t *testing.T, dir string, repositories ...string) {
+// putRedHatMappings maps the repositories and NVRs to their CPE indices
+// in the test database, with a bolt handle of its own.
+func putRedHatMappings(t *testing.T, dir string, repositories, nvrs map[string][]int) {
 	t.Helper()
 	db, err := bolt.Open(trivydb.Path(dir), 0o600, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for i, repository := range repositories {
-			if err := (trivydb.Config{}).PutRedHatRepositories(tx, repository, []int{i}); err != nil {
+		config := trivydb.Config{}
+		for repo, indices := range repositories {
+			if err := config.PutRedHatRepositories(tx, repo, indices); err != nil {
+				return err
+			}
+		}
+		for nvr, indices := range nvrs {
+			if err := config.PutRedHatNVRs(tx, nvr, indices); err != nil {
 				return err
 			}
 		}
@@ -157,15 +175,15 @@ func putRedHatRepositories(t *testing.T, dir string, repositories ...string) {
 }
 
 // putAdvisory adds an advisory for a package to a bucket of the test
-// database in dir, with a bolt handle of its own.
-func putAdvisory(t *testing.T, dir, bucket, pkg, id string, advisory *dbtypes.Advisory) {
+// database in dir, in the format of its source and with a bolt handle of its own.
+func putAdvisory(t *testing.T, dir, bucketName, pkg, id string, advisory any) {
 	t.Helper()
 	db, err := bolt.Open(trivydb.Path(dir), 0o600, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		return trivydb.Config{}.PutAdvisory(tx, []string{bucket, pkg}, id, advisory)
+		return trivydb.Config{}.PutAdvisory(tx, []string{bucketName, pkg}, id, advisory)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -201,7 +219,8 @@ var (
 // case, and Trivy has to find it: an upgrade of Trivy or of trivy-db that
 // reads another bucket for a family fails here, and advisoryBucket is
 // then changed with it. The same SBOM is scanned with a database without
-// the bucket.
+// the bucket. Red Hat uses products instead of release buckets and is
+// tested in TestScan_RedHatAdvisories.
 func TestScan_Advisories(t *testing.T) {
 	const id = "CVE-2099-0100"
 	tests := []struct {
@@ -373,13 +392,6 @@ func TestScan_Advisories(t *testing.T) {
 			bucket: "bottlerocket", unsupported: "bottlerocket 1.20.0",
 		},
 		{
-			// Trivy matches the packages by the repositories and the
-			// products of Red Hat. The scan does not look them up.
-			name:   "Red Hat",
-			system: ftypes.OS{Family: ftypes.RedHat, Name: "9.4"},
-			pkg:    rpmPackage, uncovered: true,
-		},
-		{
 			name:   "CentOS",
 			system: ftypes.OS{Family: ftypes.CentOS, Name: "7.9.2009"},
 			pkg:    rpmPackage, uncovered: true,
@@ -418,10 +430,9 @@ func TestScan_Advisories(t *testing.T) {
 			putAdvisory(t, with, tt.bucket, tt.pkg.Name, id, &dbtypes.Advisory{FixedVersion: tt.fixed})
 		}
 	}
-	// Trivy fails the scan of a Red Hat image on a database that does
-	// not know the repositories of Red Hat.
+	// Trivy's CentOS detector needs a mapping for its default repository.
 	for _, dir := range []string{with, without} {
-		putRedHatRepositories(t, dir, "rhel-9-for-x86_64-baseos-rpms", "rhel-7-server-rpms")
+		putRedHatMappings(t, dir, map[string][]int{"rhel-7-server-rpms": {0}}, nil)
 	}
 	finds := func(scanned scanner.EngineScan) bool {
 		for _, finding := range scanned.Findings {
@@ -467,6 +478,104 @@ func TestScan_Advisories(t *testing.T) {
 			g.Expect(finds(scanned)).To(BeFalse())
 		})
 	}
+}
+
+// A Red Hat product is supported when any advisory uses its CPE index,
+// even if that advisory is for another package. The real detector must
+// find the advisory when its package and version do match.
+func TestScan_RedHatAdvisories(t *testing.T) {
+	const (
+		repo8  = "rhel-8-for-x86_64-appstream-rpms"
+		repo9  = "rhel-9-for-x86_64-baseos-rpms"
+		repo10 = "rhel-10-for-aarch64-baseos-rpms"
+		id     = "CVE-2099-0100"
+	)
+	engine := newEngine(t, Options{Now: at(beforeEndOfLife)})
+	dir := newDatabase(t)
+	putRedHatMappings(t, dir, map[string][]int{repo8: {8}, repo9: {9}, repo10: {10}},
+		map[string][]int{"image-1-2-aarch64": {9}})
+	putAdvisory(t, dir, bucket.NewRedHat("").Name(), rpmPackage.Name, id, &oval.Advisory{
+		Entries: []oval.Entry{
+			{AffectedCPEIndices: []int{8}, FixedVersion: "9.9", Cves: []oval.CveEntry{{Severity: dbtypes.SeverityHigh}}},
+			{AffectedCPEIndices: []int{9}, FixedVersion: "9.9", Cves: []oval.CveEntry{{Severity: dbtypes.SeverityHigh}}},
+		},
+	})
+	_, err := engine.Database().Check(ctx, dir)
+	NewWithT(t).Expect(err).ToNot(HaveOccurred())
+
+	t.Run("reopening the build reuses its index", func(t *testing.T) {
+		g := NewWithT(t)
+		path := filepath.Join(dir, redHatIndexFile)
+		before, err := os.Stat(path)
+		g.Expect(err).ToNot(HaveOccurred())
+		_, err = engine.Database().Check(ctx, dir)
+		g.Expect(err).ToNot(HaveOccurred())
+		after, err := os.Stat(path)
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(os.SameFile(before, after)).To(BeTrue())
+	})
+
+	tests := []struct {
+		name, release string
+		info          *ftypes.BuildInfo
+		otherPackage  bool
+		unsupported   string
+		finding       bool
+	}{
+		{name: "used content set", release: "9.4", info: &ftypes.BuildInfo{ContentSets: []string{repo10, repo9 + "__9"}}, finding: true},
+		{name: "advisory for another package", release: "9.4", info: &ftypes.BuildInfo{ContentSets: []string{repo9}}, otherPackage: true},
+		{name: "unused CPE", release: "10.3", info: &ftypes.BuildInfo{ContentSets: []string{repo10}}, unsupported: "redhat 10.3"},
+		{name: "no mapping", release: "10.3", info: &ftypes.BuildInfo{ContentSets: []string{"unmapped"}}, unsupported: "redhat 10.3"},
+		{name: "EUS suffix is significant", release: "9.2", info: &ftypes.BuildInfo{ContentSets: []string{repo9 + "__9_DOT_2"}}, unsupported: "redhat 9.2"},
+		{name: "NVR and build architecture", release: "9.4", info: &ftypes.BuildInfo{Nvr: "image-1-2", Arch: "aarch64"}, finding: true},
+		{name: "unmapped NVR has no default content sets", release: "9.4", info: &ftypes.BuildInfo{Nvr: "other", Arch: "aarch64"}, unsupported: "redhat 9.4"},
+		{name: "default RHEL 8 AppStream", release: "8.10", finding: true},
+		{name: "default RHEL 9 BaseOS", release: "9.4", finding: true},
+		{name: "unaffected package on RHEL 8", release: "8.10", otherPackage: true},
+		{name: "no default for RHEL 10", release: "10.3", unsupported: "redhat 10.3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			pkg := rpmPackage
+			if tt.otherPackage {
+				pkg.Name = "other"
+			}
+			pkg.BuildInfo = tt.info
+			system := ftypes.OS{Family: ftypes.RedHat, Name: tt.release}
+			scanned, err := engine.Scan(ctx, newSBOMDocument(t, system, pkg).write(t), dir)
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(scanned.UnsupportedOS).To(Equal(tt.unsupported))
+			if tt.finding {
+				g.Expect(scanned.Findings).To(HaveLen(1))
+				g.Expect(scanned.Findings[0].ID).To(Equal(id))
+			} else {
+				g.Expect(scanned.Findings).To(BeEmpty())
+			}
+		})
+	}
+
+	t.Run("a later build has advisories for the same RHEL 10 product", func(t *testing.T) {
+		g := NewWithT(t)
+		next := newDatabase(t)
+		putRedHatMappings(t, next, map[string][]int{repo10: {10}}, nil)
+		putAdvisory(t, next, bucket.NewRedHat("").Name(), "other", id, &oval.Advisory{
+			Entries: []oval.Entry{{AffectedCPEIndices: []int{10}, Cves: []oval.CveEntry{{Severity: dbtypes.SeverityHigh}}}},
+		})
+		_, err := engine.Database().Check(ctx, next)
+		g.Expect(err).ToNot(HaveOccurred())
+		pkg := rpmPackage
+		pkg.BuildInfo = &ftypes.BuildInfo{ContentSets: []string{repo10}}
+		sbom := newSBOMDocument(t, ftypes.OS{Family: ftypes.RedHat, Name: "10.3"}, pkg).write(t)
+
+		scanned, err := engine.Scan(ctx, sbom, next)
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(scanned.Findings).To(BeEmpty())
+		g.Expect(scanned.UnsupportedOS).To(BeEmpty())
+		scanned, err = engine.Scan(ctx, sbom, dir)
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(scanned.UnsupportedOS).To(Equal("redhat 10.3"))
+	})
 }
 
 // A bucket of a distribution that holds no advisory is as good as none.

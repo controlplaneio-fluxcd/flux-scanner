@@ -135,10 +135,9 @@ func scanRevision(revisions []int, own int) (int, bool) {
 
 // scanStored scans the SBOM of an image against the build of the
 // vulnerability database in use and stores the findings. It does not scan
-// when the stored findings were made from the same SBOM revision by the
-// same engine version and database build: the store keeps no findings of
-// an SBOM other than the stored one. The error is store.ErrReplaced when
-// the SBOM changed while it was scanned.
+// when the engine, its version, the SBOM and scan revisions and the
+// database build match the stored findings. The error is store.ErrReplaced
+// when the SBOM changed while it was scanned.
 func (s *Server) scanStored(ctx context.Context, key scanner.ImageKey) error {
 	revisions, err := s.store.SBOMRevisions(key)
 	if err != nil {
@@ -161,6 +160,7 @@ func (s *Server) scanStored(ctx context.Context, key scanner.ImageKey) error {
 		Engine:        s.info.Name,
 		EngineVersion: s.info.Version,
 		SBOMRevision:  revision,
+		ScanRevision:  s.info.ScanRevision,
 		Database:      db.build,
 	}
 	if have, err := s.store.ReadFindings(key); err == nil && madeBy(*have, want) {
@@ -226,18 +226,18 @@ func (s *Server) removeOtherRevisions(key scanner.ImageKey, scanned int) error {
 	return s.store.RemoveOtherSBOMs(key, scanned)
 }
 
-// madeBy says whether stored findings were made by the engine version,
-// the database build and the SBOM revision that a scan would use now.
+// madeBy says whether the engine, its version, both revisions and the
+// database build match those of the stored findings.
 func madeBy(have, want scanner.ScanResult) bool {
 	return have.Engine == want.Engine && have.EngineVersion == want.EngineVersion &&
-		have.SBOMRevision == want.SBOMRevision && have.Database == want.Database
+		have.SBOMRevision == want.SBOMRevision && have.ScanRevision == want.ScanRevision &&
+		have.Database == want.Database
 }
 
-// rescanStale scans every stored SBOM whose findings are missing or were
-// not made by the engine version and the database build in use, and
-// returns when the scans are done. After a switch of the database that is
-// every SBOM. It does nothing while no database can be scanned with. A
-// rescan that does not finish is due again at the next database update.
+// rescanStale scans every stored SBOM whose findings are missing or stale
+// according to madeBy, and returns when the scans are done. After a switch
+// of the database that is every SBOM. It does nothing while no database
+// can be scanned with. An unfinished rescan is due at the next database update.
 // A scan of it that fails is recorded for its image, and rescanFailed
 // tries it again.
 func (s *Server) rescanStale(ctx context.Context) error {

@@ -27,7 +27,10 @@
 // on the file <engine>.lock, next to the directory, and holds it until
 // Close: a second scanner on the same volume, as when a pod is replaced
 // while it still runs or two pods of one node mount the volume, waits for
-// the first one to end and does not empty tmp/ under it.
+// the first one to end and does not empty tmp/ under it. Once locked, Open
+// removes the directory and lock file of each other known engine (grype or
+// trivy) if it can take that lock without waiting. A busy lock or a cleanup
+// error is logged and does not prevent startup.
 //
 // A file is written to tmp/, synced, renamed into place, and its directory
 // is synced: it exists whole or not at all, whether the process is killed
@@ -136,7 +139,8 @@ type Store struct {
 }
 
 // Open opens the directory of the engine under dir and creates what is
-// missing of it. It removes the files that a kill left in tmp/.
+// missing of it. It removes the files that a kill left in tmp/ and the
+// directories and locks of other known engines that are no longer running.
 //
 // The directory is locked until Close, with an advisory lock on a file
 // next to it. When another scanner has the lock, Open says so in the log,
@@ -150,14 +154,32 @@ func Open(dir, engine string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return nil, fmt.Errorf("failed to create the engine directory: %w", err)
 	}
-	lock, err := lockDir(abs + lockSuffix)
+	volume, err := os.OpenRoot(filepath.Dir(abs))
 	if err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(abs)
+	defer volume.Close()
+	lock, err := lockDir(volume, engine, lockWait)
+	if err != nil {
+		return nil, err
+	}
+	for _, other := range []string{"grype", "trivy"} {
+		if other == engine {
+			continue
+		}
+		if err := removeEngine(volume, other); errors.Is(err, ErrLocked) {
+			slog.Info("skipping cleanup of a running scanner", "engine", other)
+		} else if err != nil {
+			slog.Warn("failed to remove files of another scanner", "engine", other, "error", err)
+		}
+	}
+	if err := volume.MkdirAll(engine, 0o755); err != nil {
+		return nil, errors.Join(fmt.Errorf("failed to create the engine directory: %w", err), lock.Close())
+	}
+	root, err := volume.OpenRoot(engine)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("failed to open the engine directory: %w", err), lock.Close())
 	}
@@ -177,38 +199,89 @@ func Open(dir, engine string) (*Store, error) {
 	return s, nil
 }
 
-// lockDir takes the exclusive lock on the file of the given path, which it
-// creates, and returns the file: the lock is held until the file is closed,
-// and the kernel releases it when the process ends, however it ends.
-//
-// The lock is an advisory one of flock, which every scanner takes: it
-// keeps no other program out. It is tried again at an interval and not
-// waited for, so that the wait has an end.
-func lockDir(name string) (*os.File, error) {
-	file, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o644)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open the lock file of the engine directory: %w", err)
+// removeEngine removes the engine directory, then unlinks its lock while
+// still holding it. A running scanner keeps both.
+func removeEngine(volume *os.Root, engine string) error {
+	// Only a directory belongs to the other engine. Leave an unexpected
+	// file or link at its name alone.
+	info, err := volume.Lstat(engine)
+	if err == nil && !info.IsDir() {
+		return fmt.Errorf("%s is not an engine directory", engine)
 	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	lockInfo, err := volume.Lstat(engine + lockSuffix)
+	if err == nil && !lockInfo.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular lock file", engine+lockSuffix)
+	}
+	if errors.Is(err, fs.ErrNotExist) && info == nil {
+		return nil
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	lock, err := lockDir(volume, engine, 0)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := volume.RemoveAll(engine); err != nil {
+		return err
+	}
+	return volume.Remove(engine + lockSuffix)
+}
 
-	deadline := time.Now().Add(lockWait)
+// lockDir tries to lock the engine until wait expires. It reopens the named
+// file on each try because another engine can replace it between open and flock.
+func lockDir(volume *os.Root, engine string, wait time.Duration) (*os.File, error) {
+	name := engine + lockSuffix
+	deadline := time.Now().Add(wait)
 	for waiting := false; ; {
-		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
+		file, err := volume.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o644)
+		if err != nil {
+			return nil, fmt.Errorf("failed to open the lock file of the engine directory: %w", err)
+		}
+		locked, err := tryLockFile(volume, name, file)
+		if err != nil {
+			return nil, errors.Join(err, file.Close())
+		}
+		if locked {
 			return file, nil
 		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			return nil, errors.Join(fmt.Errorf("failed to lock %s: %w", name, err), file.Close())
+		if err := file.Close(); err != nil {
+			return nil, err
 		}
 		if !time.Now().Before(deadline) {
-			return nil, errors.Join(fmt.Errorf("%w: %s was not released within %s", ErrLocked, name, lockWait), file.Close())
+			return nil, fmt.Errorf("%w: %s was not released within %s", ErrLocked, filepath.Join(volume.Name(), name), wait)
 		}
 		if !waiting {
 			waiting = true
 			slog.Warn("waiting for another scanner to release the directory of the engine",
-				"lock", name, "timeout", lockWait.String())
+				"lock", name, "timeout", wait.String())
 		}
 		time.Sleep(lockRetry)
 	}
+}
+
+// tryLockFile tries once to lock file and checks that name still refers to it.
+// The caller closes file on failure, releasing any lock on an unlinked file.
+func tryLockFile(volume *os.Root, name string, file *os.File) (bool, error) {
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EINTR) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to lock %s: %w", name, err)
+	}
+	locked, err := file.Stat()
+	if err != nil {
+		return false, err
+	}
+	named, err := volume.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && os.SameFile(locked, named), err
 }
 
 // Close releases the directory and its lock.

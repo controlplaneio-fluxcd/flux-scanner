@@ -150,6 +150,7 @@ func TestServer_UploadAndFindings(t *testing.T) {
 		Engine:        "fake",
 		EngineVersion: "1.0.0",
 		SBOMRevision:  1,
+		ScanRevision:  1,
 		Database:      fake.DefaultDatabaseBuild,
 		Findings:      fake.Findings(imageA, linuxArm64, fake.DefaultAdvisories()),
 	}))
@@ -994,6 +995,51 @@ func TestServer_EngineUpgrade(t *testing.T) {
 		g.Expect(result.EngineVersion).To(Equal("1.1.0"))
 		g.Expect(result.SBOMRevision).To(Equal(1))
 		g.Expect(result.Database).To(Equal("db-1"))
+	}
+}
+
+// Changing only the scan revision rescans the stored SBOM at startup.
+func TestServer_ScanRevision(t *testing.T) {
+	g := NewWithT(t)
+	s := fake.Start(t)
+	key := s.Upload(imageA, linuxArm64)
+	sbom, err := os.ReadFile(sbomFile(s, hexA, "1"))
+	g.Expect(err).ToNot(HaveOccurred())
+
+	// A findings file from before the scanner recorded its scan revision.
+	const legacy = `{"engine":"fake","engineVersion":"1.0.0","sbomRevision":1,"database":"db-1","findings":[]}`
+	g.Expect(os.WriteFile(findingsFile(s, hexA), compress(t, []byte(legacy)), 0o644)).To(Succeed())
+	result, err := s.Store().ReadFindings(key)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(result.ScanRevision).To(BeZero())
+
+	var scans atomic.Int32
+	s.Engine.OnScan(func(context.Context, string, string) error {
+		scans.Add(1)
+		return nil
+	})
+	info := s.Engine.Info()
+	for _, restart := range []struct {
+		revision int
+		scans    int32
+	}{
+		{1, 1}, // Legacy findings are stale.
+		{2, 1}, // Only the scan revision changed.
+		{2, 0}, // The stored findings are current.
+	} {
+		info.ScanRevision = restart.revision
+		s.Engine.SetInfo(info)
+		s.Restart()
+
+		g.Expect(scans.Swap(0)).To(Equal(restart.scans))
+		status, err := s.Client.Status(ctx)
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(status.ScanRevision).To(Equal(restart.revision))
+		result, err := s.Client.Findings(ctx, key)
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(result.ScanRevision).To(Equal(restart.revision))
+		g.Expect(result.Findings).To(Equal(fake.Findings(imageA, linuxArm64, fake.DefaultAdvisories())))
+		g.Expect(os.ReadFile(sbomFile(s, hexA, "1"))).To(Equal(sbom))
 	}
 }
 

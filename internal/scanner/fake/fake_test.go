@@ -88,7 +88,9 @@ func TestEngine(t *testing.T) {
 	g := NewWithT(t)
 	dir := t.TempDir()
 	engine := fake.NewEngine(filepath.Join(dir, "source"))
-	g.Expect(engine.Info()).To(Equal(scanner.EngineInfo{Name: "fake", Version: "1.0.0", SBOMRevision: 1, KnownExploited: true}))
+	g.Expect(engine.Info()).To(Equal(scanner.EngineInfo{
+		Name: "fake", Version: "1.0.0", SBOMRevision: 1, ScanRevision: 1, KnownExploited: true,
+	}))
 	var _ scanner.Engine = engine
 	_, hasIndex := any(engine).(scanner.JavaIndexer)
 	g.Expect(hasIndex).To(BeFalse(), "the engine carries nothing for Java unless it is asked to")

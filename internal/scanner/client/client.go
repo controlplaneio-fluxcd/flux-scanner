@@ -144,8 +144,9 @@ func (c *Client) PutSBOM(ctx context.Context, upload Upload, body io.Reader) err
 	return c.do(req, http.StatusCreated, nil)
 }
 
-// Findings returns the findings of an image with what made them. The
-// error has the reason SBOMNotFound when the image needs an SBOM Job,
+// Findings returns the findings of an image with the engine name and
+// version, SBOM and scan revisions, and database build that made them.
+// The error has the reason SBOMNotFound when the image needs an SBOM Job,
 // ScanPending when its SBOM is stored and not scanned yet, and ScanFailed
 // when the engine failed on its SBOM.
 func (c *Client) Findings(ctx context.Context, image scanner.ImageKey) (*scanner.ScanResult, error) {
@@ -181,8 +182,8 @@ func (c *Client) SetImagesInUse(ctx context.Context, images []scanner.ImageKey) 
 	return retention.Removed, nil
 }
 
-// Status returns the state of the scanner: its engine, its databases
-// and the usage of its volume.
+// Status returns the engine name, version and current SBOM and scan
+// revisions, the state of its databases and the usage of its volume.
 func (c *Client) Status(ctx context.Context) (*scanner.Status, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base.JoinPath("/v1/status").String(), nil)
 	if err != nil {

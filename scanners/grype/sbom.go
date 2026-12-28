@@ -66,8 +66,9 @@ const (
 // The settings of Syft are the same in every environment: see sbomConfig.
 //
 // The image is unpacked to the temp directory of the request, which the
-// TMPDIR of the process is set to for the time of the call. So one
-// process makes one SBOM at a time, as the sbom command does. The pull
+// TMPDIR of the process is set to for the time of the call, as is the name
+// of the program that stereoscope gives the registry (setProgramName). So
+// one process makes one SBOM at a time, as the sbom command does. The pull
 // ends when ctx does. The cataloging that follows does not watch ctx: the
 // call returns with the error of ctx once the step that runs is done.
 func (e *Engine) CreateSBOM(ctx context.Context, req scanner.SBOMRequest) error {
@@ -110,13 +111,19 @@ func (e *Engine) catalogImage(ctx context.Context, req scanner.SBOMRequest) (*sb
 		return nil, fmt.Errorf("failed to pull the image: %w", err)
 	}
 	auth := authenticator(req.Auth)
-	images, err := sbomcmd.PlatformImages(ref, req.Platform, remote.WithAuth(auth), remote.WithContext(ctx))
+	userAgent := scanner.UserAgentFor(e.version)
+	images, err := sbomcmd.PlatformImages(ref, req.Platform,
+		remote.WithContext(ctx),
+		remote.WithUserAgent(userAgent),
+		remote.WithAuth(auth),
+	)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("failed to pull the image: %w", err), ctx.Err())
 	}
 	leaf := ref.Context().Digest(images[0].Digest.String())
 	temp := stereofile.NewTempDirGenerator("stereoscope")
 	defer temp.Cleanup() // A failed pull has no source to close.
+	defer setProgramName(userAgent)()
 	provider := oci.NewRegistryProvider(temp, image.RegistryOptions{
 		Credentials: []image.RegistryCredentials{{Authenticator: auth}},
 	}, leaf.Name(), &image.Platform{OS: req.Platform.OS, Architecture: req.Platform.Arch})
@@ -171,6 +178,15 @@ func setTempDir(dir string) (restore func(), err error) {
 		}
 		_ = os.Unsetenv(tempDirEnv)
 	}, nil
+}
+
+// setProgramName sets the name of the program in the arguments of the
+// process and returns the function that puts it back. stereoscope sends
+// that name to a registry as its User-Agent and has no option for another.
+func setProgramName(program string) (restore func()) {
+	previous := os.Args[0]
+	os.Args[0] = program
+	return func() { os.Args[0] = previous }
 }
 
 // authenticator supplies only the credentials of the request for both

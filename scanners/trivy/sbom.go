@@ -40,9 +40,6 @@ import (
 )
 
 const (
-	// userAgent is what the engine calls itself to a registry.
-	userAgent = "flux-scanner"
-
 	// analysisParallelism is the number of layers that Trivy reads at
 	// once, and the number of files of a layer that an analyzer parses at
 	// once. It is Trivy's own default. The work is mostly waiting for the
@@ -310,6 +307,12 @@ func setAlpineRelease(bom *cdx.BOM, repository *ftypes.Repository) {
 	}
 }
 
+// userAgent returns what the program calls itself to a registry, with its
+// version.
+func userAgent() string {
+	return scanner.UserAgentFor(VERSION)
+}
+
 // openImage opens the image of the request on its registry, for the
 // platform of the request when the digest is of an index. Trivy's own way
 // in would also try the credentials of the machine, and it does not pass
@@ -328,7 +331,7 @@ func openImage(ctx context.Context, req scanner.SBOMRequest) (ftypes.Image, erro
 	}
 	images, err := sbomcmd.PlatformImages(ref, req.Platform,
 		remote.WithContext(ctx),
-		remote.WithUserAgent(userAgent),
+		remote.WithUserAgent(userAgent()),
 		remote.WithAuth(authenticator(req.Auth)),
 	)
 	if err != nil {

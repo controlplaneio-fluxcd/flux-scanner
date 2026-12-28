@@ -30,7 +30,7 @@ func findingsFile(key scanner.ImageKey) (string, error) {
 
 // WriteFindings stores the result of a scan as the findings of an image,
 // in place of the findings it had. The file records the database build,
-// the SBOM revision and the engine version that the result names.
+// the engine version and the SBOM and scan revisions that the result names.
 //
 // upload is the number that ExtractSBOM gave with the SBOM that was
 // scanned. The findings are written only if that SBOM is still the stored

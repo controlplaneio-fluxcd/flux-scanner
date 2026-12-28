@@ -139,10 +139,10 @@ func (r *VulnerabilityScanReconciler) sendImagesInUse(ctx context.Context) error
 }
 
 // imagesInUseSender sends the scanner the list of the images in use once
-// the caches are filled, and then at every interval. It is a runnable of
-// the manager that needs leader election. A list that fails is logged and
-// tried again at the next interval: the scanner keeps an SBOM for weeks
-// after the last list that named it.
+// the caches are filled and the scanner has answered, and then at every
+// interval. It is a runnable of the manager that needs leader election.
+// A list that fails is logged and tried again at the next interval: the
+// scanner keeps an SBOM for weeks after the last list that named it.
 type imagesInUseSender struct {
 	// reconciler computes and sends the list.
 	reconciler *VulnerabilityScanReconciler
@@ -164,8 +164,8 @@ func (s *imagesInUseSender) NeedLeaderElection() bool {
 	return true
 }
 
-// Start sends the list now and then at every interval,
-// until the context is done.
+// Start waits for the caches and the first scanner status, then sends the
+// list immediately and at every interval until the context is done.
 func (s *imagesInUseSender) Start(ctx context.Context) error {
 	log := ctrl.LoggerFrom(ctx).WithName("images-in-use")
 	ctx = ctrl.LoggerInto(ctx, log)
@@ -176,6 +176,11 @@ func (s *imagesInUseSender) Start(ctx context.Context) error {
 			return nil
 		}
 		return errors.New("the caches are not filled, the list of the images in use cannot be computed")
+	}
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-s.reconciler.ScannerMonitor.firstAnswer:
 	}
 
 	ticks := s.ticks

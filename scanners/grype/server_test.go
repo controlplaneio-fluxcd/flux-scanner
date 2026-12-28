@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -291,6 +292,14 @@ func TestServer_SBOMCommand(t *testing.T) {
 	images := newTestRegistry(t)
 	image := images.push("apps/demo", imageOf(t, linuxArm64, debianFiles(linuxArm64, "3.5.0-1")))
 	_, digest, _ := strings.Cut(image, "@")
+	var mu sync.Mutex
+	var agents []string
+	images.setIntercept(func(_ http.ResponseWriter, r *http.Request) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		agents = append(agents, r.UserAgent())
+		return false
+	})
 
 	// The sbom command of the program, as an SBOM Job runs it: it pulls
 	// the image, makes its SBOM with Syft and uploads it.
@@ -311,6 +320,11 @@ func TestServer_SBOMCommand(t *testing.T) {
 	var termination scanner.TerminationMessage
 	g.Expect(json.Unmarshal(message, &termination)).To(Succeed())
 	g.Expect(termination.Code).To(Equal(scanner.ExitOK))
+
+	// The size check and the pull give the registry the version of the
+	// program.
+	g.Expect(agents).NotTo(BeEmpty())
+	g.Expect(agents).To(HaveEach(HavePrefix("fluxcd-scanner/" + VERSION + " ")))
 
 	// The scanner has scanned the SBOM of the Job.
 	g.Expect(s.server.Wait(ctx)).To(Succeed())

@@ -286,7 +286,7 @@ func newDatabase(opts Options) (*Database, error) {
 	return &Database{
 		listingURL:      listingURL,
 		caFile:          opts.DatabaseCAFile,
-		userAgent:       toolName + "/" + opts.Version,
+		userAgent:       scanner.UserAgentFor(opts.Version),
 		maxArchiveSize:  maxArchiveSize,
 		maxUnpackedSize: maxUnpackedSize,
 		open:            make(map[string]*openBuild),
