@@ -1,6 +1,7 @@
 ---
-# The volume of the scanner: the vulnerability database, the SBOMs and
-# the findings. It must be a filesystem volume.
+# This filesystem volume holds the vulnerability database, SBOMs, findings and
+# published archives. Deleting the claim removes the archives until the next
+# scan rounds complete.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

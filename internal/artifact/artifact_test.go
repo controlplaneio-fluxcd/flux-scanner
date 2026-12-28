@@ -1395,10 +1395,10 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 			var images []string
 			for _, cells := range records(g, tree[IndexFile], indexHeader) {
 				images = append(images, cells[1])
-				if cells[12] != "" {
+				if cells[14] != "" {
 					failed++
 					g.Expect(cells[0]).To(BeEmpty())
-					g.Expect(cells[3:12]).To(HaveEach(BeEmpty()))
+					g.Expect(cells[4:14]).To(HaveEach(BeEmpty()))
 					continue
 				}
 				scanned++
@@ -1414,7 +1414,7 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 					strconv.Itoa(c.findings),
 					strconv.Itoa(suppressed[cells[0]]),
 				)
-				g.Expect(cells[3:12]).To(Equal(wantCells), cells[0])
+				g.Expect(cells[4:13]).To(Equal(wantCells), cells[0])
 			}
 			g.Expect(got.Coverage).To(Equal(fluxcdv1.Coverage{Scanned: scanned, Failed: failed}))
 			g.Expect(scanned).To(Equal(len(perFile)))
@@ -1712,8 +1712,11 @@ func TestWrite_UnsafeReferences(t *testing.T) {
 			g.Expect(index).To(HaveLen(1))
 			want := make([]string, len(indexHeader))
 			want[1] = cleanCell(tt.reference)
-			want[2] = cacheDeploy
-			want[12] = tt.wantError
+			if image.OS != "" && image.Arch != "" {
+				want[2] = image.OS + "/" + image.Arch
+			}
+			want[3] = cacheDeploy
+			want[14] = tt.wantError
 			g.Expect(index[0]).To(Equal(want))
 		})
 	}
@@ -1871,7 +1874,7 @@ func TestWrite_Registries(t *testing.T) {
 			tree := readTree(t, dir)
 			g.Expect(fileNames(tree)).To(ConsistOf(file, IndexFile, ScanFile))
 			g.Expect(lines(tree[IndexFile])).To(Equal([]string{
-				file + "," + tt.want + "/team/app@" + digest("5047a8649f16") + ",Deployment/app,1,0,0,0,0,0,,1,0,",
+				file + "," + tt.want + "/team/app@" + digest("5047a8649f16") + ",linux/amd64,Deployment/app,1,0,0,0,0,0,,1,0,,",
 			}))
 		})
 	}

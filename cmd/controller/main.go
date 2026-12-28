@@ -13,12 +13,15 @@ import (
 	"os"
 	"time"
 
+	artifactconfig "github.com/fluxcd/pkg/artifact/config"
+	"github.com/fluxcd/pkg/artifact/storage"
 	runtimeCtrl "github.com/fluxcd/pkg/runtime/controller"
 	"github.com/fluxcd/pkg/runtime/jitter"
 	"github.com/fluxcd/pkg/runtime/leaderelection"
 	"github.com/fluxcd/pkg/runtime/logger"
 	"github.com/fluxcd/pkg/runtime/pprof"
 	"github.com/fluxcd/pkg/runtime/probes"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	flag "github.com/spf13/pflag"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -49,6 +52,7 @@ func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
 	utilruntime.Must(fluxcdv1.AddToScheme(scheme))
+	utilruntime.Must(sourcev1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -68,6 +72,7 @@ func main() {
 		sbomMemoryLimit       string
 		sbomTempLimit         string
 		sbomDeadline          time.Duration
+		artifactOptions       artifactconfig.Options
 		leaderElectionOptions leaderelection.Options
 		logOptions            logger.Options
 		rateLimiterOptions    runtimeCtrl.RateLimiterOptions
@@ -101,6 +106,12 @@ func main() {
 	flag.DurationVar(&sbomDeadline, "sbom-deadline", 15*time.Minute,
 		"The time an SBOM Job has to make and upload the SBOM of an image.")
 
+	artifactOptions.BindFlags(flag.CommandLine)
+	// The library's default port, 9090, belongs to the scanner in this pod.
+	if os.Getenv("STORAGE_ADDRESS") == "" {
+		artifactOptions.StorageAddress = ":9091"
+		flag.Lookup("storage-addr").DefValue = artifactOptions.StorageAddress
+	}
 	logOptions.BindFlags(flag.CommandLine)
 	rateLimiterOptions.BindFlags(flag.CommandLine)
 	intervalJitterOptions.BindFlags(flag.CommandLine)
@@ -114,6 +125,16 @@ func main() {
 	}
 
 	logger.SetLogger(logger.NewLogger(logOptions))
+
+	if artifactOptions.ArtifactDigestAlgo != "sha256" {
+		setupLog.Error(errors.New("scan archives require sha256"), "invalid --artifact-digest-algo")
+		os.Exit(1)
+	}
+	artifactStorage, err := storage.New(&artifactOptions)
+	if err != nil {
+		setupLog.Error(err, "unable to configure artifact storage")
+		os.Exit(1)
+	}
 
 	// Perform FIPS 140-3 check, will panic if integrity check fails.
 	if fips140.Enabled() {
@@ -248,6 +269,7 @@ func main() {
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
 		Scheme:         mgr.GetScheme(),
+		Storage:        artifactStorage,
 		StatusManager:  controllerName,
 		EventRecorder:  mgr.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events
 		Scanner:        scannerClient,
@@ -255,7 +277,8 @@ func main() {
 		Jobs:           jobs,
 	}).SetupWithManager(ctx, mgr,
 		controller.VulnerabilityScanReconcilerOptions{
-			RateLimiter: runtimeCtrl.GetRateLimiter(rateLimiterOptions),
+			RateLimiter:    runtimeCtrl.GetRateLimiter(rateLimiterOptions),
+			ArtifactServer: artifactOptions,
 		}); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", fluxcdv1.VulnerabilityScanKind)
 		os.Exit(1)

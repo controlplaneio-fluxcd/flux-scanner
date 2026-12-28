@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -138,7 +139,8 @@ func TestManifests_Validation(t *testing.T) {
 // scanner, and a base that names no engine. Each overlay builds with a
 // plain 'kustomize build', has what the SBOM Jobs need, and agrees with
 // the names that the controller uses. Its probes run the scanner image's
-// entrypoint.
+// entrypoint. The archive port has its own ingress rule and the two containers
+// mount separate directories of the claim.
 func TestManifests_Overlays(t *testing.T) {
 	tests := []struct {
 		engine      string
@@ -229,12 +231,17 @@ func TestManifests_Overlays(t *testing.T) {
 			g.Expect(scannerContainer.Resources.Limits).To(HaveKey(corev1.ResourceMemory))
 			g.Expect(scannerContainer.VolumeMounts).To(ConsistOf(
 				corev1.VolumeMount{Name: "data", MountPath: "/data", SubPath: "scanner"}))
+			g.Expect(manager.VolumeMounts).To(ConsistOf(
+				corev1.VolumeMount{Name: "data", MountPath: "/data", SubPath: "artifacts"},
+				corev1.VolumeMount{Name: "tmp", MountPath: "/tmp"}))
+			g.Expect(manager.Args).To(ContainElements("--storage-path=/data", "--storage-addr=:9091",
+				"--storage-adv-addr=flux-scanner.$(RUNTIME_NAMESPACE).svc.cluster.local."))
 			g.Expect(pod.Volumes).To(ConsistOf(corev1.Volume{
 				Name: "data",
 				VolumeSource: corev1.VolumeSource{
 					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "flux-scanner"},
 				},
-			}))
+			}, corev1.Volume{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}))
 			g.Expect(*pod.SecurityContext.FSGroup).To(BeEquivalentTo(65532))
 			g.Expect(*pod.SecurityContext.FSGroupChangePolicy).To(Equal(corev1.FSGroupChangeOnRootMismatch))
 
@@ -248,7 +255,8 @@ func TestManifests_Overlays(t *testing.T) {
 					FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
 				}},
 			))
-			g.Expect(manager.Ports).To(ContainElement(
+			g.Expect(manager.Ports).To(ContainElements(
+				corev1.ContainerPort{Name: "http-artifacts", ContainerPort: 9091, Protocol: corev1.ProtocolTCP},
 				corev1.ContainerPort{Name: "http-upload", ContainerPort: 9292, Protocol: corev1.ProtocolTCP}))
 
 			// The volume of the scanner.
@@ -279,10 +287,21 @@ func TestManifests_Overlays(t *testing.T) {
 				rbacv1.Subject{Kind: "ServiceAccount", Name: pod.ServiceAccountName, Namespace: installNamespace}))
 			// No role of the install reads a Secret.
 			clusterRole := findManifest[rbacv1.ClusterRole](g, objects, "ClusterRole", "flux-scanner-manager-role")
+			var artifacts []rbacv1.PolicyRule
 			for _, rule := range append(role.Rules, clusterRole.Rules...) {
 				g.Expect(rule.Resources).ToNot(ContainElement("secrets"))
 				g.Expect(rule.Resources).ToNot(ContainElement("*"))
+				if slices.Contains(rule.APIGroups, "source.toolkit.fluxcd.io") {
+					artifacts = append(artifacts, rule)
+				}
 			}
+			group := []string{"source.toolkit.fluxcd.io"}
+			names := []string{fluxcdv1.ResultArtifactName}
+			g.Expect(artifacts).To(ConsistOf(
+				rbacv1.PolicyRule{APIGroups: group, Resources: []string{"externalartifacts"}, Verbs: []string{"create"}},
+				rbacv1.PolicyRule{APIGroups: group, Resources: []string{"externalartifacts"}, ResourceNames: names, Verbs: []string{"delete", "get", "update"}},
+				rbacv1.PolicyRule{APIGroups: group, Resources: []string{"externalartifacts/status"}, ResourceNames: names, Verbs: []string{"update"}},
+			))
 
 			// The Jobs reach the upload port by the Service, which
 			// selects the pod of the controller.
@@ -294,6 +313,8 @@ func TestManifests_Overlays(t *testing.T) {
 				Port:       9292,
 				Protocol:   corev1.ProtocolTCP,
 				TargetPort: intstr.FromString("http-upload"),
+			}, corev1.ServicePort{
+				Name: "http-artifacts", Port: 80, Protocol: corev1.ProtocolTCP, TargetPort: intstr.FromString("http-artifacts"),
 			}))
 
 			// The policy selects the pod of the controller, lets the pods
@@ -304,7 +325,7 @@ func TestManifests_Overlays(t *testing.T) {
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(policySelector.Matches(podLabels)).To(BeTrue())
 			g.Expect(policy.Spec.PolicyTypes).To(Equal([]networkingv1.PolicyType{networkingv1.PolicyTypeIngress}))
-			g.Expect(policy.Spec.Ingress).To(HaveLen(2))
+			g.Expect(policy.Spec.Ingress).To(HaveLen(3))
 			upload, metrics := policy.Spec.Ingress[0], policy.Spec.Ingress[1]
 			g.Expect(upload.Ports).To(HaveLen(1))
 			g.Expect(upload.Ports[0].Port.String()).To(Equal("http-upload"))
@@ -318,6 +339,10 @@ func TestManifests_Overlays(t *testing.T) {
 			g.Expect(metrics.From).To(BeEmpty())
 			g.Expect(metrics.Ports).To(HaveLen(1))
 			g.Expect(metrics.Ports[0].Port.String()).To(Equal("http-metrics"))
+			archive := policy.Spec.Ingress[2]
+			g.Expect(archive.Ports).To(HaveLen(1))
+			g.Expect(archive.Ports[0].Port.String()).To(Equal("http-artifacts"))
+			g.Expect(archive.From).To(ConsistOf(networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{}}))
 
 			// The API server accepts every object, with strict field
 			// validation. The objects are not created: a cluster-scoped one

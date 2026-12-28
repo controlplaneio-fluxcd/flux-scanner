@@ -1,5 +1,5 @@
 ---
-# The upload endpoint of the controller, which the SBOM Jobs call.
+# The published archives and the upload endpoint for SBOM Jobs.
 apiVersion: v1
 kind: Service
 metadata:
@@ -11,6 +11,10 @@ spec:
   selector:
     app.kubernetes.io/name: flux-scanner
   ports:
+    - name: http-artifacts
+      port: 80
+      protocol: TCP
+      targetPort: http-artifacts
     - name: http-upload
       port: 9292
       protocol: TCP
