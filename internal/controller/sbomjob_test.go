@@ -26,7 +26,7 @@ import (
 
 // testScannerImage is the scanner image that the SBOM Jobs of the tests
 // run, as the scanner container of the pod of the controller runs it.
-var testScannerImage = SBOMJobImage{
+var testScannerImage = SBOMJobTemplate{
 	Image:      "ghcr.io/controlplaneio-fluxcd/flux-scanner-fake@" + testDigest("5ca9"),
 	PullPolicy: corev1.PullIfNotPresent,
 }
@@ -66,10 +66,8 @@ func Test_newSBOMJob(t *testing.T) {
 	g.Expect(strictClient.Create(ctx, job)).To(Succeed())
 }
 
-// Without pull secrets the Job has no volume for them and the sbom command
-// is not given a directory to read. A memory limit under the usual request
-// lowers the request. A scanner image without a pull policy leaves the
-// policy to Kubernetes.
+// A Job takes its resource limits, scanner image and node scheduling
+// settings from its options and template.
 func Test_newSBOMJob_Settings(t *testing.T) {
 	g := NewWithT(t)
 
@@ -78,11 +76,25 @@ func Test_newSBOMJob_Settings(t *testing.T) {
 	opts.TempLimit = resource.MustParse("1Gi")
 	opts.Deadline = 5 * time.Minute
 	opts.Provider = "aws"
-	image := SBOMJobImage{Image: "ghcr.io/controlplaneio-fluxcd/flux-scanner-fake:latest"}
-	job := newSBOMJob(opts, testImageKey(valkeyDigest), valkeyName+"@"+valkeyDigest, image, nil)
+	template := SBOMJobTemplate{
+		Image:        "ghcr.io/controlplaneio-fluxcd/flux-scanner-fake:latest",
+		NodeSelector: map[string]string{"pool": "scanner", corev1.LabelOSStable: "windows"},
+		Tolerations: []corev1.Toleration{{
+			Key: "dedicated", Operator: corev1.TolerationOpExists,
+			Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(60)),
+		}},
+		NodeAffinity: &corev1.NodeAffinity{
+			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+				NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{
+					{Key: "zone", Operator: corev1.NodeSelectorOpIn, Values: []string{"west"}},
+				}}},
+			},
+		},
+	}
+	job := newSBOMJob(opts, testImageKey(valkeyDigest), valkeyName+"@"+valkeyDigest, template, nil)
 
 	pod := job.Spec.Template.Spec
-	g.Expect(pod.Containers[0].Image).To(Equal(image.Image))
+	g.Expect(pod.Containers[0].Image).To(Equal(template.Image))
 	g.Expect(pod.Containers[0].ImagePullPolicy).To(BeEmpty())
 	g.Expect(job.Spec.Template.Labels).ToNot(HaveKey("azure.workload.identity/use"))
 	g.Expect(pod.Volumes).To(HaveLen(1))
@@ -104,6 +116,19 @@ func Test_newSBOMJob_Settings(t *testing.T) {
 	g.Expect(container.VolumeMounts).To(HaveLen(1))
 	g.Expect(container.Resources.Limits.Memory().String()).To(Equal("256Mi"))
 	g.Expect(container.Resources.Requests.Memory().String()).To(Equal("256Mi"))
+
+	g.Expect(pod.NodeSelector).To(Equal(map[string]string{"pool": "scanner", corev1.LabelOSStable: "linux"}))
+	g.Expect(template.NodeSelector[corev1.LabelOSStable]).To(Equal("windows"))
+	g.Expect(pod.Tolerations).To(Equal(template.Tolerations))
+	g.Expect(pod.Affinity).To(Equal(&corev1.Affinity{NodeAffinity: template.NodeAffinity}))
+
+	want := pod.DeepCopy()
+	pod.NodeSelector["pool"] = "other"
+	pod.Tolerations[0].Key = "other"
+	*pod.Tolerations[0].TolerationSeconds = 0
+	pod.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions[0].Values[0] = "east"
+	next := newSBOMJob(opts, testImageKey(valkeyDigest), valkeyName+"@"+valkeyDigest, template, nil)
+	g.Expect(next.Spec.Template.Spec).To(Equal(*want))
 }
 
 // With the azure provider the pod of a Job has the label that the workload
@@ -325,12 +350,8 @@ func TestSBOMJobOptions_Validate(t *testing.T) {
 	}
 }
 
-// The image of the SBOM Jobs is the one that the scanner container of the
-// pod of the controller runs: the repository of its spec with the digest of
-// its status, so that a tag that moved does not give the Jobs another build
-// than the scanner that takes their uploads. An image that the node has from
-// no registry is used as the spec writes it. The pull policy of the
-// container is the one of the Jobs.
+// The Jobs use the scheduling settings of the controller pod and, unless
+// overridden, the image and pull policy of its scanner container.
 func TestScannerImage(t *testing.T) {
 	g := NewWithT(t)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -345,15 +366,34 @@ func TestScannerImage(t *testing.T) {
 	)
 	digest := testDigest("5ca9")
 
-	// controllerPod creates the pod of a controller whose scanner
-	// container has the given image, pull policy and status.
+	nodeSelector := map[string]string{"pool": "scanner"}
+	tolerations := []corev1.Toleration{
+		{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "scanner", Effect: corev1.TaintEffectNoSchedule},
+		{Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute},
+	}
+	affinity := &corev1.Affinity{
+		NodeAffinity: &corev1.NodeAffinity{
+			PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{
+				Weight: 10, Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{
+					{Key: "fast-disk", Operator: corev1.NodeSelectorOpExists},
+				}},
+			}},
+		},
+		PodAffinity:     &corev1.PodAffinity{},
+		PodAntiAffinity: &corev1.PodAntiAffinity{},
+	}
 	controllerPod := func(name, image string, policy corev1.PullPolicy, status *corev1.ContainerStatus) string {
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
-			Spec: corev1.PodSpec{Containers: []corev1.Container{
-				{Name: "manager", Image: "ghcr.io/controlplaneio-fluxcd/flux-scanner:v1.0.0"},
-				{Name: ScannerContainerName, Image: image, ImagePullPolicy: policy},
-			}},
+			Spec: corev1.PodSpec{
+				NodeSelector: nodeSelector,
+				Tolerations:  tolerations,
+				Affinity:     affinity,
+				Containers: []corev1.Container{
+					{Name: "manager", Image: "ghcr.io/controlplaneio-fluxcd/flux-scanner:v1.0.0"},
+					{Name: ScannerContainerName, Image: image, ImagePullPolicy: policy},
+				},
+			},
 		}
 		g.Expect(testClient.Create(ctx, pod)).To(Succeed())
 		if status != nil {
@@ -366,7 +406,14 @@ func TestScannerImage(t *testing.T) {
 		}
 		return pod.Name
 	}
+	wantTemplate := func(image string, policy corev1.PullPolicy) SBOMJobTemplate {
+		return SBOMJobTemplate{
+			Image: image, PullPolicy: policy,
+			NodeSelector: nodeSelector, Tolerations: tolerations, NodeAffinity: affinity.NodeAffinity,
+		}
+	}
 	running := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	pending := controllerPod("flux-scanner-new", tagged, corev1.PullIfNotPresent, nil)
 
 	other := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "source-controller-5c8d7f6b9-k2x7p"},
@@ -377,9 +424,10 @@ func TestScannerImage(t *testing.T) {
 	g.Expect(testClient.Create(ctx, other)).To(Succeed())
 
 	tests := []struct {
-		name string
-		pod  string
-		want SBOMJobImage
+		name     string
+		pod      string
+		override string
+		want     SBOMJobTemplate
 		// wantWaiting says that the container has not reported its image.
 		wantWaiting bool
 		wantErr     string
@@ -389,26 +437,43 @@ func TestScannerImage(t *testing.T) {
 			pod: controllerPod("flux-scanner-tag", tagged, corev1.PullAlways, &corev1.ContainerStatus{
 				Image: tagged, ImageID: repository + "@" + digest, State: running,
 			}),
-			want: SBOMJobImage{Image: repository + "@" + digest, PullPolicy: corev1.PullAlways},
+			want: wantTemplate(repository+"@"+digest, corev1.PullAlways),
 		},
 		{
 			name: "an image that was loaded onto the node, as kind does: the image of the spec",
 			pod: controllerPod("flux-scanner-kind", "flux-scanner-fake:dev", corev1.PullIfNotPresent, &corev1.ContainerStatus{
 				Image: "docker.io/library/flux-scanner-fake:dev", ImageID: "docker.io/library/import-2026-12-28@" + digest, State: running,
 			}),
-			want: SBOMJobImage{Image: "flux-scanner-fake:dev", PullPolicy: corev1.PullIfNotPresent},
+			want: wantTemplate("flux-scanner-fake:dev", corev1.PullIfNotPresent),
 		},
 		{
 			name: "an image ID that is no registry digest: the image of the spec",
 			pod: controllerPod("flux-scanner-local", tagged, corev1.PullNever, &corev1.ContainerStatus{
 				Image: tagged, ImageID: digest, State: running,
 			}),
-			want: SBOMJobImage{Image: tagged, PullPolicy: corev1.PullNever},
+			want: wantTemplate(tagged, corev1.PullNever),
 		},
 		{
 			name:        "a container that has no status yet",
-			pod:         controllerPod("flux-scanner-new", tagged, corev1.PullIfNotPresent, nil),
+			pod:         pending,
 			wantWaiting: true,
+		},
+		{
+			name:     "an image override while the scanner has not started",
+			pod:      pending,
+			override: repository + ":override",
+			want:     wantTemplate(repository+":override", ""),
+		},
+		{
+			name:     "an image override outside of a cluster",
+			override: tagged,
+			want:     SBOMJobTemplate{Image: tagged},
+		},
+		{
+			name:     "an image override with a pod that does not exist",
+			pod:      "flux-scanner-0",
+			override: tagged,
+			wantErr:  "failed to get the pod of the controller",
 		},
 		{
 			name:    "a pod without a scanner container",
@@ -431,14 +496,15 @@ func TestScannerImage(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 
-			image, started, err := ScannerImage(ctx, testClient, ns.Name, tt.pod)
+			opts := SBOMJobOptions{Namespace: ns.Name, PodName: tt.pod, ScannerImage: tt.override}
+			template, ready, err := opts.JobTemplate(ctx, testClient)
 			if tt.wantErr != "" {
 				g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)))
 				return
 			}
 			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(started).To(Equal(!tt.wantWaiting))
-			g.Expect(image).To(Equal(tt.want))
+			g.Expect(ready).To(Equal(!tt.wantWaiting))
+			g.Expect(template).To(Equal(tt.want))
 		})
 	}
 }

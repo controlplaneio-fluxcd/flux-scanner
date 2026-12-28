@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -94,13 +95,11 @@ type SBOMJobOptions struct {
 	// Namespace is the namespace of the controller, where the Jobs run.
 	Namespace string
 
-	// ScannerImage is the image of the scanner program, whose sbom
-	// command a Job runs. When it is not set, the image is the one that
-	// the scanner container of the pod of the controller runs, and
-	// PodName must be set: see ScannerImage.
+	// ScannerImage overrides the image of the scanner container for the Jobs.
+	// When it is empty, PodName is required to read the running image.
 	ScannerImage string
 
-	// PodName is the name of the pod of the controller.
+	// PodName names the controller pod whose node scheduling settings the Jobs use.
 	PodName string
 
 	// UploadURL is the address of the upload endpoint of the controller
@@ -246,38 +245,23 @@ func sbomJobPullSecrets(ctx context.Context, reader client.Reader, namespace str
 	return names, nil
 }
 
-// SBOMJobImage is the image that an SBOM Job runs.
-type SBOMJobImage struct {
+// SBOMJobTemplate holds the scanner image and node scheduling settings for SBOM Jobs.
+type SBOMJobTemplate struct {
 	// Image is the image of the scanner program.
 	Image string
 
 	// PullPolicy is the pull policy of the scanner container of the pod
 	// of the controller. Empty leaves the choice to Kubernetes.
 	PullPolicy corev1.PullPolicy
+
+	Tolerations  []corev1.Toleration
+	NodeSelector map[string]string
+	NodeAffinity *corev1.NodeAffinity
 }
 
-// newSBOMJob returns the Job that makes the SBOM of an image and uploads
-// it to the controller. The reference is the image as
-// <registry>/<repository>@<digest>, image is the scanner image that the
-// Job runs, and pullSecrets names the Secrets of the namespace that hold
-// registry credentials.
-//
-// The Job runs the sbom command of the scanner image once: a failed
-// container is not restarted and a failed pod is not replaced, so that the
-// pod stays with the reason of its failure. The pod has a deadline, and the
-// Job a longer one for a pod that never starts. The container cannot write
-// outside of its temp directory, runs as the user of the image, which is
-// not root, and has no token of its service account. The pod runs on a
-// Linux node, as the scanner image is a Linux image.
-//
-// Every pull secret is mounted as a volume, in a directory that the sbom
-// command reads. A Secret that does not exist does not keep the pod from
-// starting: the command then fails with the reason Credentials.
-//
-// With the azure provider the pod has the label that the workload identity
-// webhook of Azure asks for: without it the pod gets no token, and the
-// command no credentials.
-func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, image SBOMJobImage, pullSecrets []string) *batchv1.Job {
+// newSBOMJob returns the Job that makes the SBOM of the image at reference
+// and uploads it to the controller.
+func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, template SBOMJobTemplate, pullSecrets []string) *batchv1.Job {
 	annotations := map[string]string{
 		ImageAnnotation:    reference,
 		ImageKeyAnnotation: key.String(),
@@ -320,6 +304,7 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, ima
 		volumes = append(volumes, corev1.Volume{
 			Name: volume,
 			VolumeSource: corev1.VolumeSource{
+				// A missing Secret must let the command start so it can report Credentials.
 				Secret: &corev1.SecretVolumeSource{SecretName: name, Optional: new(true)},
 			},
 		})
@@ -335,6 +320,22 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, ima
 		memoryRequest = opts.MemoryLimit
 	}
 
+	nodeSelector := make(map[string]string, len(template.NodeSelector)+1)
+	maps.Copy(nodeSelector, template.NodeSelector)
+	// The scanner image only runs on Linux.
+	nodeSelector[corev1.LabelOSStable] = string(corev1.Linux)
+	var affinity *corev1.Affinity
+	if template.NodeAffinity != nil {
+		affinity = &corev1.Affinity{NodeAffinity: template.NodeAffinity.DeepCopy()}
+	}
+	var tolerations []corev1.Toleration
+	if template.Tolerations != nil {
+		tolerations = make([]corev1.Toleration, len(template.Tolerations))
+		for i := range template.Tolerations {
+			template.Tolerations[i].DeepCopyInto(&tolerations[i])
+		}
+	}
+
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:   opts.Namespace,
@@ -343,6 +344,8 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, ima
 			Annotations: annotations,
 		},
 		Spec: batchv1.JobSpec{
+			// With RestartPolicyNever and no retries, the failed pod stays
+			// so the controller can read the reason for its failure.
 			BackoffLimit:            new(int32(0)),
 			ActiveDeadlineSeconds:   new(int64(2 * opts.Deadline / time.Second)),
 			TTLSecondsAfterFinished: new(int32(sbomJobTTL / time.Second)),
@@ -353,7 +356,9 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, ima
 				},
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyNever,
-					NodeSelector:                 map[string]string{corev1.LabelOSStable: string(corev1.Linux)},
+					NodeSelector:                 nodeSelector,
+					Affinity:                     affinity,
+					Tolerations:                  tolerations,
 					ActiveDeadlineSeconds:        new(int64(opts.Deadline / time.Second)),
 					ServiceAccountName:           SBOMJobName,
 					AutomountServiceAccountToken: new(false),
@@ -363,8 +368,8 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, ima
 					},
 					Containers: []corev1.Container{{
 						Name:            sbomContainerName,
-						Image:           image.Image,
-						ImagePullPolicy: image.PullPolicy,
+						Image:           template.Image,
+						ImagePullPolicy: template.PullPolicy,
 						Args:            args,
 						Env: []corev1.EnvVar{{
 							// The command keeps its memory under the limit
@@ -403,53 +408,54 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, ima
 	}
 }
 
-// ScannerImage returns the image that the scanner container of the pod of
-// the controller runs, which is the image that the SBOM Jobs run, with the
-// pull policy of that container. The pod is read from the API server.
-//
-// The image is the one that runs, by its digest: the repository of the
-// spec with the digest of the image ID of the container, as containerImage
-// reads them. The image of the spec alone can name another build by the
-// time a Job starts: with a tag that moves, a Job that pulls the tag again
-// runs a newer build than the scanner next to the controller, which then
-// refuses every upload for its engine version or its SBOM revision.
-//
-// An image that the node did not pull from a registry has no digest that
-// a Job could pull, as an image that kind loads onto its nodes: the image
-// of the spec is then returned as it is written, and the pull policy of
-// the container keeps the Job on the image of the node.
-//
-// The answer is false while the container has not started, as its status
-// does not say yet which image runs.
-func ScannerImage(ctx context.Context, reader client.Reader, namespace, podName string) (image SBOMJobImage, started bool, err error) {
-	if podName == "" {
-		return SBOMJobImage{}, false, errors.New("the name of the pod of the controller is not known")
+// JobTemplate reads the node scheduling settings and, unless overridden, the
+// scanner image from the controller pod. It is not ready while waiting for
+// the scanner container to report its image.
+func (o SBOMJobOptions) JobTemplate(ctx context.Context, reader client.Reader) (template SBOMJobTemplate, ready bool, err error) {
+	template.Image = o.ScannerImage
+	if o.PodName == "" {
+		if template.Image == "" {
+			return SBOMJobTemplate{}, false, errors.New("the name of the pod of the controller is not known")
+		}
+		return template, true, nil
 	}
 	var pod corev1.Pod
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: podName}, &pod); err != nil {
-		return SBOMJobImage{}, false, fmt.Errorf("failed to get the pod of the controller: %w", err)
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.PodName}, &pod); err != nil {
+		return SBOMJobTemplate{}, false, fmt.Errorf("failed to get the pod of the controller: %w", err)
+	}
+	template.NodeSelector = pod.Spec.NodeSelector
+	template.Tolerations = pod.Spec.Tolerations
+	if pod.Spec.Affinity != nil {
+		template.NodeAffinity = pod.Spec.Affinity.NodeAffinity
+	}
+	if template.Image != "" {
+		return template, true, nil
 	}
 
 	for _, c := range podContainers(&pod) {
 		if c.name != ScannerContainerName {
 			continue
 		}
-		var policy corev1.PullPolicy
 		for i := range pod.Spec.Containers {
 			if pod.Spec.Containers[i].Name == c.name {
-				policy = pod.Spec.Containers[i].ImagePullPolicy
+				template.PullPolicy = pod.Spec.Containers[i].ImagePullPolicy
 			}
 		}
 
 		reference, reason := containerImage(c)
 		switch {
 		case reason == nil:
-			return SBOMJobImage{Image: reference, PullPolicy: policy}, true, nil
+			// Pin the digest: if a tag moves to a build with a different engine
+			// version or SBOM revision, the scanner refuses its uploads.
+			template.Image = reference
 		case errors.Is(reason, errNotStarted), errors.Is(reason, errNotPulled):
-			return SBOMJobImage{}, false, nil
+			return SBOMJobTemplate{}, false, nil
 		default:
-			return SBOMJobImage{Image: c.image, PullPolicy: policy}, true, nil
+			// With no digest to pull, the scanner container's pull policy
+			// keeps the Job on the image loaded onto the node.
+			template.Image = c.image
 		}
+		return template, true, nil
 	}
-	return SBOMJobImage{}, false, fmt.Errorf("pod %s/%s has no container named %s", namespace, podName, ScannerContainerName)
+	return SBOMJobTemplate{}, false, fmt.Errorf("pod %s/%s has no container named %s", o.Namespace, o.PodName, ScannerContainerName)
 }

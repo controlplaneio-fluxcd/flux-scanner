@@ -170,6 +170,7 @@ func main() {
 
 	jobOptions := controller.SBOMJobOptions{
 		Namespace:    runtimeNamespace,
+		PodName:      os.Getenv("POD_NAME"),
 		ScannerImage: scannerImage,
 		Provider:     provider,
 		Deadline:     sbomDeadline,
@@ -238,16 +239,15 @@ func main() {
 		os.Exit(1)
 	}
 
-	// The SBOM Jobs run the image that the scanner next to the controller
-	// runs. It is read from the pod of the controller when a Job is
-	// started, as the container may not have started yet: here the pod is
-	// only checked to have that container.
-	if jobOptions.ScannerImage == "" {
-		jobOptions.PodName = os.Getenv("POD_NAME")
-		if _, _, err := controller.ScannerImage(ctx, mgr.GetAPIReader(), runtimeNamespace, jobOptions.PodName); err != nil {
-			setupLog.Error(err, "unable to read the scanner image from the pod of the controller, set --scanner-image")
-			os.Exit(1)
+	// Without an image override the pod must have a scanner container, but
+	// it need not have started yet. Jobs read its image when they start.
+	if _, _, err := jobOptions.JobTemplate(ctx, mgr.GetAPIReader()); err != nil {
+		message := "unable to read the SBOM Job settings from the pod of the controller"
+		if jobOptions.ScannerImage == "" {
+			message = "unable to read the scanner image from the pod of the controller, set --scanner-image"
 		}
+		setupLog.Error(err, message)
+		os.Exit(1)
 	}
 	if err := jobOptions.Validate(); err != nil {
 		setupLog.Error(err, "the settings of the SBOM Jobs are not valid")

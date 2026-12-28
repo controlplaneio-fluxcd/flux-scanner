@@ -196,6 +196,37 @@ spec:
           value: --scan-concurrency=2
 ```
 
+### Dedicated or tainted nodes
+
+SBOM Jobs use the tolerations, node selector and node affinity of the controller
+pod. Set these on the pod template of the `flux-scanner` Deployment. The Jobs
+always select Linux nodes. When the controller restarts, Jobs still waiting
+for a node are started again with the new settings.
+
+For a pool labeled `pool=scanner` and tainted `dedicated=scanner:NoSchedule`,
+add this patch to the Flux Kustomization:
+
+```yaml
+spec:
+  patches:
+    - target: {kind: Deployment, name: flux-scanner}
+      patch: |
+        - op: add
+          path: /spec/template/spec/tolerations
+          value:
+            - key: dedicated
+              operator: Equal
+              value: scanner
+              effect: NoSchedule
+        - op: add
+          path: /spec/template/spec/nodeSelector
+          value:
+            pool: scanner
+```
+
+The Jobs then run on the same pool as the controller. Its nodes need the room
+for the Jobs described in [Prerequisites](#prerequisites).
+
 ### Private registries
 
 SBOM Jobs mount the pull secrets named by the `flux-scanner-sbom` service
