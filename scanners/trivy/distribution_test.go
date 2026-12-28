@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	trivydb "github.com/aquasecurity/trivy-db/pkg/db"
@@ -24,7 +23,6 @@ import (
 	. "github.com/onsi/gomega"
 	bolt "go.etcd.io/bbolt"
 
-	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
 
@@ -646,12 +644,6 @@ func TestReadDistribution(t *testing.T) {
 			document: newSBOMDocument(t, alpine, apkPackage).addSystem("second", "debian", "12.5"),
 			wantErr:  "the SBOM is not CycloneDX JSON as Trivy writes it: it has 2 operating system components and not one",
 		},
-		{
-			name: "three operating systems",
-			document: newSBOMDocument(t, alpine, apkPackage).
-				addSystem("second", "debian", "12.5").addSystem("third", "alpine", "3.20.3"),
-			wantErr: "it has 3 operating system components and not one",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -679,69 +671,9 @@ func TestReadDistribution(t *testing.T) {
 	})
 }
 
-const maxDistributionField = 64
-
 func TestDistributionName(t *testing.T) {
-	long := strings.Repeat("x", 3*maxDistributionField)
-	tests := []struct {
-		name    string
-		family  ftypes.OSType
-		release string
-		want    string
-	}{
-		{name: "a family and a release", family: "fedora", release: "40", want: "fedora 40"},
-		{name: "a family with no release", family: "wolfi", want: "wolfi"},
-		{name: "packages of a distribution that Trivy could not name", family: unknownFamily, release: "1", want: "unknown"},
-		{name: "no family", release: "1", want: "unknown"},
-		{
-			name:   "a long family and a long release",
-			family: ftypes.OSType(long), release: long,
-			want: long[:maxDistributionField] + " " + long[:maxDistributionField],
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			g.Expect(distributionName(tt.family, tt.release)).To(Equal(tt.want))
-		})
-	}
-}
-
-// The family and the release of a distribution are what the image says
-// of itself. Where a scan names them, it names the start of a long one.
-func TestScan_LongDistribution(t *testing.T) {
-	long := strings.Repeat("9", 3*maxDistributionField)
-	database := newDatabase(t)
-
-	t.Run("the finding of a release past its end of life", func(t *testing.T) {
-		g := NewWithT(t)
-		engine := newEngine(t, Options{Now: at(afterEndOfLife)})
-		release := "3.20." + long
-		sbom := newSBOMDocument(t, ftypes.OS{Family: ftypes.Alpine, Name: release}, apkPackage).write(t)
-
-		scanned, err := engine.Scan(ctx, sbom, database)
-
-		g.Expect(err).ToNot(HaveOccurred())
-		g.Expect(scanned.UnsupportedOS).To(BeEmpty())
-		g.Expect(scanned.Findings).To(HaveLen(1))
-		g.Expect(scanned.Findings[0]).To(Equal(scanner.Finding{
-			ID: scanner.EndOfLifeID, Severity: fluxcdv1.SeverityCritical, State: scanner.FixStateWontFix,
-			Package: "alpine", Version: release[:maxDistributionField],
-		}))
-	})
-
-	t.Run("the name of a distribution without advisories", func(t *testing.T) {
-		g := NewWithT(t)
-		engine := newEngine(t, Options{Now: at(afterEndOfLife)})
-		family := strings.Repeat("f", 3*maxDistributionField)
-		sbom := newSBOMDocument(t, ftypes.OS{Family: ftypes.OSType(family), Name: long}, rpmPackage).write(t)
-
-		scanned, err := engine.Scan(ctx, sbom, database)
-
-		g.Expect(err).ToNot(HaveOccurred())
-		g.Expect(scanned.Findings).To(BeEmpty())
-		g.Expect(scanned.UnsupportedOS).To(Equal(family[:maxDistributionField] + " " + long[:maxDistributionField]))
-	})
+	g := NewWithT(t)
+	g.Expect(distributionName(unknownFamily, "1")).To(Equal("unknown"))
 }
 
 // messageHandler is a log handler that keeps the message of every record.

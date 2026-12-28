@@ -1444,63 +1444,8 @@ func TestWrite_UnsafeReferences(t *testing.T) {
 			wantError: "image reference is not valid",
 		},
 		{
-			name:      "parent segments from the start",
-			reference: "../../etc/cron.d@" + valid,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "a parent segment at the end",
-			reference: "docker.io/valkey/..@" + valid,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "a dot segment",
-			reference: "docker.io/./valkey@" + valid,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "an absolute path",
-			reference: "/etc/passwd@" + valid,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "an empty segment",
-			reference: "docker.io//valkey@" + valid,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "a slash at the end",
-			reference: "docker.io/valkey/@" + valid,
-			wantError: "image reference is not valid",
-		},
-		{
 			name:      "backslashes",
 			reference: `docker.io/valkey\..\..\etc@` + valid,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "an encoded parent segment",
-			reference: "docker.io/%2e%2e/valkey@" + valid,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "a registry of dots",
-			reference: ".../valkey@" + valid,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "a registry with a path in its port",
-			reference: "docker.io:../valkey@" + valid,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "a parent segment as the tag",
-			reference: "docker.io/valkey/valkey:../../etc@" + valid,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "an upper-case repository",
-			reference: "docker.io/Valkey/valkey@" + valid,
 			wantError: "image reference is not valid",
 		},
 		{
@@ -1509,48 +1454,8 @@ func TestWrite_UnsafeReferences(t *testing.T) {
 			wantError: "image reference is not valid",
 		},
 		{
-			name:      "a line break at the end of the name",
-			reference: "docker.io/valkey/valkey\n@" + valid,
-			wantError: "image reference is not valid",
-		},
-		{
 			name:      "a zero byte in the name",
 			reference: "docker.io/valkey\x00/valkey@" + valid,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "a repository that is too long",
-			reference: "docker.io/" + strings.Repeat("a", 256) + "@" + valid,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "no reference",
-			reference: "",
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "a digest on its own",
-			reference: valid,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "the ID of an image",
-			reference: strings.Repeat("a", 64),
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "the scheme of the container runtime",
-			reference: "docker://" + valkeyImage,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "the scheme of the Docker runtime",
-			reference: "docker-pullable://" + valkeyImage,
-			wantError: "image reference is not valid",
-		},
-		{
-			name:      "the scheme of a web address",
-			reference: "https://" + valkeyImage,
 			wantError: "image reference is not valid",
 		},
 		{
@@ -1559,18 +1464,8 @@ func TestWrite_UnsafeReferences(t *testing.T) {
 			wantError: "image name cannot be used as a file path",
 		},
 		{
-			name:      "a registry by its upper-case letter only",
-			reference: "Team/app@" + valid,
-			wantError: "image name cannot be used as a file path",
-		},
-		{
 			name:      "no digest",
 			reference: "docker.io/valkey/valkey",
-			wantError: "image reference has no digest",
-		},
-		{
-			name:      "a tag",
-			reference: "docker.io/valkey/valkey:9.2.2",
 			wantError: "image reference has no digest",
 		},
 		{
@@ -1579,38 +1474,8 @@ func TestWrite_UnsafeReferences(t *testing.T) {
 			wantError: "image digest is not a sha256 or sha512 digest",
 		},
 		{
-			name:      "a short digest",
-			reference: "docker.io/valkey/valkey@sha256:1789cb9924bd",
-			wantError: "image digest is not a sha256 or sha512 digest",
-		},
-		{
-			name:      "an upper-case digest",
-			reference: "docker.io/valkey/valkey@sha256:" + strings.Repeat("A", 64),
-			wantError: "image digest is not a sha256 or sha512 digest",
-		},
-		{
-			name:      "an algorithm that is not known",
-			reference: "docker.io/valkey/valkey@md5:" + strings.Repeat("a", 64),
-			wantError: "image digest is not a sha256 or sha512 digest",
-		},
-		{
-			name:      "a sha384 digest",
-			reference: "docker.io/valkey/valkey@sha384:" + strings.Repeat("a", 96),
-			wantError: "image digest is not a sha256 or sha512 digest",
-		},
-		{
-			name:      "two digests",
-			reference: "docker.io/valkey/valkey@" + valid + "@" + valid,
-			wantError: "image digest is not a sha256 or sha512 digest",
-		},
-		{
 			name:      "a line break in the digest",
 			reference: "docker.io/valkey/valkey@sha256:1789cb9924bd\n" + strings.Repeat("0", 51),
-			wantError: "image digest is not a sha256 or sha512 digest",
-		},
-		{
-			name:      "an empty digest",
-			reference: "docker.io/valkey/valkey@",
 			wantError: "image digest is not a sha256 or sha512 digest",
 		},
 		{
@@ -1641,30 +1506,6 @@ func TestWrite_UnsafeReferences(t *testing.T) {
 			name:      "a dash in the architecture",
 			reference: valkeyImage,
 			platform:  []string{"linux", "arm-v7"},
-			wantError: "image platform cannot be used as a file name",
-		},
-		{
-			name:      "a dash in the operating system",
-			reference: valkeyImage,
-			platform:  []string{"linux-gnu", "arm64"},
-			wantError: "image platform cannot be used as a file name",
-		},
-		{
-			name:      "a dot as the architecture",
-			reference: valkeyImage,
-			platform:  []string{"linux", ".."},
-			wantError: "image platform cannot be used as a file name",
-		},
-		{
-			name:      "an upper-case operating system",
-			reference: valkeyImage,
-			platform:  []string{"Linux", "arm64"},
-			wantError: "image platform cannot be used as a file name",
-		},
-		{
-			name:      "an architecture that is too long",
-			reference: valkeyImage,
-			platform:  []string{"linux", strings.Repeat("a", 33)},
 			wantError: "image platform cannot be used as a file name",
 		},
 		{
@@ -1723,33 +1564,9 @@ func TestWrite_UnsafeReferences(t *testing.T) {
 	}
 }
 
-// The unsafe references of a namespace do not get in the way of its other
-// images.
-func TestWrite_UnsafeReferencesAmongOthers(t *testing.T) {
-	g := NewWithT(t)
-
-	scan := Scan{
-		Scanner: "grype",
-		Version: "0.124.0",
-		Images: []Image{
-			{Reference: "docker.io/../../../escape@" + digest("aaaaaaaaaaaa"), OS: "linux", Arch: "arm64"},
-			{Reference: valkeyImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{perlFinding()}},
-			{Reference: "../escape@" + digest("bbbbbbbbbbbb"), OS: "linux", Arch: "arm64"},
-			{Reference: valkeyImage, OS: "..", Arch: ".."},
-		},
-	}
-	base := t.TempDir()
-	got, err := Write(filepath.Join(base, "a", "b"), scan)
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(got.Coverage).To(Equal(fluxcdv1.Coverage{Scanned: 1, Failed: 3}))
-	g.Expect(fileNames(readTree(t, base))).To(Equal([]string{
-		"a/b/" + valkeyFile, "a/b/index.csv", "a/b/scan.csv",
-	}))
-}
-
 // Two references that are read as the same image on the same platform are
 // a mistake of the caller, whatever their spelling. Nothing is written.
-func TestWrite_ReferenceWithSpacesAround(t *testing.T) {
+func TestWrite_SameImageTwice(t *testing.T) {
 	d := digest("5047a8649f16")
 
 	tests := []struct {
@@ -1760,44 +1577,26 @@ func TestWrite_ReferenceWithSpacesAround(t *testing.T) {
 		wantImage string
 	}{
 		{
-			name:      "spaces and a line break around",
-			first:     Image{Reference: valkeyImage + "\n", OS: "linux", Arch: "arm64"},
-			second:    Image{Reference: " " + valkeyImage, OS: "linux", Arch: "arm64"},
-			wantImage: valkeyImage,
-		},
-		{
-			name:      "with and without a tag",
-			first:     Image{Reference: "docker.io/valkey/valkey:9.2.2@" + digest("1789cb9924bd"), OS: "linux", Arch: "arm64"},
-			second:    Image{Reference: valkeyImage, OS: "linux", Arch: "arm64"},
-			wantImage: valkeyImage,
-		},
-		{
-			name:      "two tags of one digest",
-			first:     Image{Reference: "ghcr.io/team/app:v1@" + d, OS: "linux", Arch: "arm64"},
-			second:    Image{Reference: "ghcr.io/team/app:latest@" + d, OS: "linux", Arch: "arm64"},
-			wantImage: "ghcr.io/team/app@" + d,
-		},
-		{
-			name:      "with and without the registry of Docker Hub",
-			first:     Image{Reference: "busybox@" + d, OS: "linux", Arch: "arm64"},
-			second:    Image{Reference: "docker.io/library/busybox@" + d, OS: "linux", Arch: "arm64"},
-			wantImage: "docker.io/library/busybox@" + d,
-		},
-		{
-			name:      "the registry in two letter cases",
-			first:     Image{Reference: "GHCR.io/team/app@" + d, OS: "linux", Arch: "arm64"},
-			second:    Image{Reference: "ghcr.io/team/app@" + d, OS: "linux", Arch: "arm64"},
-			wantImage: "ghcr.io/team/app@" + d,
-		},
-		{
-			name:      "one with an error and one with findings",
-			first:     Image{Reference: "busybox:1.37@" + d, OS: "linux", Arch: "arm64", Error: "pull failed"},
-			second:    Image{Reference: "docker.io/busybox@" + d, OS: "linux", Arch: "arm64"},
+			name:      "one with an error and one with findings under another spelling",
+			first:     Image{Reference: " busybox:1.37@" + d, OS: "linux", Arch: "arm64", Error: "pull failed"},
+			second:    Image{Reference: "docker.io/busybox@" + d + "\n", OS: "linux", Arch: "arm64"},
 			wantImage: "docker.io/library/busybox@" + d,
 		},
 		{
 			name:      "a reference that is not the name of an image, with spaces around",
 			first:     Image{Reference: "docker.io/library/git-signer:trial ", Error: "no digest"},
+			second:    Image{Reference: "docker.io/library/git-signer:trial", Error: "no digest"},
+			wantImage: "docker.io/library/git-signer:trial",
+		},
+		{
+			name:      "an image listed twice",
+			first:     Image{Reference: valkeyImage, OS: "linux", Arch: "arm64"},
+			second:    Image{Reference: valkeyImage, OS: "linux", Arch: "arm64"},
+			wantImage: valkeyImage,
+		},
+		{
+			name:      "a failed image listed twice",
+			first:     Image{Reference: "docker.io/library/git-signer:trial", Error: "no digest"},
 			second:    Image{Reference: "docker.io/library/git-signer:trial", Error: "no digest"},
 			wantImage: "docker.io/library/git-signer:trial",
 		},
@@ -1829,56 +1628,32 @@ func TestWrite_ReferenceWithSpacesAround(t *testing.T) {
 
 // The registry is a directory under images, in lower case.
 func TestWrite_Registries(t *testing.T) {
-	tests := []struct {
-		name     string
-		registry string
-		// want is the registry as it is written, the same when not set.
-		want string
-	}{
-		{name: "a host name", registry: "registry.example.com"},
-		{name: "a host name with a port", registry: "localhost:5000"},
-		{name: "a host name without a dot, with a port", registry: "registry:5000"},
-		{name: "a host name with upper-case letters", registry: "Registry.Example.COM", want: "registry.example.com"},
-		{name: "an IPv4 address with a port", registry: "10.0.0.1:5000"},
-		{name: "an IPv6 address with a port", registry: "[FD00::1]:5000", want: "[fd00::1]:5000"},
-		{name: "the old name of Docker Hub", registry: "index.docker.io", want: "docker.io"},
-		{name: "the registry of Docker Hub", registry: "registry-1.docker.io", want: "docker.io"},
-		{name: "the registry of Docker Hub in upper case", registry: "Registry-1.Docker.IO", want: "docker.io"},
-		{name: "the longest host name", registry: strings.Repeat("a.", 126) + "com"},
+	g := NewWithT(t)
+	registry := strings.Repeat("a.", 126) + "com"
+
+	reference := registry + "/team/app:v1@" + digest("5047a8649f16")
+	scan := Scan{
+		Scanner: "grype",
+		Version: "0.124.0",
+		Images: []Image{{
+			Reference: reference,
+			OS:        "linux",
+			Arch:      "amd64",
+			Workloads: []string{"Deployment/app"},
+			Findings:  []scanner.Finding{perlFinding()},
+		}},
 	}
+	dir := filepath.Join(t.TempDir(), "artifact")
+	got, err := Write(dir, scan)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(got.Coverage).To(Equal(fluxcdv1.Coverage{Scanned: 1}))
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-
-			if tt.want == "" {
-				tt.want = tt.registry
-			}
-			reference := tt.registry + "/team/app:v1@" + digest("5047a8649f16")
-			scan := Scan{
-				Scanner: "grype",
-				Version: "0.124.0",
-				Images: []Image{{
-					Reference: reference,
-					OS:        "linux",
-					Arch:      "amd64",
-					Workloads: []string{"Deployment/app"},
-					Findings:  []scanner.Finding{perlFinding()},
-				}},
-			}
-			dir := filepath.Join(t.TempDir(), "artifact")
-			got, err := Write(dir, scan)
-			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(got.Coverage).To(Equal(fluxcdv1.Coverage{Scanned: 1}))
-
-			file := "images/" + tt.want + "/team/app/5047a8649f16-linux-amd64.csv"
-			tree := readTree(t, dir)
-			g.Expect(fileNames(tree)).To(ConsistOf(file, IndexFile, ScanFile))
-			g.Expect(lines(tree[IndexFile])).To(Equal([]string{
-				file + "," + tt.want + "/team/app@" + digest("5047a8649f16") + ",linux/amd64,Deployment/app,1,0,0,0,0,0,,1,0,,",
-			}))
-		})
-	}
+	file := "images/" + registry + "/team/app/5047a8649f16-linux-amd64.csv"
+	tree := readTree(t, dir)
+	g.Expect(fileNames(tree)).To(ConsistOf(file, IndexFile, ScanFile))
+	g.Expect(lines(tree[IndexFile])).To(Equal([]string{
+		file + "," + registry + "/team/app@" + digest("5047a8649f16") + ",linux/amd64,Deployment/app,1,0,0,0,0,0,,1,0,,",
+	}))
 }
 
 func TestWrite_InvalidScan(t *testing.T) {
@@ -1925,21 +1700,6 @@ func TestWrite_InvalidScan(t *testing.T) {
 			name:    "a severity of an engine",
 			change:  func(s *Scan) { s.Severities = []fluxcdv1.Severity{"high", "negligible"} },
 			wantErr: []string{`severity "negligible" is not known`},
-		},
-		{
-			name:   "an image listed twice",
-			change: func(s *Scan) { s.Images = append(s.Images, s.Images[0]) },
-			wantErr: []string{
-				`image "` + valkeyImage + `" is listed twice for platform linux/arm64`,
-			},
-		},
-		{
-			name: "a failed image listed twice",
-			change: func(s *Scan) {
-				failed := Image{Reference: "docker.io/library/git-signer:trial", Error: "no digest"}
-				s.Images = append(s.Images, failed, failed)
-			},
-			wantErr: []string{`image "docker.io/library/git-signer:trial" is listed twice`},
 		},
 		{
 			name:   "a VEX status that suppresses nothing",

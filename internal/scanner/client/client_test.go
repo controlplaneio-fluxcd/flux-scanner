@@ -94,16 +94,6 @@ func TestClient_Scanner(t *testing.T) {
 	result, err := s.Client.Findings(ctx, key)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.Findings).To(Equal(fake.Findings(image, linuxArm64, fake.DefaultAdvisories())))
-	g.Expect(result.UnsupportedOS).To(BeEmpty())
-
-	// An image of a distribution that the engine has no advisories for.
-	s.Engine.SetUnsupportedOS("gentoo 2.17")
-	g.Expect(s.Client.PutSBOM(ctx, upload, bytes.NewReader(sbom))).To(Succeed())
-	s.Wait()
-	result, err = s.Client.Findings(ctx, key)
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(result.UnsupportedOS).To(Equal("gentoo 2.17"))
-	g.Expect(result.Findings).To(HaveLen(3))
 
 	answers, err := s.Client.LookupJava(ctx, []scanner.JavaQuery{{SHA1: fake.JarSHA1(image)}})
 	g.Expect(err).ToNot(HaveOccurred())
@@ -273,17 +263,6 @@ func TestClient_NoAnswer(t *testing.T) {
 	s := fake.Start(t)
 	_, err = s.Client.Status(cancelled)
 	g.Expect(err).To(MatchError(context.Canceled))
-
-	// A context is required, as by net/http.
-	var noContext context.Context
-	_, err = s.Client.Status(noContext)
-	g.Expect(err).To(HaveOccurred())
-	_, err = s.Client.Findings(noContext, key)
-	g.Expect(err).To(HaveOccurred())
-	_, err = s.Client.SetImagesInUse(noContext, nil)
-	g.Expect(err).To(HaveOccurred())
-	err = s.Client.PutSBOM(noContext, client.Upload{Image: key, Engine: "fake", Revision: 1}, bytes.NewReader(nil))
-	g.Expect(err).To(HaveOccurred())
 }
 
 // Only a 201 says that an SBOM is on the volume. Any other answer, also

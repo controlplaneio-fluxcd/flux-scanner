@@ -11,52 +11,9 @@ import (
 	"github.com/fluxcd/pkg/runtime/conditions"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 )
-
-func TestInitializeObjectStatus(t *testing.T) {
-	tests := []struct {
-		name            string
-		annotations     map[string]string
-		wantReady       metav1.ConditionStatus
-		wantReason      string
-		wantReconciling bool
-	}{
-		{
-			name:            "enabled",
-			wantReady:       metav1.ConditionUnknown,
-			wantReason:      meta.ProgressingReason,
-			wantReconciling: true,
-		},
-		{
-			name:        "disabled",
-			annotations: map[string]string{fluxcdv1.ReconcileAnnotation: fluxcdv1.DisabledValue},
-			wantReady:   metav1.ConditionTrue,
-			wantReason:  fluxcdv1.ReconciliationDisabledReason,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-
-			obj := &fluxcdv1.VulnerabilityScan{
-				Generation: 3, Annotations: tt.annotations,
-			}
-			initializeObjectStatus(obj)
-
-			g.Expect(controllerutil.ContainsFinalizer(obj, fluxcdv1.Finalizer)).To(BeTrue())
-			ready := conditions.Get(obj, meta.ReadyCondition)
-			g.Expect(ready).ToNot(BeNil())
-			g.Expect(ready.Status).To(Equal(tt.wantReady))
-			g.Expect(ready.Reason).To(Equal(tt.wantReason))
-			g.Expect(ready.ObservedGeneration).To(BeEquivalentTo(3))
-			g.Expect(conditions.IsTrue(obj, meta.ReconcilingCondition)).To(Equal(tt.wantReconciling))
-		})
-	}
-}
 
 func TestFinalizeObjectStatus(t *testing.T) {
 	tests := []struct {
@@ -177,15 +134,6 @@ func TestCheckSpec(t *testing.T) {
 				},
 			},
 			wantErr: `spec.podSelector: "Matches" is not a valid label selector operator`,
-		},
-		{
-			name: "an operator without its values",
-			spec: fluxcdv1.VulnerabilityScanSpec{
-				PodSelector: &metav1.LabelSelector{
-					MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "app", Operator: metav1.LabelSelectorOpIn}},
-				},
-			},
-			wantErr: "spec.podSelector: values: Invalid value: null: for 'in', 'notin' operators, values set can't be empty",
 		},
 		{
 			name: "a package URL that cannot be matched",

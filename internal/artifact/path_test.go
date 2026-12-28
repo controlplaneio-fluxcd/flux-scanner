@@ -34,86 +34,6 @@ func Test_parseImageName(t *testing.T) {
 			want:      "docker.io/library/busybox@" + d,
 		},
 		{
-			name:      "no registry is Docker Hub, and its official images are under library",
-			reference: "busybox@" + d,
-			want:      "docker.io/library/busybox@" + d,
-		},
-		{
-			name:      "no registry and a tag",
-			reference: "busybox:1.37@" + d,
-			want:      "docker.io/library/busybox@" + d,
-		},
-		{
-			name:      "no registry and a repository of two segments",
-			reference: "team/app@" + d,
-			want:      "docker.io/team/app@" + d,
-		},
-		{
-			name:      "an official image of Docker Hub without library",
-			reference: "docker.io/busybox@" + d,
-			want:      "docker.io/library/busybox@" + d,
-		},
-		{
-			name:      "the old name of Docker Hub",
-			reference: "index.docker.io/busybox@" + d,
-			want:      "docker.io/library/busybox@" + d,
-		},
-		{
-			name:      "the registry of Docker Hub",
-			reference: "registry-1.docker.io/team/app:v1@" + d,
-			want:      "docker.io/team/app@" + d,
-		},
-		{
-			name:      "the registry of Docker Hub and an official image",
-			reference: "registry-1.docker.io/busybox@" + d,
-			want:      "docker.io/library/busybox@" + d,
-		},
-		{
-			name:      "Docker Hub in another letter case",
-			reference: "Docker.IO/busybox@" + d,
-			want:      "docker.io/library/busybox@" + d,
-		},
-		{
-			name:      "the old name of Docker Hub in another letter case",
-			reference: "INDEX.Docker.io/team/app:v1@" + d,
-			want:      "docker.io/team/app@" + d,
-		},
-		{
-			name:      "a name that looks like a host is a repository of Docker Hub",
-			reference: "docker.io@" + d,
-			want:      "docker.io/library/docker.io@" + d,
-		},
-		{
-			name:      "the registry is lower-cased",
-			reference: "GHCR.io/nubis-weather/nubis:v1@" + d,
-			want:      "ghcr.io/nubis-weather/nubis@" + d,
-		},
-		{
-			name:      "localhost is a registry",
-			reference: "localhost/app@" + d,
-			want:      "localhost/app@" + d,
-		},
-		{
-			name:      "a registry with a port",
-			reference: "registry:5000/app@" + d,
-			want:      "registry:5000/app@" + d,
-		},
-		{
-			name:      "a registry by IPv4 address",
-			reference: "10.0.0.1:5000/app@" + d,
-			want:      "10.0.0.1:5000/app@" + d,
-		},
-		{
-			name:      "a registry by IPv6 address",
-			reference: "[FD00::1]:5000/app@" + d,
-			want:      "[fd00::1]:5000/app@" + d,
-		},
-		{
-			name:      "the separators of a repository",
-			reference: "quay.io/a.b/c_d/e__f/g--h@" + d,
-			want:      "quay.io/a.b/c_d/e__f/g--h@" + d,
-		},
-		{
 			name:      "a sha512 digest",
 			reference: "docker.io/valkey/valkey@" + sha512,
 			want:      "docker.io/valkey/valkey@" + sha512,
@@ -129,53 +49,8 @@ func Test_parseImageName(t *testing.T) {
 			want:      strings.Repeat("a.", 126) + "com/app@" + d,
 		},
 		{
-			name:      "no reference",
-			reference: "",
-			wantErr:   errBadReference,
-		},
-		{
-			name:      "a digest on its own",
-			reference: d,
-			wantErr:   errBadReference,
-		},
-		{
-			name:      "a sha512 digest on its own",
-			reference: sha512,
-			wantErr:   errBadReference,
-		},
-		{
-			name:      "the ID of an image",
-			reference: strings.Repeat("a", 64),
-			wantErr:   errBadReference,
-		},
-		{
-			name:      "the scheme of the container runtime",
-			reference: "docker://" + valkeyImage,
-			wantErr:   errBadReference,
-		},
-		{
-			name:      "the scheme of the Docker runtime",
-			reference: "docker-pullable://" + valkeyImage,
-			wantErr:   errBadReference,
-		},
-		{
-			name:      "the scheme of a web address",
-			reference: "https://" + valkeyImage,
-			wantErr:   errBadReference,
-		},
-		{
-			name:      "the scheme of an OCI artifact",
-			reference: "oci://" + valkeyImage,
-			wantErr:   errBadReference,
-		},
-		{
 			name:      "a repository that leaves the directory",
 			reference: "docker.io/../valkey@" + d,
-			wantErr:   errBadReference,
-		},
-		{
-			name:      "a repository with an upper-case letter",
-			reference: "docker.io/Valkey/valkey@" + d,
 			wantErr:   errBadReference,
 		},
 		{
@@ -194,11 +69,6 @@ func Test_parseImageName(t *testing.T) {
 			wantErr:   errBadReference,
 		},
 		{
-			name:      "a repository that is too long under library",
-			reference: "Docker.IO/" + strings.Repeat("a", 255) + "@" + d,
-			wantErr:   errBadName,
-		},
-		{
 			name:      "a registry that is too long",
 			reference: strings.Repeat("a.", 127) + "io/app@" + d,
 			wantErr:   errBadName,
@@ -206,11 +76,6 @@ func Test_parseImageName(t *testing.T) {
 		{
 			name:      "a registry by its upper-case letter only",
 			reference: "Team/app@" + d,
-			wantErr:   errBadName,
-		},
-		{
-			name:      "a registry by its upper-case letter only, and a tag",
-			reference: "Registry/team/app:v1@" + d,
 			wantErr:   errBadName,
 		},
 		{

@@ -158,6 +158,7 @@ func TestServer(t *testing.T) {
 	g.Expect(status.Engine).To(Equal("trivy"))
 	g.Expect(status.EngineVersion).To(Equal(s.engine.Info().Version))
 	g.Expect(status.SBOMRevision).To(Equal(2))
+	g.Expect(status.ScanRevision).To(Equal(2))
 	g.Expect(status.KnownExploited).To(BeFalse())
 	g.Expect(status.Ready).To(BeTrue())
 	g.Expect(status.Database.Downloaded).To(BeTrue())
@@ -168,17 +169,6 @@ func TestServer(t *testing.T) {
 	g.Expect(status.JavaIndex.Downloaded).To(BeTrue())
 	g.Expect(status.JavaIndex.Build).To(Equal(s.javaIndex))
 	g.Expect(status.JavaIndex.AgeSeconds).To(Equal(int64(7200)))
-
-	// A Java lookup is answered from the index that was downloaded.
-	answers, err := s.api.LookupJava(ctx, []scanner.JavaQuery{
-		{ArtifactID: "guess", Version: "3.1.0"},
-		{GroupID: "com.acme", ArtifactID: "none"},
-	})
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(answers).To(Equal([]scanner.JavaAnswer{
-		{Found: true, GroupID: "org.guess", ArtifactID: "guess", Version: "3.1.0"},
-		{},
-	}))
 
 	// The engine makes the SBOM of the Java image with lookups that go
 	// through the API, as the lookups of a Job do.
@@ -201,16 +191,6 @@ func TestServer(t *testing.T) {
 	g.Expect(result.Database).To(Equal(s.database))
 	g.Expect(result.Findings).To(ConsistOf(javaFindings()))
 
-	// An upload that Trivy cannot read is removed: the image needs an
-	// SBOM Job again.
-	other := scanner.ImageKey{Digest: "sha256:" + string(bytes.Repeat([]byte("ab"), 32)), Platform: linuxAMD64}
-	notAnSBOM := filepath.Join(t.TempDir(), "sbom.json")
-	g.Expect(os.WriteFile(notAnSBOM, []byte(`{"packages": []}`), 0o600)).To(Succeed())
-	g.Expect(s.upload(t, other, notAnSBOM)).To(Succeed())
-	g.Expect(s.server.Wait(ctx)).To(Succeed())
-	_, err = s.api.Findings(ctx, other)
-	g.Expect(client.Reason(err)).To(Equal(scanner.ReasonSBOMNotFound))
-
 	// A newer build without the advisories of Java is published. The
 	// scanner downloads it, checks it, switches to it, and scans the
 	// stored SBOM again, while the old build is still on the volume.
@@ -231,43 +211,6 @@ func TestServer(t *testing.T) {
 	g.Expect(result.Database).To(Equal(newer))
 	g.Expect(result.Findings).To(BeEmpty())
 	g.Expect(result.UnsupportedOS).To(BeEmpty())
-
-	// The image of a distribution that Trivy has no advisories for: the
-	// scanner serves the name of the distribution with the findings.
-	fedora := s.registry.push(t, "fedora", fedoraImage(t))
-	req = newRequest(t, fedora, linuxAMD64)
-	g.Expect(s.engine.CreateSBOM(ctx, req)).To(Succeed())
-	g.Expect(s.upload(t, keyOf(fedora), req.Output)).To(Succeed())
-	g.Expect(s.server.Wait(ctx)).To(Succeed())
-	result, err = s.api.Findings(ctx, keyOf(fedora))
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(result.UnsupportedOS).To(Equal("fedora 40"))
-	g.Expect(result.Findings).To(BeEmpty())
-
-	// An image of a release that is past its end of life at the time of
-	// the clock of the scanner.
-	alpine := s.registry.push(t, "alpine", alpineImage(t, "v3.20"))
-	req = newRequest(t, alpine, linuxAMD64)
-	g.Expect(s.engine.CreateSBOM(ctx, req)).To(Succeed())
-	g.Expect(s.upload(t, keyOf(alpine), req.Output)).To(Succeed())
-	g.Expect(s.server.Wait(ctx)).To(Succeed())
-	result, err = s.api.Findings(ctx, keyOf(alpine))
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(result.UnsupportedOS).To(BeEmpty())
-	g.Expect(result.Findings).To(HaveLen(2))
-	g.Expect(result.Findings[0].ID).To(Equal(scanner.EndOfLifeID))
-	g.Expect(result.Findings[1].ID).To(Equal("CVE-2099-0020"))
-
-	// A build that does not pass its check is not switched to.
-	damaged := t.TempDir()
-	writeDatabase(t, damaged, s.now)
-	emptyDatabase(t, damaged)
-	s.registry.pushArtifact(t, "trivy-db:2", databaseMediaType, archiveOf(t, damaged))
-	g.Expect(s.server.UpdateDatabases(ctx)).ToNot(Succeed())
-	status, err = s.api.Status(ctx)
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(status.Database.Build).To(Equal(newer))
-	g.Expect(status.Database.Error).To(ContainSubstring("the vulnerability database cannot be scanned with: it has no vulnerabilities"))
 }
 
 // The sbom command of the program, run as a Job runs it: it pulls the

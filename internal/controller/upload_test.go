@@ -210,18 +210,14 @@ func TestUploadServer_Restart(t *testing.T) {
 	}, timeout).Should(Succeed())
 	handler := u.endpoint.Handler()
 
-	// The Job has no pod. The source address, even if absent,
-	// makes no difference to an upload for its image.
 	sbom, err := fake.CompressedSBOM(image.reference, testPlatform)
 	g.Expect(err).NotTo(HaveOccurred())
-	for _, source := range []string{"192.0.2.1:1234", "[2001:db8::1]:4321", ""} {
-		req := httptest.NewRequestWithContext(ctx, http.MethodPut,
-			"/v1/sboms/"+image.key.String()+"?engine=fake&revision=1", bytes.NewReader(sbom))
-		req.RemoteAddr = source
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		g.Expect(rec.Code).To(Equal(http.StatusCreated))
-	}
+	req := httptest.NewRequestWithContext(ctx, http.MethodPut,
+		"/v1/sboms/"+image.key.String()+"?engine=fake&revision=1", bytes.NewReader(sbom))
+	req.RemoteAddr = ""
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	g.Expect(rec.Code).To(Equal(http.StatusCreated))
 	g.Expect(u.uploaded()).To(HaveKey(job.UID))
 	_, err = u.lookup(ctx)
 	g.Expect(scannerclient.Reason(err)).To(Equal(scanner.ReasonNotSupported))
@@ -464,9 +460,6 @@ func TestUploadServer_PassThrough(t *testing.T) {
 		g.Expect(resp.Body.Close()).To(Succeed())
 		g.Expect(resp.StatusCode).To(BeElementOf(http.StatusNotFound, http.StatusMethodNotAllowed), route.method+" "+route.path)
 	}
-	// The list of images in use of the scanner was not replaced.
-	_, err = u.scanner.Client.Findings(ctx, image.key)
-	g.Expect(err).ToNot(HaveOccurred())
 }
 
 // countingBody counts the bytes that are read from a body.

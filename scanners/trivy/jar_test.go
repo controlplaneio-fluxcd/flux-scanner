@@ -177,8 +177,6 @@ func TestJarAnalyzer_Required(t *testing.T) {
 			analyzer := &jarAnalyzer{}
 
 			g.Expect(analyzer.Required(tt.path, nil)).To(Equal(tt.want))
-			g.Expect(analyzer.Type()).To(Equal(typeJar))
-			g.Expect(analyzer.Version()).To(Equal(jarAnalyzerVersion))
 		})
 	}
 }

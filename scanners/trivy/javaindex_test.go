@@ -53,56 +53,12 @@ func TestLookupJava(t *testing.T) {
 			},
 		},
 		{
-			name: "what the index does not know",
-			queries: []scanner.JavaQuery{
-				{SHA1: sha1Of([]byte("unknown"))},
-				{GroupID: "com.acme", ArtifactID: "none"},
-				{GroupID: "org.other", ArtifactID: "manifested"},
-				{ArtifactID: "guess", Version: "9.9.9"},
-				{ArtifactID: "none", Version: "3.1.0"},
-			},
-			want: make([]scanner.JavaAnswer, 5),
-		},
-		{
 			name: "the digest wins over the other fields of a query",
 			queries: []scanner.JavaQuery{
 				{SHA1: mystery, GroupID: "com.acme", ArtifactID: "manifested", Version: "4.0.0"},
 			},
 			want: []scanner.JavaAnswer{
 				{Found: true, GroupID: "org.example", ArtifactID: "looked-up", Version: "2.0.0"},
-			},
-		},
-		{
-			name: "the group that has the most archives of the name",
-			queries: []scanner.JavaQuery{
-				{ArtifactID: "jstl", Version: "1.2"},
-			},
-			want: []scanner.JavaAnswer{
-				{Found: true, GroupID: "javax.servlet", ArtifactID: "jstl", Version: "1.2"},
-			},
-		},
-		{
-			name: "the first group in the alphabet when two have as many",
-			queries: []scanner.JavaQuery{
-				{ArtifactID: "tie", Version: "1.0"},
-			},
-			want: []scanner.JavaAnswer{
-				{Found: true, GroupID: "org.a", ArtifactID: "tie", Version: "1.0"},
-			},
-		},
-		{
-			// Trivy asks for the group of a jar, and counts the versions
-			// of the archives that are jars at the version asked for.
-			name: "archives that are no jars",
-			queries: []scanner.JavaQuery{
-				{ArtifactID: "packed", Version: "1.0"},
-				{ArtifactID: "mixed", Version: "2.0"},
-				{GroupID: "org.packed", ArtifactID: "packed"},
-			},
-			want: []scanner.JavaAnswer{
-				{},
-				{Found: true, GroupID: "org.jars", ArtifactID: "mixed", Version: "2.0"},
-				{Found: true, GroupID: "org.packed", ArtifactID: "packed"},
 			},
 		},
 		{

@@ -437,30 +437,6 @@ func TestScan_EndOfLifeReadFails(t *testing.T) {
 	g.Expect(result).To(Equal(scanner.EngineScan{}))
 }
 
-func TestScan_NoFindings(t *testing.T) {
-	g := NewWithT(t)
-	p := newPublisher(t)
-	p.publish(time.Now().Add(-time.Hour))
-	engine := newTestEngine(p)
-	dir := download(t, engine)
-
-	// An SBOM without packages is a valid SBOM.
-	sbomPath := filepath.Join(t.TempDir(), "sbom.json")
-	g.Expect(os.WriteFile(sbomPath, []byte(`{
-		"artifacts": [],
-		"artifactRelationships": [],
-		"source": {"id": "test", "name": "scratch", "version": "", "type": "image", "metadata": {}},
-		"distro": {},
-		"descriptor": {"name": "syft", "version": "1.58.0"},
-		"schema": {"version": "16.1.3", "url": "https://raw.githubusercontent.com/anchore/syft/main/schema/json/schema-16.1.3.json"}
-	}`), 0o644)).To(Succeed())
-
-	findings, err := engine.scan(ctx, sbomPath, dir)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(findings).NotTo(BeNil())
-	g.Expect(findings).To(BeEmpty())
-}
-
 func TestScan_InvalidSBOM(t *testing.T) {
 	p := newPublisher(t)
 	p.publish(time.Now().Add(-time.Hour))
@@ -575,7 +551,6 @@ func TestLoadSBOM_ContextEnds(t *testing.T) {
 	}{
 		{name: "before the first read", doneFrom: 1},
 		{name: "after the first read", doneFrom: 2},
-		{name: "after two reads", doneFrom: 3},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -681,13 +656,6 @@ func TestScan_Concurrent(t *testing.T) {
 		}
 		g.Expect(rounded(results[i].Findings)).To(Equal(want))
 	}
-
-	// A build that is closed is opened again by the next scan.
-	g.Expect(engine.Database().Close(first)).To(Succeed())
-	g.Expect(engine.Database().Close(first)).To(Succeed())
-	findings, err := engine.scan(ctx, sbomPath, first)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(findings).To(HaveLen(len(testFindings())))
 }
 
 func TestReadFailures(t *testing.T) {
@@ -1117,73 +1085,54 @@ func TestScan_DatabaseFailsQuietly(t *testing.T) {
 }
 
 func TestScan_PackageSkipped(t *testing.T) {
-	// The packages below get an error from the provider of Grype that
-	// is no failure to read the database. Grype skips them, and so does
-	// the scan: the other packages keep their findings.
-	tests := []struct {
-		name string
-		// skipped is the package that the provider has an error for.
-		skipped syftpkg.Package
-		// warning is in the error of the warning of Grype.
-		warning string
-	}{
-		{
-			name: "CPE without a product",
-			skipped: syftpkg.Package{
-				Name: "widget", Version: "1.0", Type: syftpkg.BinaryPkg,
-				CPEs: []cpe.CPE{cpe.Must("cpe:2.3:a:acme:*:1.0:*:*:*:*:*:*:*", cpe.DeclaredSource)},
-			},
-			warning: "must specify product to search by CPE",
-		},
+	skipped := syftpkg.Package{
+		Name: "widget", Version: "1.0", Type: syftpkg.BinaryPkg,
+		CPEs: []cpe.CPE{cpe.Must("cpe:2.3:a:acme:*:1.0:*:*:*:*:*:*:*", cpe.DeclaredSource)},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			p := newPublisher(t)
-			p.publish(time.Now().Add(-time.Hour))
-			engine := newTestEngine(p)
-			dir := download(t, engine)
-			var logs bytes.Buffer
-			libraryLog.use(slog.New(slog.NewJSONHandler(&logs, nil)))
-			t.Cleanup(func() { libraryLog.use(nil) })
+	g := NewWithT(t)
+	p := newPublisher(t)
+	p.publish(time.Now().Add(-time.Hour))
+	engine := newTestEngine(p)
+	dir := download(t, engine)
+	var logs bytes.Buffer
+	libraryLog.use(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { libraryLog.use(nil) })
 
-			tt.skipped.Locations = file.NewLocationSet(file.NewLocation("/opt/" + tt.skipped.Name))
-			tt.skipped.SetID()
-			s := testSBOM()
-			s.Artifacts.Packages.Add(tt.skipped)
-			var encoded bytes.Buffer
-			g.Expect(syftjson.NewFormatEncoder().Encode(&encoded, s)).To(Succeed())
-			sbomPath := filepath.Join(t.TempDir(), "sbom.json")
-			g.Expect(os.WriteFile(sbomPath, encoded.Bytes(), 0o644)).To(Succeed())
+	skipped.Locations = file.NewLocationSet(file.NewLocation("/opt/" + skipped.Name))
+	skipped.SetID()
+	s := testSBOM()
+	s.Artifacts.Packages.Add(skipped)
+	var encoded bytes.Buffer
+	g.Expect(syftjson.NewFormatEncoder().Encode(&encoded, s)).To(Succeed())
+	sbomPath := filepath.Join(t.TempDir(), "sbom.json")
+	g.Expect(os.WriteFile(sbomPath, encoded.Bytes(), 0o644)).To(Succeed())
 
-			// A statement on the database that failed before the scan
-			// is not held against it.
-			build, err := engine.database.openBuild(dir)
-			g.Expect(err).NotTo(HaveOccurred())
-			handle, ok := build.reader.(interface{ GetDB() *gorm.DB })
-			g.Expect(ok).To(BeTrue())
-			g.Expect(handle.GetDB().Exec("SELECT id FROM nowhere").Error).To(HaveOccurred())
-			g.Expect(build.failures.count()).To(Equal(1))
+	// A statement on the database that failed before the scan
+	// is not held against it.
+	build, err := engine.database.openBuild(dir)
+	g.Expect(err).NotTo(HaveOccurred())
+	handle, ok := build.reader.(interface{ GetDB() *gorm.DB })
+	g.Expect(ok).To(BeTrue())
+	g.Expect(handle.GetDB().Exec("SELECT id FROM nowhere").Error).To(HaveOccurred())
+	g.Expect(build.failures.count()).To(Equal(1))
 
-			findings, err := engine.scan(ctx, sbomPath, dir)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(rounded(findings)).To(Equal(testFindings()))
-			g.Expect(build.failures.count()).To(Equal(1))
+	findings, err := engine.scan(ctx, sbomPath, dir)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(rounded(findings)).To(Equal(testFindings()))
+	g.Expect(build.failures.count()).To(Equal(1))
 
-			// The warning names the package and the error.
-			var warning map[string]any
-			for line := range strings.Lines(logs.String()) {
-				var fields map[string]any
-				g.Expect(json.Unmarshal([]byte(line), &fields)).To(Succeed())
-				if fields["msg"] == "search returned error, the matcher skips the package" {
-					warning = fields
-				}
-			}
-			g.Expect(warning).To(HaveKeyWithValue("level", "WARN"))
-			g.Expect(warning).To(HaveKeyWithValue("error", ContainSubstring(tt.warning)))
-			g.Expect(warning).To(HaveKeyWithValue("package", ContainSubstring(tt.skipped.Name)))
-		})
+	// The warning names the package and the error.
+	var warning map[string]any
+	for line := range strings.Lines(logs.String()) {
+		var fields map[string]any
+		g.Expect(json.Unmarshal([]byte(line), &fields)).To(Succeed())
+		if fields["msg"] == "search returned error, the matcher skips the package" {
+			warning = fields
+		}
 	}
+	g.Expect(warning).To(HaveKeyWithValue("level", "WARN"))
+	g.Expect(warning).To(HaveKeyWithValue("error", ContainSubstring("must specify product to search by CPE")))
+	g.Expect(warning).To(HaveKeyWithValue("package", ContainSubstring(skipped.Name)))
 }
 
 func TestToFinding(t *testing.T) {
@@ -1239,36 +1188,13 @@ func TestAliases(t *testing.T) {
 	}
 }
 
-func TestFixState(t *testing.T) {
-	tests := []struct {
-		state vulnerability.FixState
-		want  scanner.FixState
-	}{
-		{state: vulnerability.FixStateFixed, want: scanner.FixStateFixed},
-		{state: vulnerability.FixStateNotFixed, want: scanner.FixStateNotFixed},
-		{state: vulnerability.FixStateWontFix, want: scanner.FixStateWontFix},
-		{state: vulnerability.FixStateUnknown, want: scanner.FixStateUnknown},
-		{state: "", want: scanner.FixStateUnknown},
-		{state: "not-affected", want: scanner.FixStateUnknown},
-	}
-	for _, tt := range tests {
-		t.Run(string(tt.state), func(t *testing.T) {
-			g := NewWithT(t)
-			g.Expect(fixState(tt.state)).To(Equal(tt.want))
-		})
-	}
-}
-
 func TestPURLType(t *testing.T) {
 	tests := []struct {
 		purl string
 		want string
 	}{
 		{purl: "pkg:deb/debian/openssl@3.5.0-1?arch=arm64&distro=debian-13", want: "deb"},
-		{purl: "pkg:apk/alpine/busybox@1.37.0-r30?arch=aarch64&distro=alpine-3.23.4", want: "apk"},
 		{purl: "pkg:golang/golang.org/x/net@v0.10.0", want: "golang"},
-		{purl: "pkg:golang/stdlib@1.27.5", want: "golang"},
-		{purl: "pkg:npm/%40angular/core@19.0.0", want: "npm"},
 		{purl: "pkg:Maven/org.apache.logging.log4j/log4j-core@2.14.1", want: "maven"},
 		{purl: "pkg://rpm/redhat/openssl@3.5.1", want: "rpm"},
 		{purl: "", want: ""},

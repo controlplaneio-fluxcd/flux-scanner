@@ -13,6 +13,28 @@ import (
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 )
 
+func TestDistributionName(t *testing.T) {
+	long := strings.Repeat("x", 65)
+	for _, tt := range []struct{ family, release, want string }{
+		{"fedora", "40", "fedora 40"},
+		{"wolfi", "", "wolfi"},
+		{"", "1", "unknown"},
+		{long, long, long[:64] + " " + long[:64]},
+	} {
+		g := NewWithT(t)
+		g.Expect(DistributionName(tt.family, tt.release)).To(Equal(tt.want))
+	}
+}
+
+func TestEndOfLifeFinding(t *testing.T) {
+	g := NewWithT(t)
+	family, release := strings.Repeat("f", 65), strings.Repeat("9", 65)
+	g.Expect(EndOfLifeFinding(family, release)).To(Equal(Finding{
+		ID: EndOfLifeID, Severity: fluxcdv1.SeverityCritical, State: FixStateWontFix,
+		Package: family[:64], Version: release[:64],
+	}))
+}
+
 func TestCutName(t *testing.T) {
 	full := strings.Repeat("a", 64)
 	for _, tt := range []struct{ name, want string }{
@@ -144,61 +166,27 @@ func TestFinding_Validate(t *testing.T) {
 	}
 }
 
-// What an engine does not know is absent from the JSON, and a score of
-// zero is not: a reader can tell the two apart.
+// A known score of zero is present in the JSON.
 func TestFinding_JSON(t *testing.T) {
-	tests := []struct {
-		name    string
-		finding Finding
-		want    string
-	}{
-		{
-			name: "an engine with no scores",
-			finding: Finding{
-				ID:       "CVE-2026-97047",
-				Severity: fluxcdv1.SeverityHigh,
-				State:    FixStateFixed,
-				Package:  "stdlib",
-				Version:  "v1.27.4",
-				Fix:      []string{"1.26.12", "1.27.5"},
-				PURL:     "pkg:golang/stdlib@v1.27.4",
-				Type:     "golang",
-				Location: "agent-sandbox-controller",
-			},
-			want: `{"id":"CVE-2026-97047","severity":"high","state":"fixed","package":"stdlib","version":"v1.27.4",` +
-				`"fix":["1.26.12","1.27.5"],"purl":"pkg:golang/stdlib@v1.27.4","type":"golang","location":"agent-sandbox-controller"}`,
-		},
-		{
-			name: "an engine with scores, one of them zero",
-			finding: Finding{
-				ID:       "GO-2026-7052",
-				Aliases:  []string{"CVE-2026-97047"},
-				Severity: fluxcdv1.SeverityHigh,
-				State:    FixStateFixed,
-				Package:  "stdlib",
-				Version:  "go1.27.4",
-				Fix:      []string{"1.27.5"},
-				EPSS:     new(0.0),
-				KEV:      true,
-				Risk:     new(0.94),
-			},
-			want: `{"id":"GO-2026-7052","aliases":["CVE-2026-97047"],"severity":"high","state":"fixed","package":"stdlib",` +
-				`"version":"go1.27.4","fix":["1.27.5"],"epss":0,"kev":true,"risk":0.94}`,
-		},
+	g := NewWithT(t)
+	finding := Finding{
+		ID:       "GO-2026-7052",
+		Aliases:  []string{"CVE-2026-97047"},
+		Severity: fluxcdv1.SeverityHigh,
+		State:    FixStateFixed,
+		Package:  "stdlib",
+		Version:  "go1.27.4",
+		Fix:      []string{"1.27.5"},
+		EPSS:     new(0.0),
+		KEV:      true,
+		Risk:     new(0.94),
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-
-			data, err := json.Marshal(tt.finding)
-			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(string(data)).To(Equal(tt.want))
-
-			var got Finding
-			g.Expect(json.Unmarshal(data, &got)).To(Succeed())
-			g.Expect(got).To(Equal(tt.finding))
-			g.Expect(got.Validate()).To(Succeed())
-		})
-	}
+	data, err := json.Marshal(finding)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(string(data)).To(Equal(`{"id":"GO-2026-7052","aliases":["CVE-2026-97047"],"severity":"high","state":"fixed","package":"stdlib",` +
+		`"version":"go1.27.4","fix":["1.27.5"],"epss":0,"kev":true,"risk":0.94}`))
+	var got Finding
+	g.Expect(json.Unmarshal(data, &got)).To(Succeed())
+	g.Expect(got).To(Equal(finding))
+	g.Expect(got.Validate()).To(Succeed())
 }

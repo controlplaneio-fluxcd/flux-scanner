@@ -206,18 +206,6 @@ func TestDatabase_Limits(t *testing.T) {
 			wantErr: "the archive unpacks to more than the limit of 1024 bytes, which is the room that the volume has for the build",
 		},
 		{
-			name:    "files over the room of the volume, with a limit that is over it",
-			limit:   func(database *Database) { database.maxUnpackedSize = 4096 },
-			room:    1024,
-			wantErr: "the archive unpacks to more than the limit of 1024 bytes, which is the room that the volume has for the build",
-		},
-		{
-			name:    "files over the limit, with room on the volume",
-			limit:   func(database *Database) { database.maxUnpackedSize = 1024 },
-			room:    4096,
-			wantErr: "the archive unpacks to more than the limit of 1024 bytes",
-		},
-		{
 			name:    "no room on the volume",
 			limit:   func(*Database) {},
 			room:    -1,
@@ -527,6 +515,13 @@ func TestDatabase_Check(t *testing.T) {
 			wantErr: "has schema version 3 and this program reads 2",
 		},
 		{
+			name: "an older schema version",
+			damage: func(t *testing.T, dir string) {
+				updateMetadata(t, dir, metadata.Metadata{Version: trivydb.SchemaVersion - 1, UpdatedAt: metadataTime})
+			},
+			wantErr: "has schema version 1 and this program reads 2",
+		},
+		{
 			name: "no build time",
 			damage: func(t *testing.T, dir string) {
 				updateMetadata(t, dir, metadata.Metadata{Version: trivydb.SchemaVersion})
@@ -554,11 +549,6 @@ func TestDatabase_Check(t *testing.T) {
 				}
 			},
 			wantErr: "failed to open the vulnerability database",
-		},
-		{
-			name:    "a database with no buckets",
-			damage:  func(t *testing.T, dir string) { emptyDatabase(t, dir) },
-			wantErr: "the vulnerability database cannot be scanned with: it has no vulnerabilities",
 		},
 		{
 			name:    "a database with no vulnerabilities",

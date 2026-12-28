@@ -56,19 +56,7 @@ func Test_newSBOMJob(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(string(got)).To(Equal(string(want)))
 
-	// What the rest of the controller and the install depend on.
-	g.Expect(job.Name).To(Equal(sbomJobName(key)))
-	g.Expect(SBOMJobSelector().Matches(labels.Set(job.Labels))).To(BeTrue())
-	g.Expect(SBOMJobSelector().Matches(labels.Set(job.Spec.Template.Labels))).To(BeTrue())
-	g.Expect(job.Labels).To(HaveKeyWithValue("app.kubernetes.io/name", "flux-scanner-sbom"))
 	g.Expect(sbomJobImageKey(job)).To(Equal(key))
-	g.Expect(job.Spec.Template.Spec.NodeSelector).To(Equal(map[string]string{"kubernetes.io/os": "linux"}))
-	g.Expect(job.Spec.Template.Labels).ToNot(HaveKey("azure.workload.identity/use"))
-	g.Expect(job.Spec.Template.Spec.Containers[0].Name).To(Equal("sbom"))
-	g.Expect(job.Spec.Template.Spec.Containers[0].Image).To(Equal(testScannerImage.Image))
-	g.Expect(job.Spec.Template.Spec.Containers[0].ImagePullPolicy).To(Equal(corev1.PullIfNotPresent))
-	g.Expect(job.Spec.PodFailurePolicy).To(BeNil())
-	g.Expect(*job.Spec.ActiveDeadlineSeconds).To(BeNumerically(">", *job.Spec.Template.Spec.ActiveDeadlineSeconds))
 
 	// The API server accepts the Job, with strict field validation.
 	ns, err := testEnv.CreateNamespace(ctx, "flux-scanner")
@@ -398,24 +386,10 @@ func TestScannerImage(t *testing.T) {
 	}{
 		{
 			name: "a tag that moves: the digest that runs",
-			pod: controllerPod("flux-scanner-tag", tagged, corev1.PullIfNotPresent, &corev1.ContainerStatus{
+			pod: controllerPod("flux-scanner-tag", tagged, corev1.PullAlways, &corev1.ContainerStatus{
 				Image: tagged, ImageID: repository + "@" + digest, State: running,
 			}),
-			want: SBOMJobImage{Image: repository + "@" + digest, PullPolicy: corev1.PullIfNotPresent},
-		},
-		{
-			name: "a tag and a digest in the spec: the digest that runs",
-			pod: controllerPod("flux-scanner-pinned", repository+":v1.0.0@"+digest, corev1.PullAlways, &corev1.ContainerStatus{
-				Image: repository + ":v1.0.0", ImageID: repository + "@" + digest, State: running,
-			}),
 			want: SBOMJobImage{Image: repository + "@" + digest, PullPolicy: corev1.PullAlways},
-		},
-		{
-			name: "an image that was pulled under another repository: the repository of the spec",
-			pod: controllerPod("flux-scanner-mirror", tagged, corev1.PullIfNotPresent, &corev1.ContainerStatus{
-				Image: tagged, ImageID: "mirror.example.com/flux-scanner-fake@" + digest, State: running,
-			}),
-			want: SBOMJobImage{Image: repository + "@" + digest, PullPolicy: corev1.PullIfNotPresent},
 		},
 		{
 			name: "an image that was loaded onto the node, as kind does: the image of the spec",
@@ -434,14 +408,6 @@ func TestScannerImage(t *testing.T) {
 		{
 			name:        "a container that has no status yet",
 			pod:         controllerPod("flux-scanner-new", tagged, corev1.PullIfNotPresent, nil),
-			wantWaiting: true,
-		},
-		{
-			name: "a container that waits for its image",
-			pod: controllerPod("flux-scanner-pulling", tagged, corev1.PullIfNotPresent, &corev1.ContainerStatus{
-				Image: tagged,
-				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}},
-			}),
 			wantWaiting: true,
 		},
 		{

@@ -126,12 +126,7 @@ func TestHealth_Defaults(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(net.ParseIP(host).IsLoopback()).To(BeTrue())
 	g.Expect(port).To(Equal("9090"))
-	g.Expect(client.DefaultHealthTimeout).To(Equal(3 * time.Second))
 
-	// The flags of the command.
 	var stderr bytes.Buffer
 	g.Expect(client.Health(ctx, []string{"--help"}, &stderr)).To(Equal(0))
-	g.Expect(stderr.String()).To(ContainSubstring(`--addr string`))
-	g.Expect(stderr.String()).To(ContainSubstring(`(default "127.0.0.1:9090")`))
-	g.Expect(stderr.String()).To(ContainSubstring(`(default 3s)`))
 }

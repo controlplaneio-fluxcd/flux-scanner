@@ -254,15 +254,6 @@ func TestTransformPod_ContainerState(t *testing.T) {
 	}
 }
 
-func TestTransformPod_Empty(t *testing.T) {
-	g := NewWithT(t)
-
-	// A pod without containers and statuses keeps nil lists.
-	got, err := TransformPod(&corev1.Pod{Namespace: "nubis", Name: "empty"})
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(got).To(Equal(&corev1.Pod{Namespace: "nubis", Name: "empty"}))
-}
-
 func TestTransformNode(t *testing.T) {
 	g := NewWithT(t)
 

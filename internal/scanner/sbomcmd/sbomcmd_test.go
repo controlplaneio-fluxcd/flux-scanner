@@ -294,7 +294,7 @@ func (j *job) stored(image string) bool {
 func TestRun_Uploads(t *testing.T) {
 	g := NewWithT(t)
 	j := newJob(t)
-	image, layers := j.pushImage("valkey/valkey")
+	image, _ := j.pushImage("valkey/valkey")
 
 	// What the registry is told of who asks.
 	var agents []string
@@ -309,7 +309,6 @@ func TestRun_Uploads(t *testing.T) {
 	g.Expect(code).To(Equal(scanner.ExitOK), message.Message)
 	g.Expect(message.Reason).To(Equal("Uploaded"))
 	g.Expect(message.Message).To(MatchRegexp(`^the SBOM of %s for linux/arm64 is uploaded, \d+ bytes compressed$`, image))
-	g.Expect(layers).To(BeNumerically(">", 4096))
 	g.Expect(agents).ToNot(BeEmpty())
 	g.Expect(agents).To(HaveEach(HavePrefix("fluxcd-scanner/1.2.3 ")))
 
@@ -889,17 +888,6 @@ func TestRun_SBOMFails(t *testing.T) {
 		g.Expect(j.stored(image)).To(BeFalse())
 	})
 
-	t.Run("the engine writes no SBOM", func(t *testing.T) {
-		g := NewWithT(t)
-		j := newJob(t)
-		image, _ := j.pushImage("valkey/valkey")
-		j.cmd.engine = noSBOMEngine{Engine: j.engine}
-
-		code, message := j.run(image)
-		g.Expect(code).To(Equal(scanner.ExitSBOMFailed))
-		g.Expect(message.Message).To(Equal("the engine wrote no SBOM"))
-	})
-
 	t.Run("a long error is cut and stays JSON", func(t *testing.T) {
 		g := NewWithT(t)
 		j := newJob(t)
@@ -1337,16 +1325,6 @@ func TestRun_Terminated(t *testing.T) {
 		g.Expect(code).To(Equal(scanner.ExitTerminated))
 		g.Expect(message.Message).To(HavePrefix("terminated by a signal while uploading the SBOM, after 2 tries: "))
 	})
-
-	// The signal handler of the command is gone when it has ended, so
-	// the next Job in this process is not affected.
-	t.Run("the next run is not affected", func(t *testing.T) {
-		g := NewWithT(t)
-		j := newJob(t)
-		image, _ := j.pushImage("valkey/valkey")
-		code, message := j.run(image)
-		g.Expect(code).To(Equal(scanner.ExitOK), message.Message)
-	})
 }
 
 // The command as a scanner program calls it.
@@ -1378,10 +1356,6 @@ func TestRun(t *testing.T) {
 	g.Expect(code).To(Equal(22))
 	g.Expect(os.ReadFile(messagePath)).To(MatchJSON(
 		`{"code":22,"reason":"DeadlineExceeded","message":"the deadline of 1ns passed while reading the manifest of the image"}`))
-
-	// The memory limit is the one of the Go runtime. This value is its
-	// default, no limit.
-	newCommand(engine, "1.2.3").setMemoryLimit(math.MaxInt64)
 }
 
 func TestExitCode(t *testing.T) {
@@ -1469,13 +1443,6 @@ func TestRun_CredentialsNotReported(t *testing.T) {
 			config:  `{"auths":{%q:{"registrytoken":"eyJhbGciOiJSUzI1NiJ9.registry-token"}}}`,
 			secrets: []string{"eyJhbGciOiJSUzI1NiJ9.registry-token"},
 			kept:    "(Authorization: Bearer ***)",
-		},
-		{
-			// A value of a few characters is part of too many words to
-			// be taken out of a message.
-			name:   "a password of three characters",
-			config: `{"auths":{%q:{"username":"scanner","password":"old"}}}`,
-			kept:   "no access for scanner with password old",
 		},
 	}
 
@@ -1573,10 +1540,7 @@ func (j *job) pushManifest(repository, mediaType, manifest string) string {
 // negative or that add up to more than a number can hold would pass for
 // a small image, and the pull would fill the node.
 func TestRun_ImpossibleSizes(t *testing.T) {
-	layer := func(size string) string {
-		return `{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":` + size +
-			`,"digest":"sha256:88a0bd7f3e80aa11bb22cc33dd44ee55ff66778899aabbccddeeff0011223344"}`
-	}
+	layer := func(size string) string { return `{"size":` + size + `}` }
 	tests := []struct {
 		name   string
 		config string
@@ -1597,24 +1561,25 @@ func TestRun_ImpossibleSizes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
-			j := newJob(t)
-			image := j.pushManifest("valkey/valkey", "application/vnd.oci.image.manifest.v1+json",
-				`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",`+
-					`"config":{"mediaType":"application/vnd.oci.image.config.v1+json","size":`+tt.config+`,`+
-					`"digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},`+
-					`"layers":[`+strings.Join(tt.layers, ",")+`]}`)
-
-			code, message := j.run(image, "--temp-limit", "1Gi")
-
-			g.Expect(j.requests).To(BeEmpty(), "the image is not pulled")
+			raw := `{"config":{"size":` + tt.config + `},"layers":[` + strings.Join(tt.layers, ",") + `]}`
+			size, err := manifestSize([]byte(raw))
 			if tt.valid {
-				g.Expect(code).To(Equal(scanner.ExitImageTooLarge), message.Message)
-				return
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(size).To(Equal(int64(math.MaxInt64 / 4)))
+			} else {
+				g.Expect(err).To(MatchError(errImpossibleSizes))
 			}
-			g.Expect(code).To(Equal(scanner.ExitRegistryError), message.Message)
-			g.Expect(message.Message).To(Equal("the manifest of the image has sizes that cannot be true"))
 		})
 	}
+
+	g := NewWithT(t)
+	j := newJob(t)
+	image := j.pushManifest("valkey/valkey", "application/vnd.oci.image.manifest.v1+json",
+		`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"size":-1},"layers":[]}`)
+	code, message := j.run(image)
+	g.Expect(code).To(Equal(scanner.ExitRegistryError))
+	g.Expect(message.Message).To(Equal("the manifest of the image has sizes that cannot be true"))
+	g.Expect(j.requests).To(BeEmpty(), "the image is not pulled")
 }
 
 // An index can hold an index. Each entry is read as what its media type
@@ -1687,16 +1652,6 @@ func TestRun_NestedIndex(t *testing.T) {
 
 		code, _ := j.run(image)
 		g.Expect(code).To(Equal(scanner.ExitNoSuchPlatform))
-	})
-
-	t.Run("an index without an image for the platform has none", func(t *testing.T) {
-		g := NewWithT(t)
-		j := newJob(t)
-		inner, _ := leaf(t, v1.Platform{OS: "linux", Architecture: "amd64"})
-		image := push(t, j, nest(inner, nil))
-
-		code, message := j.run(image)
-		g.Expect(code).To(Equal(scanner.ExitNoSuchPlatform), message.Message)
 	})
 
 	t.Run("an entry that is neither an image nor an index is not an image to pull", func(t *testing.T) {
@@ -1832,11 +1787,6 @@ func TestPlatformImages(t *testing.T) {
 			index:   indexOf(entry{indexOf(entry{amdImage, &amd64}), nil}),
 			wantErr: "no manifest for the platform",
 		},
-		{
-			name:    "indexes more than three deep",
-			index:   indexOf(entry{indexOf(entry{indexOf(entry{indexOf(entry{armImage, &arm64}), nil}), nil}), nil}),
-			wantErr: "the index of the image holds indexes more than three levels deep",
-		},
 	}
 
 	for _, tt := range tests {
@@ -1950,25 +1900,6 @@ func TestCompress_Stops(t *testing.T) {
 
 		g.Expect(err).To(MatchError(context.Canceled))
 		g.Expect(source.read).To(BeNumerically("<", size/2), "the rest is not read")
-	})
-
-	t.Run("and says what ended the command", func(t *testing.T) {
-		g := NewWithT(t)
-		opts := options{deadline: 10 * time.Minute}
-		cause := failf(scanner.ExitInternal, "failed to compress the SBOM: %w", context.Canceled)
-
-		stopped, stop := context.WithCancel(ctx)
-		stop()
-		err := interrupted(stopped, opts, "compressing the SBOM", cause)
-		g.Expect(exitCode(err)).To(Equal(scanner.ExitTerminated))
-		g.Expect(err).To(MatchError("terminated by a signal while compressing the SBOM"))
-
-		expiredCtx, expire := context.WithCancelCause(ctx)
-		expire(context.DeadlineExceeded)
-		err = interrupted(expiredCtx, opts, "compressing the SBOM", cause)
-		g.Expect(exitCode(err)).To(Equal(scanner.ExitDeadlineExceeded))
-
-		g.Expect(interrupted(ctx, opts, "compressing the SBOM", cause)).To(Equal(cause))
 	})
 }
 

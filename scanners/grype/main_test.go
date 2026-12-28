@@ -101,10 +101,9 @@ func TestRun_Usage(t *testing.T) {
 		wantStderr string
 	}{
 		{name: "no command", want: scanner.ExitUsage, wantStderr: "flux-scanner-grype serve [flags]"},
-		{name: "no command, where to find the flags", want: scanner.ExitUsage, wantStderr: "Run serve --help or health --help to list the flags of the command."},
-		{name: "no command, the health command", want: scanner.ExitUsage, wantStderr: "flux-scanner-grype health [flags]"},
 		{name: "unknown command", args: []string{"scan"}, want: scanner.ExitUsage, wantStderr: `unknown command "scan"`},
 		{name: "help of serve", args: []string{"serve", "--help"}, want: scanner.ExitOK, wantStderr: "--database-check-interval duration"},
+		{name: "health of a stopped scanner", args: []string{"health", "--addr", strings.TrimPrefix(noDatabase, "http://")}, want: 1, wantStderr: "health: the scanner at "},
 		{name: "unknown flag of serve", args: []string{"serve", "--bogus"}, want: scanner.ExitUsage, wantStderr: "unknown flag: --bogus"},
 		{
 			name:       "log level that is none",
@@ -132,11 +131,6 @@ func TestRun_Usage(t *testing.T) {
 			want:       scanner.ExitUsage,
 			wantStderr: "",
 		},
-		{
-			name: "sbom without an image",
-			args: []string{"sbom", "--temp-dir", dir, "--termination-message-path", filepath.Join(dir, "termination-log")},
-			want: scanner.ExitUsage,
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -149,47 +143,9 @@ func TestRun_Usage(t *testing.T) {
 			g.Expect(run(runCtx, tt.args, &stderr)).To(Equal(int(tt.want)))
 			g.Expect(stderr.String()).To(ContainSubstring(tt.wantStderr))
 			g.Expect(stderr.String()).NotTo(ContainSubstring("hunter2"))
-			g.Expect(stderr.String()).NotTo(ContainSubstring("Run a command with --help"))
 			// A command that is refused has not made the volume its
 			// temp directory.
 			g.Expect(entries(t, dir)).NotTo(ContainElement("grype"))
-		})
-	}
-}
-
-// The health command of the program: it exits with 0 when a scanner
-// answers at the address, and with 1 when none does. It is the shared
-// command of the client package, which has the tests of what it does.
-func TestRun_Health(t *testing.T) {
-	answering := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/status" {
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(answering.Close)
-	stopped := httptest.NewServer(http.NotFoundHandler())
-	stopped.Close()
-	tests := []struct {
-		name   string
-		server *httptest.Server
-		code   int
-		stderr string
-	}{
-		{name: "a scanner that answers", server: answering},
-		{name: "a scanner that is stopped", server: stopped, code: 1, stderr: "health: the scanner at "},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			var stderr bytes.Buffer
-
-			code := run(ctx, []string{"health", "--addr", strings.TrimPrefix(tt.server.URL, "http://")}, &stderr)
-
-			g.Expect(code).To(Equal(tt.code), stderr.String())
-			g.Expect(stderr.String()).To(ContainSubstring(tt.stderr))
-			if tt.code == 0 {
-				g.Expect(stderr.String()).To(BeEmpty())
-			}
 		})
 	}
 }

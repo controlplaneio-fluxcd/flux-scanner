@@ -124,11 +124,12 @@ func TestAPI_JSON(t *testing.T) {
 					Fix:      []string{"3.5.1"},
 					PURL:     "pkg:deb/debian/openssl@3.5.0",
 					Type:     "deb",
+					Location: "/var/lib/dpkg/status",
 				}},
 			},
 			want: `{"engine":"grype","engineVersion":"0.115.0","sbomRevision":2,"scanRevision":1,"database":"20261227T060000Z",` +
 				`"findings":[{"id":"CVE-2026-0001","severity":"high","state":"fixed","package":"openssl",` +
-				`"version":"3.5.0","fix":["3.5.1"],"purl":"pkg:deb/debian/openssl@3.5.0","type":"deb"}]}`,
+				`"version":"3.5.0","fix":["3.5.1"],"purl":"pkg:deb/debian/openssl@3.5.0","type":"deb","location":"/var/lib/dpkg/status"}]}`,
 		},
 		{
 			name: "scan result of an image of a distribution without advisories",

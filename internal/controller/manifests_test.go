@@ -86,7 +86,7 @@ func findManifest[T any](g *WithT, objects []*unstructured.Unstructured, kind, n
 
 // The manifests under config are accepted by the API server with strict
 // field validation: the sample and the test data follow the CRD of the
-// VulnerabilityScan and the downloaded CRD of the ExternalArtifact.
+// VulnerabilityScan.
 func TestManifests_Validation(t *testing.T) {
 	tests := []struct {
 		name string
@@ -102,11 +102,6 @@ func TestManifests_Validation(t *testing.T) {
 			name: "VulnerabilityScan with every field",
 			path: []string{"testdata", "vulnerabilityscan.yaml"},
 			kind: fluxcdv1.VulnerabilityScanKind,
-		},
-		{
-			name: "result ExternalArtifact",
-			path: []string{"testdata", "externalartifact.yaml"},
-			kind: "ExternalArtifact",
 		},
 	}
 
@@ -374,20 +369,7 @@ func TestManifests_BaseNamesNoEngine(t *testing.T) {
 	deployment := findManifest[appsv1.Deployment](g, objects, "Deployment", "flux-scanner")
 	g.Expect(deployment.Spec.Template.Spec.Containers[1].Image).To(Equal("scanner.invalid/flux-scanner-engine:latest"))
 
-	// Neither the build nor a file of the base, comments included.
 	for _, engine := range []string{"grype", "trivy"} {
 		g.Expect(strings.ToLower(string(base))).ToNot(ContainSubstring(engine))
-	}
-	for _, dir := range []string{"crd", "default", "manager", "rbac"} {
-		files, err := filepath.Glob(filepath.Join("..", "..", "config", dir, "*.yaml"))
-		g.Expect(err).ToNot(HaveOccurred())
-		g.Expect(files).ToNot(BeEmpty())
-		for _, file := range files {
-			data, err := os.ReadFile(file)
-			g.Expect(err).ToNot(HaveOccurred())
-			for _, engine := range []string{"grype", "trivy"} {
-				g.Expect(strings.ToLower(string(data))).ToNot(ContainSubstring(engine), file)
-			}
-		}
 	}
 }

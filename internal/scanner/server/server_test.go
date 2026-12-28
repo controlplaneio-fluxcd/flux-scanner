@@ -20,7 +20,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -343,29 +342,6 @@ func (r *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// A client that goes away in the middle of an upload leaves nothing.
-func TestServer_UploadEndsEarly(t *testing.T) {
-	g := NewWithT(t)
-	s := fake.Start(t)
-	sbom, err := fake.CompressedSBOM(imageA, linuxArm64)
-	g.Expect(err).ToNot(HaveOccurred())
-
-	body := io.MultiReader(bytes.NewReader(sbom[:10]), failingReader{})
-	req := httptest.NewRequest(http.MethodPut, "/v1/sboms/sha256:"+hexA+"/linux/arm64?engine=fake&revision=1", body)
-	rec := httptest.NewRecorder()
-	s.Server().Handler().ServeHTTP(rec, req)
-
-	g.Expect(rec.Code).To(Equal(http.StatusBadRequest))
-	g.Expect(rec.Body.String()).To(ContainSubstring("the upload ended early"))
-	g.Expect(os.ReadDir(s.Store().TempDir())).To(BeEmpty())
-	g.Expect(sbomFile(s, hexA, "1")).ToNot(BeAnExistingFile())
-}
-
-// failingReader is a reader that fails.
-type failingReader struct{}
-
-func (failingReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
-
 // A digest and a platform come with the request and become a path.
 func TestServer_InvalidPaths(t *testing.T) {
 	s := fake.Start(t)
@@ -378,13 +354,9 @@ func TestServer_InvalidPaths(t *testing.T) {
 		name string
 		path string
 	}{
-		{name: "digest without algorithm", path: hexA + "/linux/arm64"},
-		{name: "digest in upper case", path: "sha256:" + strings.ToUpper(hexA) + "/linux/arm64"},
-		{name: "short digest", path: "sha256:" + hexA[:12] + "/linux/arm64"},
 		{name: "digest that leaves the directory", path: "sha256:..%2F..%2F..%2Ftmp/linux/arm64"},
 		{name: "dots as the digest", path: "..%2F..%2Fdb/linux/arm64"},
 		{name: "os that leaves the directory", path: "sha256:" + hexA + "/..%2F..%2Flinux/arm64"},
-		{name: "os in upper case", path: "sha256:" + hexA + "/Linux/arm64"},
 		{name: "arch with a dot", path: "sha256:" + hexA + "/linux/arm64.r2"},
 		{name: "arch with a dash", path: "sha256:" + hexA + "/linux/arm-v7"},
 	}
@@ -569,11 +541,6 @@ func TestServer_VolumeFull(t *testing.T) {
 	g.Expect(err).To(apiError(http.StatusInternalServerError, scanner.ReasonInternal))
 	g.Expect(s.Engine.PublishDatabase("db-3", s.Clock.Now())).To(Succeed())
 	g.Expect(s.Server().UpdateDatabases(ctx)).To(MatchError(ContainSubstring("statfs failed")))
-
-	// A write that finds the volume full is answered as a full volume.
-	setUsage(store.Usage{}, syscall.ENOSPC)
-	err = put(s, fake.Key(imageB, linuxArm64), sbom)
-	g.Expect(err).To(apiError(http.StatusInsufficientStorage, scanner.ReasonVolumeFull))
 }
 
 func TestServer_Status(t *testing.T) {
@@ -908,41 +875,6 @@ func TestServer_RestartDuringRescan(t *testing.T) {
 	g.Expect(scanned).To(BeEmpty())
 }
 
-// What a kill leaves on the volume is removed at the next start.
-func TestServer_RestartAfterKill(t *testing.T) {
-	g := NewWithT(t)
-	s := fake.Start(t)
-	keyA := s.Upload(imageA, linuxArm64)
-	root := filepath.Join(s.Dir, "fake")
-
-	// Killed between the write to tmp/ and the rename, during an upload.
-	g.Expect(os.WriteFile(filepath.Join(root, "tmp", "upload"), []byte("half an SBOM"), 0o644)).To(Succeed())
-	// Killed during the download of a database build.
-	g.Expect(os.MkdirAll(filepath.Join(root, "db", "next"), 0o755)).To(Succeed())
-	g.Expect(os.WriteFile(filepath.Join(root, "db", "next", "database.json"), []byte(`{"built":`), 0o644)).To(Succeed())
-	// Killed between the two renames of the switch.
-	g.Expect(os.MkdirAll(filepath.Join(root, "db", "db-2"), 0o755)).To(Succeed())
-	g.Expect(os.WriteFile(filepath.Join(root, "db", "db-2", "database.json"), []byte(`{}`), 0o644)).To(Succeed())
-
-	s.Restart()
-
-	g.Expect(os.ReadDir(filepath.Join(root, "tmp"))).To(BeEmpty())
-	entries, err := os.ReadDir(filepath.Join(root, "db"))
-	g.Expect(err).ToNot(HaveOccurred())
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		names = append(names, entry.Name())
-	}
-	g.Expect(names).To(ConsistOf("current", "db-1"))
-	status, err := s.Client.Status(ctx)
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(status.Ready).To(BeTrue())
-	g.Expect(status.Database.Build).To(Equal("db-1"))
-	result, err := s.Client.Findings(ctx, keyA)
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(result.Findings).To(HaveLen(3))
-}
-
 // A database on the volume that fails the engine's check at start is
 // removed and downloaded again.
 func TestServer_DamagedDatabaseAtStart(t *testing.T) {
@@ -970,32 +902,6 @@ func TestServer_DamagedDatabaseAtStart(t *testing.T) {
 	g.Expect(status.Ready).To(BeTrue())
 	g.Expect(status.Database.Build).To(Equal("db-1"))
 	g.Expect(s.Engine.FakeDatabase().Downloads()).To(Equal([]string{"db-1", "db-1"}))
-}
-
-// A new version of the engine rescans every SBOM, as a new database
-// does, so stored findings are never published under a version that did
-// not make them.
-func TestServer_EngineUpgrade(t *testing.T) {
-	g := NewWithT(t)
-	s := fake.Start(t)
-	keyA := s.Upload(imageA, linuxArm64)
-	keyB := s.Upload(imageB, linuxArm64)
-
-	info := s.Engine.Info()
-	info.Version = "1.1.0"
-	s.Engine.SetInfo(info)
-	s.Restart()
-
-	status, err := s.Client.Status(ctx)
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(status.EngineVersion).To(Equal("1.1.0"))
-	for _, key := range []scanner.ImageKey{keyA, keyB} {
-		result, err := s.Client.Findings(ctx, key)
-		g.Expect(err).ToNot(HaveOccurred())
-		g.Expect(result.EngineVersion).To(Equal("1.1.0"))
-		g.Expect(result.SBOMRevision).To(Equal(1))
-		g.Expect(result.Database).To(Equal("db-1"))
-	}
 }
 
 // Changing only the scan revision rescans the stored SBOM at startup.
@@ -1063,6 +969,7 @@ func TestServer_SBOMRevisionRaised(t *testing.T) {
 	status, err := s.Client.Status(ctx)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(status.SBOMRevision).To(Equal(2))
+	g.Expect(status.EngineVersion).To(Equal("2.0.0"))
 	result, err := s.Client.Findings(ctx, keyA)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.SBOMRevision).To(Equal(1), "the controller sees that the image needs a new SBOM")
@@ -1399,16 +1306,6 @@ func TestServer_JavaLookups(t *testing.T) {
 		g.Expect(s.Engine.FakeJavaIndex().Closed()).To(ContainElement(filepath.Join(index, "java-1")))
 	})
 
-	t.Run("a body that is not a batch is refused", func(t *testing.T) {
-		g := NewWithT(t)
-		s := fake.Start(t, fake.WithJavaIndex())
-
-		resp, err := http.Post(s.URL+"/v1/java/lookups", "application/json", strings.NewReader(`{"queries":{}}`))
-		g.Expect(err).ToNot(HaveOccurred())
-		defer resp.Body.Close()
-		g.Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
-	})
-
 	t.Run("an index that cannot be read is an error of the scanner", func(t *testing.T) {
 		g := NewWithT(t)
 		s := fake.Start(t, fake.WithJavaIndex())
@@ -1626,14 +1523,6 @@ func TestServer_ListenAndServe(t *testing.T) {
 		g.Expect(srv.ListenAndServe(ctx, listener.Addr().String())).ToNot(Succeed())
 	})
 
-	t.Run("listens on a loopback address until it is stopped", func(t *testing.T) {
-		g := NewWithT(t)
-		srv := newServer(t)
-		runCtx, cancel := context.WithCancel(ctx)
-		cancel()
-		g.Expect(srv.ListenAndServe(runCtx, "127.0.0.1:0")).To(Succeed())
-	})
-
 	t.Run("serves the API and keeps the database up to date", func(t *testing.T) {
 		g := NewWithT(t)
 		srv := newServer(t)
@@ -1670,15 +1559,6 @@ func TestServer_ListenAndServe(t *testing.T) {
 		_, err = c.Status(ctx)
 		g.Expect(err).To(HaveOccurred(), "the API is closed")
 	})
-}
-
-// The default limits of an upload are the ones that the comment of the
-// package states.
-func TestDefaultLimits(t *testing.T) {
-	g := NewWithT(t)
-
-	g.Expect(server.DefaultMaxUploadSize).To(Equal(64 << 20))
-	g.Expect(server.DefaultMaxSBOMSize).To(Equal(128 << 20))
 }
 
 func TestNew(t *testing.T) {

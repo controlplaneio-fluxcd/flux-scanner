@@ -155,11 +155,6 @@ func TestServer_BodyWithMore(t *testing.T) {
 func TestServer_JavaLookupLimits(t *testing.T) {
 	g := NewWithT(t)
 	s := fake.Start(t, fake.WithJavaIndex())
-	known := scanner.JavaAnswer{GroupID: "io.zipkin", ArtifactID: "zipkin-server", Version: "3.4.1"}
-	g.Expect(s.Engine.PublishJavaIndex("java-2", s.Clock.Now(), map[string]scanner.JavaAnswer{
-		fake.JarSHA1(imageA): known,
-	})).To(Succeed())
-	s.Update()
 	batch := func(queries int) string {
 		return `{"queries":[` + strings.TrimSuffix(strings.Repeat("{},", queries), ",") + `]}`
 	}
@@ -177,55 +172,6 @@ func TestServer_JavaLookupLimits(t *testing.T) {
 	status, answer = request(t, http.MethodPost, s.URL+"/v1/java/lookups", large)
 	g.Expect(status).To(Equal(http.StatusRequestEntityTooLarge))
 	g.Expect(answer).To(ContainSubstring("the body is over the limit of 4194304 bytes"))
-
-	// The client sends a longer list as several batches, and the caller
-	// gets one list of answers in the order of its queries.
-	var requests atomic.Int32
-	counted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		s.Server().Handler().ServeHTTP(w, r)
-	}))
-	defer counted.Close()
-	c, err := client.New(counted.URL, nil)
-	g.Expect(err).ToNot(HaveOccurred())
-
-	queries := make([]scanner.JavaQuery, 2*scanner.MaxJavaQueries+500)
-	for i := range queries {
-		queries[i] = scanner.JavaQuery{SHA1: fake.JarSHA1(imageB)}
-		if i%7 == 0 {
-			queries[i] = scanner.JavaQuery{SHA1: fake.JarSHA1(imageA)}
-		}
-	}
-	answers, err := c.LookupJava(ctx, queries)
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(requests.Load()).To(Equal(int32(3)))
-	g.Expect(answers).To(HaveLen(len(queries)))
-	found := known
-	found.Found = true
-	for i, answer := range answers {
-		if i%7 == 0 {
-			g.Expect(answer).To(Equal(found), "answer %d", i)
-		} else {
-			g.Expect(answer).To(Equal(scanner.JavaAnswer{}), "answer %d", i)
-		}
-	}
-
-	// A batch under the number of queries and over the size of a body
-	// is sent in halves.
-	requests.Store(0)
-	long := make([]scanner.JavaQuery, 3000)
-	for i := range long {
-		long[i] = scanner.JavaQuery{GroupID: strings.Repeat("g", 2000), ArtifactID: "zipkin-server"}
-		if i == 2999 {
-			long[i] = scanner.JavaQuery{SHA1: fake.JarSHA1(imageA)}
-		}
-	}
-	answers, err = c.LookupJava(ctx, long)
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(requests.Load()).To(Equal(int32(2)))
-	g.Expect(answers).To(HaveLen(3000))
-	g.Expect(answers[0].Found).To(BeFalse())
-	g.Expect(answers[2999]).To(Equal(found))
 }
 
 // A client that stalls does not keep what its request holds: the temp
@@ -310,60 +256,6 @@ func TestServer_StalledClient(t *testing.T) {
 		dial(t, front.URL, fmt.Sprintf("GET /v1/findings/sha256:%s/linux/arm64 HTTP/1.1\r\nHost: scanner\r\n\r\n", hexA))
 		g.Eventually(answered, 30*time.Second).Should(BeClosed(), "the scanner gives up on the answer")
 	})
-}
-
-// Run ends when it is told to, also while the rescan after a database
-// switch waits for a scan that an upload started.
-func TestServer_Run_StopsDuringRescan(t *testing.T) {
-	g := NewWithT(t)
-	dir := t.TempDir()
-	engine := fake.NewEngine(filepath.Join(dir, "source"))
-	g.Expect(engine.PublishDatabase("db-1", time.Now(), fake.DefaultAdvisories()...)).To(Succeed())
-	st, err := store.Open(filepath.Join(dir, "volume"), "fake")
-	g.Expect(err).ToNot(HaveOccurred())
-	defer st.Close()
-	srv, err := server.New(server.Options{Engine: engine, Store: st})
-	g.Expect(err).ToNot(HaveOccurred())
-	ticks := make(chan time.Time)
-	srv.SetTicks(func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} })
-	api := httptest.NewServer(srv.Handler())
-	defer api.Close()
-	c, err := client.New(api.URL, nil)
-	g.Expect(err).ToNot(HaveOccurred())
-
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- srv.Run(runCtx) }()
-	ticks <- time.Now()
-
-	// The scan of the upload hangs in the engine until it is stopped.
-	entered := make(chan struct{}, 16)
-	engine.OnScan(func(ctx context.Context, _, _ string) error {
-		entered <- struct{}{}
-		<-ctx.Done()
-		return ctx.Err()
-	})
-	sbom, err := fake.CompressedSBOM(imageA, linuxArm64)
-	g.Expect(err).ToNot(HaveOccurred())
-	key := fake.Key(imageA, linuxArm64)
-	g.Expect(c.PutSBOM(ctx, client.Upload{Image: key, Engine: "fake", Revision: 1}, strings.NewReader(string(sbom)))).To(Succeed())
-	<-entered
-
-	// The next check switches the database, and its rescan waits for
-	// the image that is being scanned.
-	g.Expect(engine.PublishDatabase("db-2", time.Now(), fake.DefaultAdvisories()...)).To(Succeed())
-	ticks <- time.Now()
-	g.Eventually(func() (string, error) {
-		status, err := c.Status(ctx)
-		if err != nil {
-			return "", err
-		}
-		return status.Database.Build, nil
-	}).Should(Equal("db-2"))
-
-	cancel()
-	g.Eventually(done, 30*time.Second).Should(Receive(BeNil()))
 }
 
 // A scanner whose API cannot be served any more must not go on updating

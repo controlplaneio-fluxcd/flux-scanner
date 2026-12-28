@@ -930,34 +930,3 @@ func clearBucket(t *testing.T, dir, bucket string) {
 		t.Fatal(err)
 	}
 }
-
-// emptyDatabase removes every bucket from the test database in dir, with
-// a bolt handle of its own.
-func emptyDatabase(t *testing.T, dir string) {
-	t.Helper()
-	db, err := bolt.Open(trivydb.Path(dir), 0o600, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = db.Update(func(tx *bolt.Tx) error {
-		var buckets [][]byte
-		if err := tx.ForEach(func(name []byte, _ *bolt.Bucket) error {
-			buckets = append(buckets, slices.Clone(name))
-			return nil
-		}); err != nil {
-			return err
-		}
-		for _, bucket := range buckets {
-			if err := tx.DeleteBucket(bucket); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-}

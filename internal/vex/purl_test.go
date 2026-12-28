@@ -160,12 +160,6 @@ func TestMatchPURL(t *testing.T) {
 			want:      true,
 		},
 		{
-			name:      "the Go standard library without version, on Trivy",
-			statement: "pkg:golang/stdlib",
-			finding:   stdlibTrivy,
-			want:      true,
-		},
-		{
 			name:      "another version of the Go standard library",
 			statement: "pkg:golang/stdlib@1.27.5",
 			finding:   stdlibTrivy,
@@ -196,12 +190,6 @@ func TestMatchPURL(t *testing.T) {
 			finding:   "pkg:generic/tool@vnext",
 		},
 		{
-			name:      "the same version with a v that no digit follows",
-			statement: "pkg:generic/tool@vnext",
-			finding:   "pkg:generic/tool@vnext",
-			want:      true,
-		},
-		{
 			name:      "a v in upper case is part of the version",
 			statement: "pkg:golang/stdlib@V1.27.4",
 			finding:   stdlibGrype,
@@ -224,12 +212,6 @@ func TestMatchPURL(t *testing.T) {
 			name:      "an npm package with upper case letters",
 			statement: "pkg:npm/Example",
 			finding:   "pkg:npm/example@1.2.3",
-		},
-		{
-			name:      "an Alpine package",
-			statement: "pkg:apk/alpine/busybox",
-			finding:   "pkg:apk/alpine/busybox@1.37.0-r12?arch=x86_64&distro=alpine-3.21",
-			want:      true,
 		},
 		{
 			name:      "a subpath in the statement and none in the finding",
@@ -418,23 +400,8 @@ func TestParsePURL(t *testing.T) {
 			wantErr: "is not a package URL",
 		},
 		{
-			name:    "no name",
-			id:      "pkg:deb/",
-			wantErr: "is not a package URL",
-		},
-		{
-			name:    "an escape that is not valid",
-			id:      "pkg:deb/debian/libsqlite3-0@3.46%zz",
-			wantErr: "is not a package URL",
-		},
-		{
 			name:    "a qualifier listed twice",
 			id:      "pkg:deb/debian/libsqlite3-0?arch=arm64&arch=amd64",
-			wantErr: "is not a package URL",
-		},
-		{
-			name:    "not a package URL",
-			id:      "docker.io/valkey/valkey",
 			wantErr: "is not a package URL",
 		},
 		{

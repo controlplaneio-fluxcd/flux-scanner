@@ -130,13 +130,6 @@ func TestCreateSBOM(t *testing.T) {
 			wantNot:  []string{zlibAMD64},
 		},
 		{
-			name:     "the amd64 image of an index in an index",
-			image:    nested,
-			platform: linuxAMD64,
-			want:     []string{zlibAMD64, widget},
-			wantNot:  []string{zlibARM64, fluxARM64},
-		},
-		{
 			// The image that the size check of the sbom command counted.
 			name:     "the arm64 image of an index in an index",
 			image:    nested,

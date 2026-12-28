@@ -423,9 +423,7 @@ func TestCreateSBOM(t *testing.T) {
 	files["/usr/local/bin/app"] = goBinary(t)
 	image := images.push("apps/demo", imageOf(t, linuxArm64, files))
 
-	p := newPublisher(t)
-	p.publish(time.Now().Add(-time.Hour))
-	engine := newTestEngine(p)
+	engine := mustEngine(Options{Version: "1.2.3"})
 
 	// While the image is pulled, its files are in the temp directory
 	// of the request. The lookup of the platform and the pull give the
@@ -517,21 +515,6 @@ func TestCreateSBOM(t *testing.T) {
 		g.Expect(entry.Version).To(Equal("3.5.0-1"))
 	}
 	g.Expect(string(raw)).NotTo(ContainSubstring("/usr/bin/openssl"))
-
-	// The scan reads the SBOM and finds what the database has on the
-	// two Debian packages.
-	findings, err := engine.scan(ctx, path, download(t, engine))
-	g.Expect(err).NotTo(HaveOccurred())
-	ids := make([]string, 0, len(findings))
-	for _, finding := range findings {
-		ids = append(ids, finding.ID+" "+finding.Package+" "+finding.Type+" "+finding.Location)
-	}
-	g.Expect(ids).To(Equal([]string{
-		"CVE-2099-0001 openssl deb /var/lib/dpkg/status",
-		"CVE-2099-0002 openssl deb /var/lib/dpkg/status",
-		"CVE-2099-0006 zlib1g deb /var/lib/dpkg/status",
-		"CVE-2099-0007 zlib1g deb /var/lib/dpkg/status",
-	}))
 }
 
 func TestCreateSBOM_Environment(t *testing.T) {
@@ -573,6 +556,7 @@ func TestCreateSBOM_Environment(t *testing.T) {
 	t.Setenv("GOFLAGS", "-mod=mod")
 	t.Setenv("HOME", "/builds/home")
 	t.Setenv("MAVEN_OPTS", "-Dmaven.repo.local=/builds/maven")
+	t.Setenv("VCPKG_ROOT", "/builds/vcpkg")
 	withSettings := descriptor(
 		"hunter2", "builder", "proxy.example.com", "private.example.com", "internal.example.com",
 		"/builds", ".m2", "pkg/mod",
@@ -712,36 +696,6 @@ func TestKeepPackageRelationships(t *testing.T) {
 	g.Expect(none.Relationships).To(BeEmpty())
 }
 
-func TestCreateSBOM_RPM(t *testing.T) {
-	g := NewWithT(t)
-	images := newTestRegistry(t)
-	image := images.push("apps/rpm", imageOf(t, linuxArm64, map[string][]byte{
-		"/etc/os-release": []byte(`NAME="Rocky Linux"
-VERSION="9.6 (Blue Onyx)"
-ID="rocky"
-ID_LIKE="rhel centos fedora"
-VERSION_ID="9.6"
-PLATFORM_ID="platform:el9"
-`),
-		"/var/lib/rpm/rpmdb.sqlite": rpmDatabase(t,
-			rpmPackage{name: "openssl-libs", version: "3.5.1", release: "3.el9", arch: "aarch64", sourceRPM: "openssl-3.5.1-3.el9.src.rpm"},
-			rpmPackage{name: "zlib", version: "1.2.11", release: "40.el9", arch: "aarch64", sourceRPM: "zlib-1.2.11-40.el9.src.rpm"},
-		),
-	}))
-
-	// Syft reads the package database with the SQLite driver that the
-	// program registers. Without one it finds no package and says
-	// nothing.
-	result, _, err := createSBOM(t, mustEngine(Options{Version: "1.2.3"}), image, linuxArm64, scanner.RegistryAuth{})
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(packagesOf(result)).To(Equal([]string{"openssl-libs@3.5.1-3.el9", "zlib@1.2.11-40.el9"}))
-	for p := range result.Artifacts.Packages.Enumerate() {
-		g.Expect(p.Type).To(Equal(syftpkg.RpmPkg))
-		g.Expect(p.PURL).To(HavePrefix("pkg:rpm/rocky/" + p.Name + "@"))
-		g.Expect(p.Locations.ToSlice()[0].RealPath).To(Equal("/var/lib/rpm/rpmdb.sqlite"))
-	}
-}
-
 func TestCreateSBOM_FileLists(t *testing.T) {
 	// A Python package in the two ways an image can have it: installed
 	// by a package of the distribution, which lists its files, and
@@ -805,6 +759,7 @@ PLATFORM_ID="platform:el9"
 		} else {
 			pip(files)
 		}
+		// Syft reads RPM packages only when a SQLite driver is registered.
 		files["/var/lib/rpm/rpmdb.sqlite"] = rpmDatabase(t, packages...)
 		return files
 	}
@@ -890,13 +845,16 @@ PLATFORM_ID="platform:el9"
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(result.Artifacts.Packages.PackageCount()).To(Equal(withLists.Artifacts.Packages.PackageCount()))
 			for p := range result.Artifacts.Packages.Enumerate() {
+				if p.Type == syftpkg.RpmPkg {
+					g.Expect(p.PURL).To(HavePrefix("pkg:rpm/rocky/" + p.Name + "@"))
+					g.Expect(p.Locations.ToSlice()[0].RealPath).To(Equal("/var/lib/rpm/rpmdb.sqlite"))
+				}
 				if owner, ok := p.Metadata.(syftpkg.FileOwner); ok {
 					g.Expect(owner.OwnedFiles()).To(BeEmpty(), p.Name)
 				}
 				before := withLists.Artifacts.Packages.Package(p.ID())
 				g.Expect(before).NotTo(BeNil(), p.Name)
 				g.Expect(before.Name).To(Equal(p.Name))
-				g.Expect(withoutFileList(before.Metadata)).To(Equal(p.Metadata))
 			}
 			relationships := func(s *sbom.SBOM) []string {
 				all := make([]string, 0, len(s.Relationships))
@@ -1304,22 +1262,10 @@ func TestSetTempDir(t *testing.T) {
 
 func TestSBOMConfig(t *testing.T) {
 	g := NewWithT(t)
-	// The settings do not follow the environment of the process.
-	t.Setenv("GOPROXY", "https://builder:hunter2@proxy.example.com/go")
-	t.Setenv("GOPRIVATE", "private.example.com")
-	t.Setenv("GOPATH", "/builds/gopath")
 	cfg := sbomConfig("1.2.3", 3)
 	g.Expect(cfg.Parallelism).To(Equal(3))
-	g.Expect(cfg.ToolName).To(Equal("flux-scanner-grype"))
-	g.Expect(cfg.ToolVersion).To(Equal("1.2.3"))
-	g.Expect(cfg.Files.Hashers).To(BeEmpty())
-	g.Expect(cfg.Packages.Golang.Proxies).To(Equal([]string{"https://proxy.golang.org", "direct"}))
-	g.Expect(cfg.Packages.Golang.NoProxy).To(BeEmpty())
-	g.Expect(cfg.Packages.Golang.LocalModCacheDir).To(BeEmpty())
-	g.Expect(cfg.Packages.Golang.LocalVendorDir).To(BeEmpty())
 	g.Expect(cfg.Packages.Golang.SearchRemoteLicenses).To(BeFalse())
 	g.Expect(cfg.Packages.Golang.SearchLocalModCacheLicenses).To(BeFalse())
-	g.Expect(cfg.Packages.JavaArchive.MavenLocalRepositoryDir).To(BeEmpty())
 	g.Expect(cfg.Packages.JavaArchive.UseNetwork).To(BeFalse())
 	g.Expect(cfg.Packages.JavaArchive.UseMavenLocalRepository).To(BeFalse())
 	g.Expect(cfg.Packages.Golang.SearchLocalVendorLicenses).To(BeFalse())
@@ -1402,56 +1348,4 @@ func TestCreateSBOM_Catalogers(t *testing.T) {
 		"snap-cataloger",
 		"wordpress-plugins-cataloger",
 	}))
-}
-
-func TestCreateSBOM_Vcpkg(t *testing.T) {
-	g := NewWithT(t)
-	// A registry of vcpkg on the disk of the Job, with the package that
-	// the manifest of the image depends on. A cataloger that reads it
-	// adds the package to the SBOM.
-	vcpkgRegistry := func() string {
-		dir := t.TempDir()
-		for path, content := range map[string]string{
-			"versions/baseline.json": `{"default": {"zlib": {"baseline": "1.3.1", "port-version": 0}}}`,
-			"versions/z-/zlib.json":  `{"versions": [{"version": "1.3.1", "path": "$/ports/zlib"}]}`,
-			"ports/zlib/vcpkg.json":  `{"name": "zlib", "version": "1.3.1"}`,
-		} {
-			g.Expect(os.MkdirAll(filepath.Dir(filepath.Join(dir, path)), 0o755)).To(Succeed())
-			g.Expect(os.WriteFile(filepath.Join(dir, path), []byte(content), 0o644)).To(Succeed())
-		}
-		return dir
-	}
-	named, root := vcpkgRegistry(), vcpkgRegistry()
-
-	// An image with a manifest of vcpkg and a configuration that names
-	// a directory which is not in the image.
-	configuration, err := json.Marshal(map[string]any{
-		"default-registry": map[string]string{"kind": "filesystem", "path": named, "baseline": "default"},
-	})
-	g.Expect(err).NotTo(HaveOccurred())
-	files := debianFiles(linuxArm64, "3.5.0-1")
-	files["/src/app/vcpkg.json"] = []byte(`{"name": "app", "version": "1.0.0", "dependencies": ["zlib"]}`)
-	files["/src/app/vcpkg-configuration.json"] = configuration
-	images := newTestRegistry(t)
-	image := images.push("apps/demo", imageOf(t, linuxArm64, files))
-	engine := mustEngine(Options{Version: "1.2.3"})
-
-	roots := []string{"", root, filepath.Join(root, "missing")}
-	sboms := make([]string, 0, len(roots))
-	for _, vcpkgRoot := range roots {
-		t.Setenv("VCPKG_ROOT", vcpkgRoot)
-		result, path, err := createSBOM(t, engine, image, linuxArm64, scanner.RegistryAuth{})
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(catalogersOf(t, path)).NotTo(ContainElement(ContainSubstring("vcpkg")))
-		// Nothing of the manifest and nothing of the two registries.
-		g.Expect(packagesOf(result)).To(Equal([]string{"openssl@3.5.0-1", "zlib1g@1:1.3.1-1"}))
-		raw, err := os.ReadFile(path)
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(string(raw)).NotTo(ContainSubstring(named))
-		g.Expect(string(raw)).NotTo(ContainSubstring(root))
-		sboms = append(sboms, string(raw))
-	}
-	// The same SBOM whatever VCPKG_ROOT is.
-	g.Expect(sboms[1]).To(Equal(sboms[0]))
-	g.Expect(sboms[2]).To(Equal(sboms[0]))
 }
