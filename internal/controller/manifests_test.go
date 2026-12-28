@@ -53,15 +53,31 @@ func readManifests(g *WithT, data []byte) []*unstructured.Unstructured {
 	}
 }
 
-// kustomizeBuild builds a directory under config with the kustomize of
-// the Makefile, whose path 'make test' gives in KUSTOMIZE. The test is
-// skipped without it.
+// trackManifestInputs reads the files used by make or kustomize because the
+// Go test cache does not track files opened by child processes.
+func trackManifestInputs(g *WithT, paths ...string) {
+	for _, path := range paths {
+		err := filepath.WalkDir(filepath.Join("..", "..", path), func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			_, err = os.ReadFile(path)
+			return err
+		})
+		g.Expect(err).ToNot(HaveOccurred())
+	}
+}
+
+// kustomizeBuild tracks the inputs under config and builds the given directory
+// with the kustomize that 'make test' gives in KUSTOMIZE. The test is skipped
+// without it.
 func kustomizeBuild(t *testing.T, g *WithT, dir string) []byte {
 	t.Helper()
 	kustomize := os.Getenv("KUSTOMIZE")
 	if kustomize == "" {
 		t.Skip("KUSTOMIZE is not set: run the test with 'make test'")
 	}
+	trackManifestInputs(g, "config")
 	cmd := exec.Command(kustomize, "build", filepath.Join("..", "..", "config", dir))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -130,12 +146,11 @@ func TestManifests_Validation(t *testing.T) {
 	}
 }
 
-// The install has one overlay per engine, which sets the image of the
-// scanner, and a base that names no engine. Each overlay builds with a
-// plain 'kustomize build', has what the SBOM Jobs need, and agrees with
-// the names that the controller uses. Its probes run the scanner image's
-// entrypoint. The archive port has its own ingress rule and the two containers
-// mount separate directories of the claim.
+// Each overlay in config/install selects a scanner for the engine-neutral
+// base. A plain 'kustomize build' names the local :devel images, has what
+// the SBOM Jobs need, and agrees with the names that the controller uses.
+// The probes run the scanner image's entrypoint. The archive port has its
+// own ingress rule and the two containers mount separate directories of the claim.
 func TestManifests_Overlays(t *testing.T) {
 	tests := []struct {
 		engine      string
@@ -144,12 +159,12 @@ func TestManifests_Overlays(t *testing.T) {
 	}{
 		{
 			engine:      "grype",
-			wantImage:   "ghcr.io/controlplaneio-fluxcd/flux-scanner-grype:latest",
+			wantImage:   "flux-scanner-grype:devel",
 			wantStorage: "30Gi",
 		},
 		{
 			engine:      "trivy",
-			wantImage:   "ghcr.io/controlplaneio-fluxcd/flux-scanner-trivy:latest",
+			wantImage:   "flux-scanner-trivy:devel",
 			wantStorage: "30Gi",
 		},
 	}
@@ -162,7 +177,7 @@ func TestManifests_Overlays(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 
-			objects := readManifests(g, kustomizeBuild(t, g, tt.engine))
+			objects := readManifests(g, kustomizeBuild(t, g, filepath.Join("install", tt.engine)))
 
 			// The namespace is not created, and everything that has a
 			// namespace is in the one of Flux.
@@ -183,6 +198,7 @@ func TestManifests_Overlays(t *testing.T) {
 			g.Expect(pod.Containers).To(HaveLen(2))
 			manager, scannerContainer := pod.Containers[0], pod.Containers[1]
 			g.Expect(manager.Name).To(Equal("manager"))
+			g.Expect(manager.Image).To(Equal("flux-scanner:devel"))
 			g.Expect(scannerContainer.Name).To(Equal(ScannerContainerName))
 			g.Expect(scannerContainer.Image).To(Equal(tt.wantImage))
 			g.Expect(scannerContainer.Args).To(Equal([]string{"serve"}))
@@ -359,15 +375,44 @@ func TestManifests_Overlays(t *testing.T) {
 	}
 }
 
+// The release artifact has an install for each engine. Both containers in
+// each install use the release registry and version, with no :devel tag left.
+func TestManifests_Release(t *testing.T) {
+	kustomize := os.Getenv("KUSTOMIZE")
+	if kustomize == "" {
+		t.Skip("KUSTOMIZE is not set: run the test with 'make test'")
+	}
+	g := NewWithT(t)
+	trackManifestInputs(g, "Makefile", "config")
+	bin := t.TempDir()
+	const version = "v0.0.0-rc.1"
+	cmd := exec.Command("make", "build-manifests", "VERSION="+version, "LOCALBIN="+bin, "KUSTOMIZE="+kustomize)
+	cmd.Dir = filepath.Join("..", "..")
+	out, err := cmd.CombinedOutput()
+	g.Expect(err).ToNot(HaveOccurred(), string(out))
+
+	for _, engine := range []string{"grype", "trivy"} {
+		data, err := os.ReadFile(filepath.Join(bin, "manifests", engine, "install.yaml"))
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(string(data)).ToNot(ContainSubstring(":devel"))
+		deployment := findManifest[appsv1.Deployment](g, readManifests(g, data), "Deployment", "flux-scanner")
+		containers := deployment.Spec.Template.Spec.Containers
+		g.Expect(containers).To(HaveLen(2))
+		const image = "ghcr.io/controlplaneio-fluxcd/flux-scanner"
+		g.Expect(containers[0].Image).To(Equal(image + ":" + version))
+		g.Expect(containers[1].Image).To(Equal(image + "-" + engine + ":" + version))
+	}
+}
+
 // The base of the install names no engine: it deploys the controller with
-// a scanner image that no registry has, which an overlay replaces.
+// a :devel placeholder that no registry has, which an overlay replaces.
 func TestManifests_BaseNamesNoEngine(t *testing.T) {
 	g := NewWithT(t)
 
 	base := kustomizeBuild(t, g, "default")
 	objects := readManifests(g, base)
 	deployment := findManifest[appsv1.Deployment](g, objects, "Deployment", "flux-scanner")
-	g.Expect(deployment.Spec.Template.Spec.Containers[1].Image).To(Equal("scanner.invalid/flux-scanner-engine:latest"))
+	g.Expect(deployment.Spec.Template.Spec.Containers[1].Image).To(Equal("scanner.invalid/flux-scanner-engine:devel"))
 
 	for _, engine := range []string{"grype", "trivy"} {
 		g.Expect(strings.ToLower(string(base))).ToNot(ContainSubstring(engine))

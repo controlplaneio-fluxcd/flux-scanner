@@ -83,8 +83,9 @@ The controller and the scanner work together as follows:
 │   ├── manager/      # Deployment of the controller and its scanner, with their volume,
 │   │                 # Service, NetworkPolicy and service accounts
 │   ├── default/      # Kustomize base of all of the above, which names no engine
-│   ├── grype/        # Overlay that deploys the base with the Grype scanner
-│   ├── trivy/        # Overlay that deploys the base with the Trivy scanner
+│   ├── install/
+│   │   ├── grype/    # Overlay that deploys the base with the Grype scanner
+│   │   └── trivy/    # Overlay that deploys the base with the Trivy scanner
 │   ├── samples/      # Example VulnerabilityScan
 │   └── testdata/     # Manifests used by the tests
 ├── docs/
@@ -257,7 +258,9 @@ so that the scratch code in it stays out of the main module.
   (`ScannerCheck`).
 - The manifests of `config/crd`, `config/rbac`, `config/manager` and
   `config/default` name no engine. What differs between the engines is in
-  `config/grype` and `config/trivy`.
+  `config/install/grype` and `config/install/trivy`. Each overlay replaces
+  the scanner placeholder and renders `flux-scanner:devel` and
+  `flux-scanner-<engine>:devel`, without a registry.
 - The root module imports no engine library (Grype, Syft, Trivy). An engine
   is linked into its scanner program only, behind the `scanner.Engine`
   interface.
@@ -592,9 +595,9 @@ so that the scratch code in it stays out of the main module.
 - Keep the example in `config/samples/` and the examples in the docs valid.
   `TestManifests_Validation` creates the example of `config/samples/` and the
   manifests of `config/testdata/` on the API server. `TestManifests_Overlays`
-  builds `config/grype` and `config/trivy` with kustomize and checks them
-  against the API server and against the names that the controller uses. The
-  examples in the docs are not tested.
+  builds `config/install/grype` and `config/install/trivy` with kustomize
+  and checks them against the API server and against the names that the
+  controller uses. The examples in the docs are not tested.
 - A change to a condition, a reason, the sentence of a failed image or to
   what starts a reconciliation updates `docs/api/v1/vulnerabilityscan.md` in
   the same pull request.
@@ -612,6 +615,10 @@ into `bin/` and stamps `main.VERSION`.
 - Run `make lint` after completing a task and fix lint errors
 - Run `make fix` to apply the `go fix` modernizers
 - Run `make build` to build `./bin/flux-scanner`
+- Run `make build-manifests VERSION=<version>` to write `grype/install.yaml`
+  and `trivy/install.yaml` under `bin/manifests`. The build sets the registry
+  to `ghcr.io/controlplaneio-fluxcd` and the tag to `<version>` for both
+  images without editing the overlays.
 - Run `make grype-test` to execute the tests of the Grype scanner, it runs
   `grype-tidy`, `grype-fmt` and `grype-vet` first
     - Single test: `make grype-test GO_TEST_ARGS="-run TestScan"`
@@ -628,16 +635,19 @@ into `bin/` and stamps `main.VERSION`.
   scanner, with the root of the repository as the build context
 - Run `make run SCANNER=grype` or `make run SCANNER=trivy` to run the controller
   against the cluster in the current kubeconfig. It needs a scanner on
-  `127.0.0.1:9090`, and `SCANNER` names the image of the SBOM Jobs. The Jobs
-  upload to the `flux-scanner` Service of the cluster unless
+  `127.0.0.1:9090`. The SBOM Jobs use `flux-scanner-$(SCANNER):devel`
+  unless `SCANNER_IMG` is set. They upload to the `flux-scanner` Service unless
   `UPLOAD_ADV_ADDR=<host>:9292` names an address of the machine that the pods
   of the cluster reach.
-- Run `make docker-build` to build the container image
-- Run `make kind-load` to build the image and load it into a local kind cluster
+- Run `make docker-build` to build the controller image (`IMG`, default `flux-scanner:devel`)
+- Run `make kind-load KIND_CLUSTER=<name>` to build and load the controller and both scanner images into a named local kind cluster.
 - Run `make install` to apply the CRD, and `make deploy SCANNER=grype` or
   `make deploy SCANNER=trivy` to apply the CRD, the RBAC, the controller and
-  its scanner with kustomize. The `flux-system` namespace must exist.
-  `make undeploy` takes the same `SCANNER`.
+  its scanner from `config/install/grype` or `config/install/trivy`. Deploy
+  uses the local `:devel` images by default; set `IMG` and `SCANNER_IMG` to
+  override them. It then restarts the Deployment, so that an image loaded again
+  under the same tag is the one that runs. The `flux-system` namespace must
+  exist. `make undeploy` takes the same `SCANNER`.
 
 `make tidy`, `make fmt`, `make vet`, `make fix`, `make test`, `make build`
 and `make lint` are for the root module alone. Each scanner has its own, with
@@ -651,3 +661,14 @@ CI runs `make lint`, `make test` and `make build` in the `controller` job,
 `make trivy-build` in the `scanner-trivy` job. Each fails if the working tree
 has a changed or a new file after that, so run `make test`, `make grype-test`
 and `make trivy-test` before committing.
+
+`.github/workflows/release.yaml` builds each image natively on amd64 and
+arm64 and joins the two builds into one signed index. A dispatch publishes
+the three images and the signed `flux-scanner-manifests` OCI artifact under
+`rc-<short sha>` (eight characters) or the version given. Only the owner
+pushes a release tag (`v*`), which publishes the same images and manifests
+at that version and creates the GitHub release with generated notes.
+The workflow never publishes `latest`. A named version is published once:
+both a dispatch with a version and a tag push stop if any of the three
+image tags already exists. To continue a partial release, use
+"Re-run failed jobs" on the original run.
