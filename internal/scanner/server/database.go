@@ -32,7 +32,8 @@ var (
 // with, and every later build would be refused as older than it.
 const maxBuildAhead = 24 * time.Hour
 
-// database is one database of the engine with its builds on the volume.
+// database is one database of the engine with its builds on the volume
+// and the results of checking them.
 type database struct {
 	// title names the database in logs and errors.
 	title string
@@ -42,6 +43,10 @@ type database struct {
 
 	// builds is its directory on the volume.
 	builds *store.Builds
+
+	// failedChecks remembers downloaded builds that failed their check.
+	// Only the update holding Server.updateMu reads or writes it.
+	failedChecks map[string]failedCheck
 
 	// mu guards the fields below.
 	mu sync.Mutex
@@ -74,6 +79,13 @@ type database struct {
 	released chan struct{}
 }
 
+// failedCheck records why a downloaded build failed its last check. retryAt
+// is zero after the first failure, so the next update can download it again.
+type failedCheck struct {
+	why     string
+	retryAt time.Time
+}
+
 // newDatabase opens the directory of a database on the volume, which
 // removes what a kill during an update left there.
 func newDatabase(title, dir string, source scanner.Database, st *store.Store) (*database, error) {
@@ -85,11 +97,12 @@ func newDatabase(title, dir string, source scanner.Database, st *store.Store) (*
 		return nil, err
 	}
 	return &database{
-		title:    title,
-		source:   source,
-		builds:   builds,
-		readers:  make(map[string]int),
-		released: make(chan struct{}),
+		title:        title,
+		source:       source,
+		builds:       builds,
+		failedChecks: make(map[string]failedCheck),
+		readers:      make(map[string]int),
+		released:     make(chan struct{}),
 	}, nil
 }
 
@@ -294,10 +307,11 @@ func (s *Server) open(ctx context.Context, d *database) error {
 // and switches to it: the build is downloaded into an empty directory,
 // checked, and only then put in use. After a switch of the vulnerability
 // database every stored SBOM is scanned again, and a build that is not in
-// use is removed once nothing reads it. A failed update changes nothing:
-// the build in use stays in use. What an earlier call left undone after a
-// switch, because it was interrupted, is done by the next one. It returns
-// when all of that is done.
+// use is removed once nothing reads it. A build that fails its check does
+// not replace the one in use. The update reports an error if any database
+// fails, including one whose download is held. What an earlier call left
+// undone after a switch, because it was interrupted, is done by the next
+// one. It returns when all of that is done.
 func (s *Server) UpdateDatabases(ctx context.Context) error {
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
@@ -318,7 +332,8 @@ func (s *Server) UpdateDatabases(ctx context.Context) error {
 }
 
 // switchToLatest downloads the newest build of a database, when it is not
-// the one in use, and puts it in use.
+// the one in use, and puts it in use. After two failed checks of a download
+// of the same build, it waits a check interval before downloading it again.
 func (s *Server) switchToLatest(ctx context.Context, d *database) error {
 	if d.currentBuild() == "" {
 		// The build on the volume may not have been opened at start,
@@ -354,6 +369,10 @@ func (s *Server) switchToLatest(ctx context.Context, d *database) error {
 	if latest == refused {
 		return errors.New(refusedWhy)
 	}
+	if failure := d.failedChecks[latest]; !failure.retryAt.IsZero() && s.opts.Now().Before(failure.retryAt) {
+		return fmt.Errorf("build %s failed its check repeatedly: %s; download deferred until %s",
+			latest, failure.why, failure.retryAt.UTC().Format(time.RFC3339))
+	}
 	room, err := s.roomFor(d)
 	if err != nil {
 		return err
@@ -374,10 +393,25 @@ func (s *Server) switchToLatest(ctx context.Context, d *database) error {
 	checkCtx, cancel := context.WithTimeout(ctx, s.opts.DatabaseDownloadTimeout)
 	defer cancel()
 	built, err := s.check(checkCtx, d, next)
+	if err == nil {
+		delete(d.failedChecks, latest)
+	} else if ctx.Err() == nil {
+		failure := failedCheck{why: err.Error()}
+		if _, failed := d.failedChecks[latest]; failed {
+			failure.retryAt = s.opts.Now().Add(s.opts.DatabaseCheckInterval)
+		}
+		d.failedChecks[latest] = failure
+	}
 	// The engine may have opened the build to check it, under a path
 	// that the switch renames.
-	if err := errors.Join(err, d.source.Close(next)); err != nil {
-		return errors.Join(fmt.Errorf("build %s failed its check: %w", latest, err), d.builds.DiscardNext())
+	if err != nil {
+		err = fmt.Errorf("build %s failed its check: %w", latest, err)
+	}
+	if closeErr := d.source.Close(next); closeErr != nil {
+		err = errors.Join(err, fmt.Errorf("failed to close build %s: %w", latest, closeErr))
+	}
+	if err != nil {
+		return errors.Join(err, d.builds.DiscardNext())
 	}
 	if old != "" && built.Before(oldBuilt) {
 		// A publisher that names an older build as its newest has gone

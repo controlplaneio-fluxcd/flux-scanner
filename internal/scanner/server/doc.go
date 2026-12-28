@@ -201,15 +201,18 @@
 //
 // # Databases
 //
-// The scanner asks the engine for the newest build of each of its
-// databases at an interval, two hours unless set. A newer build is
-// downloaded into an empty directory and checked by the engine. The store
+// The scanner asks for the newest build of each database at startup. After
+// a successful update it waits the check interval, two hours unless set.
+// If any database fails, the scanner retries them all. The wait starts
+// at one minute and doubles with each consecutive failure, up to 30 minutes.
+// No wait exceeds the check interval. Each wait starts when the update ends.
+//
+// A newer build is downloaded into an empty directory and checked. The store
 // syncs the tree and puts it in use with one rename. Scans that run finish
 // on the old build, which is removed once nothing reads it. A failed
-// update changes nothing, and
-// a kill at any step leaves the build in use as it was. What follows a
-// switch, the rescan and the removal of the old build, is done by the
-// next check when the one that switched was interrupted.
+// download or check, or a kill before the rename, leaves the build in use
+// as it was. What follows a switch, the rescan and the removal of the old build,
+// is done by the next check when the one that switched was interrupted.
 //
 // A build is told from another by its name, which is the name of its
 // directory. Names that differ only in the case of their letters are two
@@ -220,11 +223,19 @@
 // check, whatever the engine finds: its time cannot be true, and every
 // later build would be refused as older than it.
 //
+// After a downloaded build fails its check, the next update downloads it
+// again. After the second and each later failed check of the same build,
+// the scanner waits a full check interval before downloading it again.
+// Meanwhile it still asks for the newest build at every retry: it reports
+// the error if the build is held and tries a new build at once. A failed
+// download, a check stopped by shutdown and a check of a build already on
+// the volume do not count. The scanner forgets these failures on restart.
+//
 // The engine has two minutes to name the newest build. It has an hour,
 // unless set, to download a build, and that time again to check one: a
-// check reads the whole build. A check that is cut short, as when the
-// pod is stopped while it starts, says nothing about a build: only a
-// build that fails its check is removed.
+// check reads the whole build. If the check of a build on the volume is
+// cut short, as when the pod is stopped while it starts, the build is
+// kept and checked again at the next update or start.
 //
 // A build that a scan or a lookup reads is never removed, and never
 // replaced by a build of the same name: the removal and the switch wait

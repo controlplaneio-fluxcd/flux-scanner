@@ -102,7 +102,7 @@ func TestRun_Usage(t *testing.T) {
 	}{
 		{name: "no command", want: scanner.ExitUsage, wantStderr: "flux-scanner-grype serve [flags]"},
 		{name: "unknown command", args: []string{"scan"}, want: scanner.ExitUsage, wantStderr: `unknown command "scan"`},
-		{name: "help of serve", args: []string{"serve", "--help"}, want: scanner.ExitOK, wantStderr: "--database-check-interval duration"},
+		{name: "help of serve", args: []string{"serve", "--help"}, want: scanner.ExitOK, wantStderr: "successful check for a newer vulnerability database. Failed updates are retried sooner."},
 		{name: "health of a stopped scanner", args: []string{"health", "--addr", strings.TrimPrefix(noDatabase, "http://")}, want: 1, wantStderr: "health: the scanner at "},
 		{name: "unknown flag of serve", args: []string{"serve", "--bogus"}, want: scanner.ExitUsage, wantStderr: "unknown flag: --bogus"},
 		{

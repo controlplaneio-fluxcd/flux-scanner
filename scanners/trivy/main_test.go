@@ -144,7 +144,7 @@ func TestRun(t *testing.T) {
 			name:   "serve help",
 			args:   []string{"serve", "--help"},
 			code:   int(scanner.ExitOK),
-			stderr: "--database-repository",
+			stderr: "successful check for newer databases. Failed updates are retried sooner.",
 		},
 		{
 			name:   "scan without an SBOM",

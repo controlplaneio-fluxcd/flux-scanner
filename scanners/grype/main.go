@@ -95,7 +95,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	common.Bind(flags,
 		"The directory of the scanner on the volume. The engine keeps its files in the grype directory under it.",
-		"The time between two checks for a newer build of the vulnerability database.",
+		"The wait after a successful check for a newer vulnerability database. Failed updates are retried sooner.",
 		"The number of scans that run at once. Zero means the number of CPUs of the container.")
 	flags.StringVar(&databaseURL, "database-url", DefaultDatabaseURL,
 		"The URL of the listing of the vulnerability database: a latest.json file, or the URL that holds v6/latest.json.")

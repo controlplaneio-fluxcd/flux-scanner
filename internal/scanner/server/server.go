@@ -32,8 +32,8 @@ const (
 	// after the last list of images in use that named it.
 	DefaultRetention = 30 * 24 * time.Hour
 
-	// DefaultDatabaseCheckInterval is the default time between two
-	// checks for a newer build of the databases.
+	// DefaultDatabaseCheckInterval is the default wait after a successful
+	// check for newer database builds.
 	DefaultDatabaseCheckInterval = 2 * time.Hour
 
 	// DefaultDatabaseMaxAge is the default age of the vulnerability
@@ -66,6 +66,11 @@ const (
 	// latestTimeout is the time an engine has to name the newest build
 	// of a database.
 	latestTimeout = 2 * time.Minute
+
+	// databaseRetryMin and databaseRetryMax bound the wait after a failed
+	// database update. A shorter check interval also limits the wait.
+	databaseRetryMin = time.Minute
+	databaseRetryMax = 30 * time.Minute
 )
 
 // Options configures a Server.
@@ -91,8 +96,8 @@ type Options struct {
 	// images in use that named it. Zero means DefaultRetention.
 	Retention time.Duration
 
-	// DatabaseCheckInterval is the time between two checks for a newer
-	// build of the databases. Zero means DefaultDatabaseCheckInterval.
+	// DatabaseCheckInterval is the wait after a successful database update.
+	// Retries wait no longer than this. Zero means DefaultDatabaseCheckInterval.
 	DatabaseCheckInterval time.Duration
 
 	// DatabaseMaxAge is the age of the vulnerability database past which
@@ -180,8 +185,8 @@ type Server struct {
 	uploads        map[scanner.ImageKey]uint64
 	uploadSequence uint64
 
-	// ticks returns a channel that gets a value at every interval, and
-	// the function that stops it. Tests replace it.
+	// ticks starts a timer for the next database update and returns its
+	// channel and stop function. Tests replace it.
 	ticks func(time.Duration) (<-chan time.Time, func())
 
 	// requestTimeout is the time a client has to send a request and
@@ -267,8 +272,8 @@ func New(opts Options) (*Server, error) {
 		failures: make(map[scanner.ImageKey]string),
 		uploads:  make(map[scanner.ImageKey]uint64),
 		ticks: func(d time.Duration) (<-chan time.Time, func()) {
-			ticker := time.NewTicker(d)
-			return ticker.C, ticker.Stop
+			timer := time.NewTimer(d)
+			return timer.C, func() { timer.Stop() }
 		},
 		requestTimeout:  requestTimeout,
 		shutdownTimeout: shutdownTimeout,
@@ -319,8 +324,9 @@ func (s *Server) Start(ctx context.Context) error {
 }
 
 // Run starts the server and keeps its databases up to date: it checks for
-// newer builds at once and then at every interval. It returns when ctx is
-// done, after the scans that were running.
+// newer builds at once, then waits a check interval after success or retries
+// with exponential backoff after failure. It returns when ctx is done,
+// after the scans that were running.
 func (s *Server) Run(ctx context.Context) error {
 	defer s.Close()
 	// The scans of the uploads stop with ctx and not after this function
@@ -330,16 +336,26 @@ func (s *Server) Run(ctx context.Context) error {
 		s.log.Error("failed to scan the stored SBOMs at start", "error", err)
 	}
 
-	ticks, stop := s.ticks(s.opts.DatabaseCheckInterval)
-	defer stop()
+	retry := databaseRetryMin
 	for {
-		if err := s.UpdateDatabases(ctx); err != nil && ctx.Err() == nil {
-			s.log.Error("failed to update the databases", "error", err)
+		err := s.UpdateDatabases(ctx)
+		if ctx.Err() != nil {
+			return nil
 		}
+		wait := s.opts.DatabaseCheckInterval
+		if err != nil {
+			s.log.Error("failed to update the databases", "error", err)
+			wait = min(wait, retry)
+			retry = min(2*retry, databaseRetryMax)
+		} else {
+			retry = databaseRetryMin
+		}
+		tick, stop := s.ticks(wait)
 		select {
 		case <-ctx.Done():
+			stop()
 			return nil
-		case <-ticks:
+		case <-tick:
 		}
 	}
 }

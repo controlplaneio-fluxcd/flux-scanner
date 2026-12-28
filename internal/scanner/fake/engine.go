@@ -458,6 +458,7 @@ type Database struct {
 	latestErr   error
 	downloadErr error
 	checkErr    error
+	closeErr    error
 	downloads   []string
 	rooms       []int64
 	closed      []string
@@ -505,6 +506,13 @@ func (d *Database) FailCheck(err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.checkErr = err
+}
+
+// FailClose makes Close fail with err. Nil makes it work again.
+func (d *Database) FailClose(err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.closeErr = err
 }
 
 // Downloads returns the builds that were downloaded, in their order.
@@ -581,10 +589,10 @@ func (d *Database) Check(_ context.Context, dir string) (time.Time, error) {
 	return build.Built, nil
 }
 
-// Close records the call. The made-up engine holds nothing open.
+// Close records the call and returns the configured error.
 func (d *Database) Close(dir string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.closed = append(d.closed, dir)
-	return nil
+	return d.closeErr
 }

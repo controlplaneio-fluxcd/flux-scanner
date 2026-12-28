@@ -343,7 +343,11 @@ func TestServer_Run_StopsTheScansAtOnce(t *testing.T) {
 	t.Cleanup(release)
 	srv, _ := newServer(t, dir, server.Options{Engine: slowPublisher{Engine: engine, database: database}})
 	ticks := make(chan time.Time)
-	srv.SetTicks(func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} })
+	waiting := make(chan struct{}, 1)
+	srv.SetTicks(func(time.Duration) (<-chan time.Time, func()) {
+		waiting <- struct{}{}
+		return ticks, func() {}
+	})
 	api := httptest.NewServer(srv.Handler())
 	defer api.Close()
 	c, err := client.New(api.URL, nil)
@@ -353,7 +357,7 @@ func TestServer_Run_StopsTheScansAtOnce(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- srv.Run(runCtx) }()
-	ticks <- time.Now()
+	<-waiting // The first update is done; the next waits for the test.
 
 	// The scan of the upload hangs in the engine until it is stopped.
 	entered := make(chan struct{}, 1)
