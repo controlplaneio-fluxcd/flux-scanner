@@ -91,17 +91,21 @@
 //	409  ScanPending: the SBOM is stored and has no findings yet. Its scan
 //	     waits for its turn, or for a database that can be scanned with.
 //	409  ScanFailed: the engine failed on the SBOM, or was stopped at the
-//	     time limit of a scan. The message is the error. The SBOM is
-//	     scanned again at the next check of the databases, whether that
-//	     finds a newer build or not, and when it is uploaded again. An
-//	     image that has findings of an earlier scan is answered with
-//	     those and not with this error.
+//	     time limit of a scan. The message is the error. Retry-After is
+//	     the seconds until its next try, rounded up and at least one.
+//	     An image with findings of an earlier scan still returns 200.
 //
 // Findings are served only next to the SBOM they were made from, and for
 // as long as that SBOM is stored, also when the database has become too
 // old to scan with. A client can compare the engine version, scan revision
 // and database build with the status to tell whether a rescan is due.
 // The SBOM revision tells it whether the image needs a new SBOM.
+//
+// A failed scan retries one minute after it ends. Each consecutive failure
+// of that image doubles the wait, up to 30 minutes. Database updates do not
+// drive the retries. A database switch still tries every SBOM, and a scan
+// put off for lack of a usable database waits for a switch. Success, a new
+// upload, removal of the SBOM or a restart clears that image's backoff.
 //
 // # PUT /v1/images
 //
@@ -159,9 +163,8 @@
 // engine that watches its context: the scanner does not leave a call of
 // the engine behind.
 //
-// A scan that fails is recorded for the SBOM that it read. An engine
-// error, an error of the volume and a time limit may all pass, so every
-// check of the databases scans again the SBOMs whose last scan failed.
+// A scan that fails is recorded for the SBOM that it read, and tried
+// again after a delay.
 //
 // The findings of an image are the findings of the SBOM that is stored,
 // byte for byte. A scan writes its findings only if the SBOM it read is

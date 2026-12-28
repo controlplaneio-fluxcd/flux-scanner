@@ -18,6 +18,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/fake"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/server"
 )
@@ -433,48 +434,99 @@ func TestServer_ScanTimeout(t *testing.T) {
 	g.Expect(result.Database).To(Equal("db-2"))
 }
 
-// A scan can fail for a reason that passes: the engine ran out of memory,
-// the volume gave an error, the scan was stopped at its time limit. The
-// next check of the databases tries it again, with no new build and no new
-// upload, so that the image is not answered with the error for as long as
-// the build stays in use.
+// scannerWithTimers starts a scanner whose scan retries the test fires.
+func scannerWithTimers(t *testing.T) (*fake.Scanner, fake.Timers) {
+	t.Helper()
+	timers := make(fake.Timers, 16)
+	return fake.Start(t, fake.WithServerOptions(timers.Configure)), timers
+}
+
+// Failed scans retry independently of one another and of database checks.
 func TestServer_FailedScanIsTriedAgain(t *testing.T) {
-	t.Run("the scan of an upload", func(t *testing.T) {
+	t.Run("a pending findings read does not bypass the first wait", func(t *testing.T) {
 		g := NewWithT(t)
-		s := fake.Start(t)
+		s, timers := scannerWithTimers(t)
+		entered, gate := make(chan struct{}, 2), make(chan struct{})
+		release := sync.OnceFunc(func() { close(gate) })
+		defer release()
+		s.Engine.OnScan(func(context.Context, string, string) error {
+			entered <- struct{}{}
+			<-gate
+			return errors.New("I/O error")
+		})
 		key := fake.Key(imageA, linuxArm64)
 		sbom, err := fake.CompressedSBOM(imageA, linuxArm64)
-		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(put(s, key, sbom)).To(Succeed())
+		<-entered
+		_, err = s.Client.Findings(ctx, key)
+		g.Expect(err).To(apiError(http.StatusConflict, scanner.ReasonScanPending))
+		release()
+		s.Wait()
+		g.Expect(entered).To(BeEmpty())
+		g.Expect(timers).To(HaveLen(1))
+		g.Expect((<-timers).Wait).To(Equal(time.Minute))
+	})
+
+	t.Run("backoff per image from the end of the scan", func(t *testing.T) {
+		g := NewWithT(t)
+		s, timers := scannerWithTimers(t)
 		var scans atomic.Int32
 		s.Engine.OnScan(func(context.Context, string, string) error {
-			if scans.Add(1) <= 2 {
-				return errors.New("too many open files")
-			}
-			return nil
+			scans.Add(1)
+			s.Clock.Advance(10 * time.Minute)
+			return errors.New("too many open files")
 		})
-		g.Expect(put(s, key, sbom)).To(Succeed())
-		s.Wait()
-		_, err = s.Client.Findings(ctx, key)
-		g.Expect(err).To(apiError(http.StatusConflict, scanner.ReasonScanFailed))
+		keyA := s.Upload(imageA, linuxArm64)
+		first := <-timers
+		keyB := s.Upload(imageB, linuxArm64)
+		second := <-timers
+		delay := func(key scanner.ImageKey) time.Duration {
+			_, err := s.Client.Findings(ctx, key)
+			g.Expect(err).To(apiError(http.StatusConflict, scanner.ReasonScanFailed))
+			apiErr, _ := errors.AsType[*client.Error](err)
+			return apiErr.RetryAfter
+		}
+		g.Expect(first.Wait).To(Equal(time.Minute))
+		g.Expect(second.Wait).To(Equal(time.Minute))
+		g.Expect(delay(keyA)).To(Equal(time.Second), "overdue")
+		s.Clock.Advance(1500 * time.Millisecond)
+		g.Expect(delay(keyB)).To(Equal(59*time.Second), "rounded up")
+		s.Update()
+		g.Expect(scans.Load()).To(BeEquivalentTo(2), "an unchanged database does not retry scans")
+		for _, minutes := range []time.Duration{2, 4, 8, 16, 30, 30} {
+			g.Expect(first.Fire()).To(BeTrue())
+			first = <-timers
+			g.Expect(first.Wait).To(Equal(minutes * time.Minute))
+			g.Expect(delay(keyA)).To(Equal(first.Wait))
+			s.Clock.Advance(first.Wait)
+		}
 
-		// It fails once more, and is tried at the check after that too.
-		s.Update()
-		_, err = s.Client.Findings(ctx, key)
-		g.Expect(err).To(apiError(http.StatusConflict, scanner.ReasonScanFailed))
-		s.Update()
-		result, err := s.Client.Findings(ctx, key)
+		// A succeeds. B hasn't retried yet; its second failure waits two minutes.
+		s.Engine.OnScan(nil)
+		g.Expect(first.Fire()).To(BeTrue())
+		result, err := s.Client.Findings(ctx, keyA)
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(result.Findings).To(HaveLen(3))
-		g.Expect(scans.Load()).To(BeEquivalentTo(3))
-
-		// A scan that worked is not done again.
+		s.Engine.OnScan(func(context.Context, string, string) error { return errors.New("I/O error") })
+		g.Expect(second.Fire()).To(BeTrue())
+		second = <-timers
+		g.Expect(second.Wait).To(Equal(2 * time.Minute))
+		// A switch tries both, even before B's timer. A's count starts over.
+		g.Expect(s.Engine.PublishDatabase("db-2", s.Clock.Now())).To(Succeed())
 		s.Update()
-		g.Expect(scans.Load()).To(BeEquivalentTo(3))
+		g.Expect([]time.Duration{(<-timers).Wait, (<-timers).Wait}).To(ConsistOf(time.Minute, 4*time.Minute))
+		g.Expect(delay(keyB)).To(Equal(4 * time.Minute))
+		g.Expect(second.Fire()).To(BeFalse())
+		// Replacing the SBOM also starts a new backoff.
+		s.Upload(imageB, linuxArm64)
+		g.Expect((<-timers).Wait).To(Equal(time.Minute))
+		g.Expect(delay(keyB)).To(Equal(time.Minute))
 	})
 
 	t.Run("a scan of the rescan after a switch", func(t *testing.T) {
 		g := NewWithT(t)
-		s := fake.Start(t)
+		s, timers := scannerWithTimers(t)
 		keys := []scanner.ImageKey{s.Upload(imageA, linuxArm64), s.Upload(imageB, linuxArm64)}
 		builds := func() []string {
 			builds := make([]string, 0, len(keys))
@@ -503,11 +555,51 @@ func TestServer_FailedScanIsTriedAgain(t *testing.T) {
 		g.Expect(builds()).To(ConsistOf("db-1", "db-2"))
 		g.Expect(scans.Load()).To(BeEquivalentTo(2))
 
-		// The publisher has nothing newer. The one that failed is
-		// scanned, and the other is not scanned again.
-		s.Update()
+		s.Clock.Advance(time.Minute)
+		g.Expect((<-timers).Fire()).To(BeTrue())
 		g.Expect(builds()).To(Equal([]string{"db-2", "db-2"}))
 		g.Expect(scans.Load()).To(BeEquivalentTo(3))
+	})
+
+	t.Run("a retry put off for an old database waits for a switch", func(t *testing.T) {
+		g := NewWithT(t)
+		s, timers := scannerWithTimers(t)
+		s.Engine.OnScan(func(context.Context, string, string) error { return errors.New("I/O error") })
+		s.Upload(imageA, linuxArm64)
+		s.Clock.Advance(server.DefaultDatabaseMaxAge)
+		g.Expect((<-timers).Fire()).To(BeTrue())
+		g.Expect(timers).ToNot(Receive())
+		g.Expect(s.Engine.PublishDatabase("db-2", s.Clock.Now())).To(Succeed())
+		s.Update()
+		g.Expect((<-timers).Wait).To(Equal(2*time.Minute), "only the two failed scans count")
+	})
+
+	t.Run("retention removes a stored SBOM while its retry runs", func(t *testing.T) {
+		g := NewWithT(t)
+		s, timers := scannerWithTimers(t)
+		s.Upload(imageA, linuxArm64)
+		info := s.Engine.Info()
+		info.ScanRevision++
+		s.Engine.SetInfo(info)
+		s.Engine.OnScan(func(context.Context, string, string) error { return errors.New("I/O error") })
+		s.Restart()
+		retry := <-timers
+
+		entered, gate := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(gate) })
+		defer release()
+		s.Engine.OnScan(func(context.Context, string, string) error {
+			close(entered)
+			<-gate
+			return errors.New("I/O error")
+		})
+		go retry.Fire()
+		<-entered
+		s.Clock.Advance(server.DefaultRetention + time.Hour)
+		g.Expect(s.Client.SetImagesInUse(ctx, nil)).To(Equal(1))
+		release()
+		s.Wait()
+		g.Expect(timers).To(BeEmpty(), "the failed retry must not schedule another")
 	})
 
 	// An SBOM that the engine cannot read is removed: it is not a scan

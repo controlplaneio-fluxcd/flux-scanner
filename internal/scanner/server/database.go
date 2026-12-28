@@ -447,23 +447,15 @@ func (s *Server) switchToLatest(ctx context.Context, d *database) error {
 // finishSwitch does what follows a switch, and what an earlier call that
 // was interrupted left of it: it scans every stored SBOM with the build
 // of the vulnerability database in use, and removes the builds that are
-// neither in use nor read. Once the SBOMs are scanned with the build, it
-// scans again the ones whose last scan failed.
+// neither in use nor read. Failed scans have their own retry timers.
 func (s *Server) finishSwitch(ctx context.Context, d *database) error {
-	switch {
-	case d != s.vulnDB:
-	case d.rescanDue():
+	if d == s.vulnDB && d.rescanDue() {
 		// A scan that started before the switch holds the lock of its
 		// image until its findings are written, and the rescan of that
 		// image waits for the lock: the findings of the old build are
 		// never written after those of the new one.
 		if err := s.rescanStale(ctx); err != nil {
 			return fmt.Errorf("the scan of the stored SBOMs did not finish: %w", err)
-		}
-	default:
-		// What failed for a reason that may have passed is tried again.
-		if err := s.rescanFailed(ctx); err != nil {
-			return fmt.Errorf("the scan of the SBOMs that had failed did not finish: %w", err)
 		}
 	}
 

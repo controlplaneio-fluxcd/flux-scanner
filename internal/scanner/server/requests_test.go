@@ -296,9 +296,8 @@ func TestServer_Serve_LargeHeaders(t *testing.T) {
 	g.Expect(<-done).ToNot(HaveOccurred())
 }
 
-// slowPublisher is an engine whose database can be made to hang when it
-// is asked for its newest build, whatever its context says, as a call
-// into a library that does not watch its context hangs.
+// slowPublisher is an engine whose download can hang, as in a library
+// that does not watch its context.
 type slowPublisher struct {
 	scanner.Engine
 	database *hangingDatabase
@@ -316,20 +315,17 @@ type hangingDatabase struct {
 	release chan struct{}
 }
 
-// Latest hangs until it is released, once it was told to.
-func (d *hangingDatabase) Latest(ctx context.Context) (string, error) {
+// Download hangs until it is released, once it was told to.
+func (d *hangingDatabase) Download(ctx context.Context, build, dir string, room int64) error {
 	if d.hang.Load() {
 		d.entered <- struct{}{}
 		<-d.release
 	}
-	return d.Database.Latest(ctx)
+	return d.Database.Download(ctx, build, dir, room)
 }
 
-// The contexts of the scans that uploads started are cancelled when the
-// scanner is told to stop, and not when its loop gets to it: the loop can
-// be held up, and a pod has a few seconds to end. The loop itself is not
-// ended by this. Run returns when the call that holds it up returns,
-// which is the engine's to do, and which this test does by hand.
+// A retry succeeds during a stuck download. Shutdown stops a running scan
+// without waiting for the download, and Run stops the remaining retry timer.
 func TestServer_Run_StopsTheScansAtOnce(t *testing.T) {
 	g := NewWithT(t)
 	dir := t.TempDir()
@@ -341,7 +337,10 @@ func TestServer_Run_StopsTheScansAtOnce(t *testing.T) {
 	}
 	release := sync.OnceFunc(func() { close(database.release) })
 	t.Cleanup(release)
-	srv, _ := newServer(t, dir, server.Options{Engine: slowPublisher{Engine: engine, database: database}})
+	opts := server.Options{Engine: slowPublisher{Engine: engine, database: database}}
+	timers := make(fake.Timers, 2)
+	timers.Configure(&opts)
+	srv, _ := newServer(t, dir, opts)
 	ticks := make(chan time.Time)
 	waiting := make(chan struct{}, 1)
 	srv.SetTicks(func(time.Duration) (<-chan time.Time, func()) {
@@ -359,7 +358,31 @@ func TestServer_Run_StopsTheScansAtOnce(t *testing.T) {
 	go func() { done <- srv.Run(runCtx) }()
 	<-waiting // The first update is done; the next waits for the test.
 
-	// The scan of the upload hangs in the engine until it is stopped.
+	upload := func(image string) scanner.ImageKey {
+		t.Helper()
+		sbom, err := fake.CompressedSBOM(image, linuxArm64)
+		g.Expect(err).ToNot(HaveOccurred())
+		key := fake.Key(image, linuxArm64)
+		g.Expect(c.PutSBOM(ctx, client.Upload{Image: key, Engine: "fake", Revision: 1}, strings.NewReader(string(sbom)))).To(Succeed())
+		return key
+	}
+	// The first retry will run during the download. The second is
+	// still waiting when the server shuts down.
+	engine.OnScan(func(context.Context, string, string) error { return errors.New("I/O error") })
+	key := upload(imageA)
+	retry := <-timers
+	upload(imageB)
+	pending := <-timers
+	g.Expect(engine.PublishDatabase("db-2", time.Now())).To(Succeed())
+	database.hang.Store(true)
+	ticks <- time.Now()
+	<-database.entered
+	engine.OnScan(nil)
+	g.Expect(retry.Fire()).To(BeTrue())
+	result, err := c.Findings(ctx, key)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(result.Database).To(Equal("db-1"))
+
 	entered := make(chan struct{}, 1)
 	stopped := make(chan struct{})
 	engine.OnScan(func(ctx context.Context, _, _ string) error {
@@ -368,21 +391,14 @@ func TestServer_Run_StopsTheScansAtOnce(t *testing.T) {
 		close(stopped)
 		return ctx.Err()
 	})
-	sbom, err := fake.CompressedSBOM(imageA, linuxArm64)
-	g.Expect(err).ToNot(HaveOccurred())
-	key := fake.Key(imageA, linuxArm64)
-	g.Expect(c.PutSBOM(ctx, client.Upload{Image: key, Engine: "fake", Revision: 1}, strings.NewReader(string(sbom)))).To(Succeed())
-	<-entered
-
-	// The loop of the scanner is held up in the engine.
-	database.hang.Store(true)
-	ticks <- time.Now()
-	<-database.entered
+	upload(imageC)
+	g.Eventually(entered, 10*time.Second).Should(Receive())
 
 	cancel()
 	g.Eventually(stopped, 10*time.Second).Should(BeClosed(), "the scan is stopped while the loop is held up")
 	release()
 	g.Eventually(done, 30*time.Second).Should(Receive(BeNil()))
+	g.Expect(pending.Fire()).To(BeFalse(), "Run stopped the remaining timer")
 }
 
 // hangingIndexer is an engine whose Java lookups last until their

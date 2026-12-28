@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,6 +56,32 @@ func (c *Clock) Advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.now = c.now.Add(d)
+}
+
+// Timer is one scheduled retry. Fire runs it synchronously and returns
+// false if the timer already fired or was stopped.
+type Timer struct {
+	Wait time.Duration
+	Fire func() bool
+}
+
+// Timers captures scan retries for a test to fire.
+type Timers chan Timer
+
+// Configure replaces the scanner's retry timer with one controlled by the test.
+func (timers Timers) Configure(o *server.Options) {
+	o.AfterFunc = func(wait time.Duration, retry func()) func() bool {
+		var done atomic.Bool
+		stop := func() bool { return done.CompareAndSwap(false, true) }
+		timers <- Timer{Wait: wait, Fire: func() bool {
+			if !stop() {
+				return false
+			}
+			retry()
+			return true
+		}}
+		return stop
+	}
 }
 
 // Key returns the key of an image written as repository@digest on a

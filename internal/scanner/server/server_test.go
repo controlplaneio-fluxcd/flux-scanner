@@ -1082,8 +1082,8 @@ func TestServer_ScanFails(t *testing.T) {
 		g.Expect(sbomFile(s, hexA, "1")).To(BeARegularFile(), "the SBOM is kept")
 		g.Expect(os.ReadDir(s.Store().TempDir())).To(BeEmpty())
 
-		// The other images are not affected, and the next database
-		// update tries the image again.
+		// The other images are not affected, and switching database
+		// builds tries this image again.
 		s.Engine.OnScan(nil)
 		s.Upload(imageB, linuxArm64)
 		_, err = s.Client.Findings(ctx, key)
@@ -1097,7 +1097,7 @@ func TestServer_ScanFails(t *testing.T) {
 
 	t.Run("the failure of a removed image is forgotten", func(t *testing.T) {
 		g := NewWithT(t)
-		s := fake.Start(t)
+		s, timers := scannerWithTimers(t)
 		s.Engine.OnScan(func(context.Context, string, string) error { return errors.New("failed") })
 		key := s.Upload(imageA, linuxArm64)
 		_, err := s.Client.Findings(ctx, key)
@@ -1105,6 +1105,7 @@ func TestServer_ScanFails(t *testing.T) {
 
 		s.Clock.Advance(31 * day)
 		g.Expect(s.Client.SetImagesInUse(ctx, nil)).To(Equal(1))
+		g.Expect((<-timers).Fire()).To(BeFalse(), "retention cancelled the retry")
 		_, err = s.Client.Findings(ctx, key)
 		g.Expect(err).To(apiError(http.StatusNotFound, scanner.ReasonSBOMNotFound))
 
