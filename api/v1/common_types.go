@@ -23,6 +23,11 @@ const (
 	// ReconciliationDisabledMessage is the message of the event
 	// that reports a suspended reconciliation.
 	ReconciliationDisabledMessage = "Reconciliation is disabled"
+
+	// InvalidSpecReason is the reason of the conditions and of the event
+	// that report a spec the API server accepted and the controller cannot
+	// work with. The object is stalled until its spec is fixed.
+	InvalidSpecReason = "InvalidSpec"
 )
 
 var (

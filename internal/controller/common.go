@@ -4,20 +4,32 @@
 package controller
 
 import (
+	"errors"
+	"fmt"
+	"strings"
+
 	"github.com/fluxcd/pkg/apis/meta"
 	"github.com/fluxcd/pkg/runtime/conditions"
 	"github.com/fluxcd/pkg/runtime/jitter"
+	"k8s.io/apimachinery/pkg/labels"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/vex"
 )
 
 const (
 	msgInProgress    = "Reconciliation in progress"
 	msgInitSuspended = "Initialized with reconciliation suspended"
 	msgNoScan        = "Reconciliation finished, image scanning is not implemented"
+	msgTerminalError = "Reconciliation failed terminally due to configuration error"
 )
+
+// maxSpecErrors is the number of errors of a spec that are written to the
+// conditions and to the event. A spec can hold thousands of package URLs,
+// and a condition message has a size limit.
+const maxSpecErrors = 3
 
 // initializeObjectStatus adds the finalizer to the object and sets its first
 // conditions, which depend on whether the reconciliation is disabled.
@@ -61,6 +73,47 @@ func finalizeObjectStatus(obj *fluxcdv1.VulnerabilityScan) {
 	if conditions.IsTrue(obj, meta.ReadyCondition) || conditions.IsTrue(obj, meta.StalledCondition) {
 		conditions.Delete(obj, meta.ReconcilingCondition)
 	}
+}
+
+// checkSpec checks what the CRD cannot check of the spec of an object: that
+// the pod selector converts to a selector, and that every package URL of the
+// VEX statements can be matched. It returns the selector of the pods.
+//
+// The error names the field of each failure, such as spec.podSelector and
+// spec.vex[2].products[0].@id. It holds the first maxSpecErrors of them
+// and the number of the others, so that it fits a condition message.
+func checkSpec(obj *fluxcdv1.VulnerabilityScan) (labels.Selector, error) {
+	var errs []error
+
+	selector, err := podSelector(obj)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("spec.podSelector: %w", err))
+	}
+
+	if _, err := vex.NewMatcher(obj.Spec.VEX); err != nil {
+		// The matcher joins one error per package URL.
+		statementErrs := []error{err}
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			statementErrs = joined.Unwrap()
+		}
+		for _, statementErr := range statementErrs {
+			errs = append(errs, fmt.Errorf("spec.%w", statementErr))
+		}
+	}
+
+	if len(errs) == 0 {
+		return selector, nil
+	}
+
+	texts := make([]string, 0, maxSpecErrors)
+	for _, err := range errs[:min(len(errs), maxSpecErrors)] {
+		texts = append(texts, err.Error())
+	}
+	text := strings.Join(texts, "; ")
+	if more := len(errs) - maxSpecErrors; more > 0 {
+		text = fmt.Sprintf("%s; and %d more", text, more)
+	}
+	return nil, errors.New(text)
 }
 
 // requeueAfter returns a ctrl.Result that requeues the object after the

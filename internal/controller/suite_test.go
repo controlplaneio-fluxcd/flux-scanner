@@ -12,6 +12,8 @@ import (
 
 	"github.com/fluxcd/pkg/runtime/testenv"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -36,6 +38,8 @@ var (
 func NewTestScheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	utilruntime.Must(corev1.AddToScheme(s))
+	utilruntime.Must(appsv1.AddToScheme(s))
+	utilruntime.Must(batchv1.AddToScheme(s))
 	utilruntime.Must(apiextensionsv1.AddToScheme(s))
 	utilruntime.Must(sourcev1.AddToScheme(s))
 	utilruntime.Must(fluxcdv1.AddToScheme(s))
@@ -81,6 +85,7 @@ func TestMain(m *testing.M) {
 func getVulnerabilityScanReconciler() *VulnerabilityScanReconciler {
 	return &VulnerabilityScanReconciler{
 		Client:        testClient,
+		APIReader:     testClient,
 		Scheme:        NewTestScheme(),
 		StatusManager: controllerName,
 		EventRecorder: testEnv.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events

@@ -188,6 +188,10 @@ An image that could not be scanned has a line like the others, with three differ
 - The counts are empty, not zero. A zero would read as "clean".
 - `error` holds one line of text, cut to 256 characters.
 
+An image that could not be identified from its pod holds
+[the reason](vulnerabilityscan.md#images-that-cannot-be-scanned) in the `error`
+column, such as `container has not started`.
+
 An image whose results cannot be given a [file](#image-files) is written the same
 way, and its findings are in no count. The `error` column says which it is:
 
@@ -200,8 +204,15 @@ way, and its findings are in no count. The `error` column says which it is:
 | `image platform cannot be used as a file name` | Has an operating system, an architecture or a variant that is not 1 to 32 lower-case letters, digits and `_` |
 | `file name is taken by another image` | Would get the file of an image that comes before it in the index |
 
-The `image` column of a line with an error holds the reference as the pod wrote
-it. Such a line is sorted by the name of the image when its reference has one.
+The `image` column of a line with an error holds the name and the digest of the
+image when the digest is known, as on the other lines. That is the case of an
+image whose pod is on a node that is not known. When the digest is not known, the
+column holds the image
+of the pod's spec, with its registry and its repository written in full, such as
+`docker.io/library/git-signer:trial`. It keeps its tag, unless the spec names a
+digest, which is then written in place of the tag. An image of the spec that is
+not an image reference is written as it is. Such a line is sorted by the name of
+the image when its reference has one.
 
 The `fixed` column counts the fixed versions and not the `fixed` state. The two
 differ when the scanner knows a fixed version and gives the finding another
@@ -222,11 +233,14 @@ reads it, and every spelling of an image gives one name,
 | `docker.io/valkey/valkey:9.2.2@sha256:1789cb99...` | `docker.io/valkey/valkey@sha256:1789cb99...` |
 | `busybox:1.37@sha256:88a0bd7f...` | `docker.io/library/busybox@sha256:88a0bd7f...` |
 | `team/app@sha256:5047a864...` | `docker.io/team/app@sha256:5047a864...` |
+| `registry-1.docker.io/team/app@sha256:5047a864...` | `docker.io/team/app@sha256:5047a864...` |
 | `GHCR.io/nubis-weather/nubis@sha256:1679b085...` | `ghcr.io/nubis-weather/nubis@sha256:1679b085...` |
 
 - A tag is ignored. The digest names the image.
 - A reference without a registry is one of Docker Hub, `docker.io`, and an
   official image of Docker Hub is under `library`.
+- The names `index.docker.io` and `registry-1.docker.io` are Docker Hub too,
+  and are written as `docker.io`.
 - The registry is written in lower case. It is a host name or an IP address,
   with an optional port, of at most 255 characters.
 - The repository is one or more segments separated by `/`, of at most 255
@@ -384,6 +398,14 @@ Known limits:
 - A short-lived custom resource that owns a ReplicaSet, such as an Argo Rollouts
   Experiment, is written with its name, which then changes with every experiment.
 - A ReplicaSet left behind by a deleted Deployment is still written as that Deployment.
+- The owner of a Job, and of a ReplicaSet that is not the one of a Deployment, is
+  read again when what was read is an hour old or more. A change of it, such as
+  a CronJob deleted while its Jobs are kept, shows at the first reconciliation
+  that runs an hour or more after the last read, which can be later than that
+  hour: nothing reconciles the VulnerabilityScan at that time.
+- A pod that points at a Job or a ReplicaSet that cannot be read, because it is
+  gone or because the owner reference of the pod is wrong, is written with that
+  owner: `Job/name`, `ReplicaSet/name`.
 
 ## Reading the artifact
 

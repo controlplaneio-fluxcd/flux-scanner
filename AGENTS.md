@@ -10,8 +10,10 @@ publishes the findings of that namespace as a Flux `ExternalArtifact`.
 The project is in its scaffolding phase. The repository holds the API types,
 the CRD, the Kubernetes manifests and a controller built with
 controller-runtime and the Flux runtime packages. The controller manages the
-finalizer and the conditions of a VulnerabilityScan. It does not scan images
-and does not publish the artifact yet.
+finalizer and the conditions of a VulnerabilityScan, checks its spec, and
+watches the pods and the nodes of the cluster to list the images that the
+selected pods run. It does not scan images and does not publish the artifact
+yet.
 
 ### Repository Structure
 
@@ -22,8 +24,8 @@ and does not publish the artifact yet.
 │   └── controller/   # Main entrypoint of the controller
 ├── internal/
 │   ├── artifact/     # Writes the CSV files of the published artifact
-│   ├── controller/   # VulnerabilityScan reconciler and its envtest suite
-│   ├── scanner/      # What the scanners of the two engines share: the Finding type
+│   ├── controller/   # VulnerabilityScan reconciler, pod and node watches, and the envtest suite
+│   ├── scanner/      # What is shared: the Finding type and the reading of an image reference
 │   └── vex/          # Matches VEX statements to findings
 ├── config/
 │   ├── crd/          # CRD generated from the API types
@@ -83,10 +85,27 @@ so that the scratch code in it stays out of the main module.
   run `make generate`.
 - The reconciler writes the status and the finalizers with the Flux `patch`
   helper and sets conditions with the Flux `conditions` package.
+- An image reference is read by `scanner.ParseImageName` and nowhere else, so
+  that every package gives an image the same name.
+- The controller watches pods and nodes cluster-wide and nothing else
+  cluster-wide. The cache keeps of them only what `TransformPod` and
+  `TransformNode` in `internal/controller/cache.go` let through: code that
+  reads another field of a cached pod or node adds it there first, and to
+  `podChanged` when a change of it must start a reconciliation. Of the state
+  of a container the cache keeps one fact, whether it waits for its image.
+- Pods and nodes are read through the cache only: the ClusterRole grants
+  `list` and `watch` on them and not `get`.
+- ReplicaSets and Jobs are not watched. The owner of one is read from the API
+  server with the uncached `APIReader` when a pod points at it, and the answer
+  is used by the reconciliations of the next hour.
 - Tests use Gomega with the dot-import and are table-driven. Ginkgo is not used.
 - Controller tests run against a real API server started by
   `github.com/fluxcd/pkg/runtime/testenv`, and call `Reconcile` directly.
-  envtest has no kubelet: no pod and no Job ever runs.
+  envtest has no kubelet: no pod and no Job ever runs, so a test writes the
+  status of a pod and creates the Node objects itself. One test,
+  `TestVulnerabilityScanReconciler_Watches`, runs the controller in a manager
+  of its own, with the permissions of `config/rbac/role.yaml`, to check the
+  watches, the trimmed cache and the ClusterRole.
 - Every validation rule of the CRD has cases in
   `internal/controller/vulnerabilityscan_validation_test.go`, both accepted
   and rejected, checked against the API server.
@@ -109,8 +128,9 @@ so that the scratch code in it stays out of the main module.
   request.
 - Keep the example in `config/samples/` and the examples in the docs valid.
   `TestManifests_Validation` creates the example of `config/samples/` and the
-  manifests of `config/testdata/` on the API server. The RBAC, the Deployment
-  and the examples in the docs are not tested.
+  manifests of `config/testdata/` on the API server. The Deployment, the RBAC
+  other than the ClusterRole of the controller, and the examples in the docs
+  are not tested.
 - Write plain, direct technical prose. Document what the controller does,
   not how the code is laid out.
 
