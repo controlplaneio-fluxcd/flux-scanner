@@ -1,0 +1,22 @@
+# The status of a Job and of its pod: the pod is deleted by hand.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job np-podgone), at the end.
+# The pod is gone.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:14:22Z'
+    lastTransitionTime: '2026-12-27T23:14:22Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: FailureTarget
+  - lastProbeTime: '2026-12-27T23:14:24Z'
+    lastTransitionTime: '2026-12-27T23:14:24Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: Failed
+  failed: 1
+  ready: 0
+  startTime: '2026-12-27T23:14:12Z'
+  terminating: 0
+  uncountedTerminatedPods: {}

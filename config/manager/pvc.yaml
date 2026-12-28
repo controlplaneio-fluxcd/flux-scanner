@@ -1,0 +1,15 @@
+---
+# The volume of the scanner: the vulnerability database, the SBOMs and
+# the findings. It must be a filesystem volume.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app.kubernetes.io/name: flux-scanner
+  name: flux-scanner
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 30Gi

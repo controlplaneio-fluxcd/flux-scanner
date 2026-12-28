@@ -192,6 +192,11 @@ An image that could not be identified from its pod holds
 [the reason](vulnerabilityscan.md#images-that-cannot-be-scanned) in the `error`
 column, such as `container has not started`.
 
+An image whose SBOM Job failed, or whose SBOM the scanner engine failed on, holds
+[the sentence of the failure](vulnerabilityscan.md#images-whose-scan-failed) in
+the `error` column, such as `SBOM job was killed for using more memory than its
+limit`.
+
 An image whose results cannot be given a [file](#image-files) is written the same
 way, and its findings are in no count. The `error` column says which it is:
 

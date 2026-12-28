@@ -10,6 +10,9 @@ spec:
     matchLabels:
       app.kubernetes.io/name: flux-scanner
   replicas: 1
+  # The volume is mounted by one pod at a time, and one scanner writes to it.
+  strategy:
+    type: Recreate
   template:
     metadata:
       annotations:
@@ -21,6 +24,9 @@ spec:
     spec:
       serviceAccountName: flux-scanner
       terminationGracePeriodSeconds: 10
+      securityContext:
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
       affinity:
        nodeAffinity:
          requiredDuringSchedulingIgnoredDuringExecution:
@@ -30,13 +36,19 @@ spec:
                  operator: In
                  values:
                    - linux
-      # TODO(scanner): the pod gets a second container named 'scanner', which
-      # runs the scanner image, and a volume for the vulnerability database
-      # and the scan results. Only the controller container exists for now.
       containers:
       - name: manager
         image: flux-scanner:latest
         imagePullPolicy: IfNotPresent
+        env:
+        - name: RUNTIME_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
         securityContext:
           runAsNonRoot: true
           readOnlyRootFilesystem: true
@@ -52,6 +64,9 @@ spec:
           protocol: TCP
         - containerPort: 8081
           name: http
+          protocol: TCP
+        - containerPort: 9292
+          name: http-upload
           protocol: TCP
         livenessProbe:
           httpGet:
@@ -72,3 +87,66 @@ spec:
           requests:
             cpu: 10m
             memory: 64Mi
+      # The scanner holds the vulnerability database and scans the SBOMs. Its
+      # API listens on the loopback address of the pod, for the controller.
+      # The SBOM Jobs run the image of this container.
+      #
+      # This base names no engine: the image is set by the overlay of an
+      # engine. No registry has the image below, as .invalid is a domain
+      # that never resolves.
+      #
+      # The kubelet cannot send a request to the loopback address of the
+      # pod, so the probes run the health command of the scanner program,
+      # which asks the API for its status and gives up after 3 seconds. The
+      # program is at /scanner in the image of every engine.
+      - name: scanner
+        image: scanner.invalid/flux-scanner-engine:latest
+        imagePullPolicy: IfNotPresent
+        args:
+        - serve
+        # A scanner that starts while another one still has the data
+        # directory waits for it for up to 2 minutes, and answers after
+        # that: it is given 150 seconds before it is restarted. It answers
+        # while it downloads its database, which needs no allowance.
+        startupProbe:
+          exec:
+            command: ["/scanner", "health"]
+          periodSeconds: 5
+          timeoutSeconds: 5
+          failureThreshold: 30
+        livenessProbe:
+          exec:
+            command: ["/scanner", "health"]
+          periodSeconds: 20
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command: ["/scanner", "health"]
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        securityContext:
+          runAsNonRoot: true
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - "ALL"
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          limits:
+            cpu: 2000m
+            memory: 2Gi
+          requests:
+            cpu: 100m
+            memory: 512Mi
+        volumeMounts:
+        - name: data
+          mountPath: /data
+          subPath: scanner
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: flux-scanner

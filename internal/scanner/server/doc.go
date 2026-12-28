@@ -65,8 +65,8 @@
 //
 // An upload is not bound to the Job that made it, and the number of
 // uploads at once is not limited: the scanner trusts its one client on
-// loopback. The controller's upload endpoint, which the Jobs reach, is
-// where a Job is checked and where its uploads are bounded.
+// loopback. The controller's upload endpoint takes an SBOM only for an
+// image and platform with an active SBOM Job and limits concurrent requests.
 //
 // # GET /v1/findings/{digest}/{os}/{arch}
 //
@@ -172,6 +172,13 @@
 // above its own, which a newer engine made before the scanner image was
 // rolled back. Once the findings of its own revision are stored, the
 // SBOMs of the other revisions are removed.
+//
+// One scanner at a time has the volume of an engine. The store that a
+// scanner opens before it starts locks the directory of the engine, with
+// an advisory lock on a file next to it, until the scanner ends: a scanner
+// that starts while another one still runs on the same volume, as when a
+// pod is replaced before it has stopped, waits for it for two minutes and
+// then fails to start, and removes nothing under it.
 //
 // Every stored SBOM is scanned again after a switch to a new database
 // build. At start, the findings that have no SBOM are removed, and the

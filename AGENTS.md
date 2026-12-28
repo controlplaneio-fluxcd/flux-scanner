@@ -12,8 +12,9 @@ the CRD, the Kubernetes manifests and a controller built with
 controller-runtime and the Flux runtime packages. The controller manages the
 finalizer and the conditions of a VulnerabilityScan, checks its spec, and
 watches the pods and the nodes of the cluster to list the images that the
-selected pods run. It does not scan images and does not publish the artifact
-yet.
+selected pods run. It has the SBOM of each image made by a Job, asks the
+scanner for the findings and writes `status.coverage`. It does not apply the
+severities and the VEX statements and does not publish the artifact yet.
 
 The scanning is done by a scanner program, one per engine (Grype, Trivy),
 which runs as a second container next to the controller and as the `sbom`
@@ -22,7 +23,26 @@ the scanner programs share: the engine interface, the files on the volume,
 the HTTP API of the scanner with its client, the `sbom` command and the
 `health` command of the probes. Each
 scanner program is a Go module of its own, `scanners/grype` and
-`scanners/trivy`. The controller does not call the scanner yet.
+`scanners/trivy`. The Deployment probes its `scanner` container with
+`/scanner health`.
+
+The controller and the scanner work together as follows:
+
+- The controller asks the scanner for the findings of every image, on the
+  loopback address of their pod. For an image that the scanner has no SBOM
+  of, it starts an SBOM Job in its own namespace, one per image and platform,
+  whatever number of VulnerabilityScans run the image.
+- An SBOM Job runs the image that the `scanner` container runs, by its
+  digest, with the `sbom` command, under the service account
+  `flux-scanner-sbom`. It pulls the image and uploads the SBOM to the upload
+  endpoint of the controller, port 9292, which passes it on to the scanner.
+  Uploads are not authenticated. The endpoint accepts an SBOM only for the
+  digest and platform of an active Job.
+- The controller reads how a Job ended from the Job and its pod, deletes the
+  Job, and starts the next Job of a failed image after a delay, or at once
+  when the VulnerabilityScan asks with `reconcile.fluxcd.io/requestedAt`.
+- The controller sends the scanner the list of the images in use every hour,
+  for the retention of the SBOMs.
 
 ### Repository Structure
 
@@ -33,7 +53,8 @@ scanner program is a Go module of its own, `scanners/grype` and
 │   └── controller/   # Main entrypoint of the controller
 ├── internal/
 │   ├── artifact/     # Writes the CSV files of the published artifact
-│   ├── controller/   # VulnerabilityScan reconciler, pod and node watches, and the envtest suite
+│   ├── controller/   # VulnerabilityScan reconciler, pod and node watches, the SBOM Jobs,
+│   │                 # the upload endpoint and the envtest suite
 │   ├── scanner/      # What the scanner programs of the two engines share: the Finding type,
 │   │   │             # the reading of an image reference, the Engine interface, the bodies of
 │   │   │             # the scanner API, the exit codes of a Job
@@ -54,8 +75,11 @@ scanner program is a Go module of its own, `scanners/grype` and
 ├── config/
 │   ├── crd/          # CRD generated from the API types
 │   ├── rbac/         # Roles and bindings, role.yaml is generated from the rbac markers
-│   ├── manager/      # Service account and Deployment of the controller
-│   ├── default/      # Kustomize overlay that deploys all of the above
+│   ├── manager/      # Deployment of the controller and its scanner, with their volume,
+│   │                 # Service, NetworkPolicy and service accounts
+│   ├── default/      # Kustomize base of all of the above, which names no engine
+│   ├── grype/        # Overlay that deploys the base with the Grype scanner
+│   ├── trivy/        # Overlay that deploys the base with the Trivy scanner
 │   ├── samples/      # Example VulnerabilityScan
 │   └── testdata/     # Manifests used by the tests
 ├── docs/
@@ -124,10 +148,89 @@ so that the scratch code in it stays out of the main module.
   `podChanged` when a change of it must start a reconciliation. Of the state
   of a container the cache keeps one fact, whether it waits for its image.
 - Pods and nodes are read through the cache only: the ClusterRole grants
-  `list` and `watch` on them and not `get`.
-- ReplicaSets and Jobs are not watched. The owner of one is read from the API
-  server with the uncached `APIReader` when a pod points at it, and the answer
-  is used by the reconciliations of the next hour.
+  `list` and `watch` on them and not `get`. The exceptions are in the
+  namespace of the controller. The pod of an SBOM Job is listed from the API
+  server when the cache does not show it, or not how it ended: a Job can be
+  seen as failed before the end of its pod is, and a pod is gone only when
+  the API server says so. The pod of the controller itself is read with
+  `get`, which the Role of that namespace grants, for the image that its
+  `scanner` container runs.
+- The pods of the SBOM Jobs are not workloads: `listImages`, the images in
+  use and `requestsForPod` leave out the pods of the namespace of the
+  controller that carry the labels of an SBOM Job (`sbomJobPod`). The labels
+  alone, in another namespace, hide nothing.
+- ReplicaSets and the Jobs of the workloads are not watched. The owner of one
+  is read from the API server with the uncached `APIReader` when a pod points
+  at it, and the answer is used by the reconciliations of the next hour.
+- The SBOM Jobs are watched, and only they: the cache holds the Jobs of the
+  namespace of the controller that have the labels of an SBOM Job. The cache
+  keeps more of the pods of those Jobs than of other pods (`NewPodTransform`):
+  their phase and the details needed to tell whether and why they failed.
+- The files of `internal/controller` are named after what they hold:
+  `vulnerabilityscan_*.go` for the reconciler, `sbomjob.go` for the Job and
+  its settings, `sbomjob_failure.go` for how a failed Job is read,
+  `sbomjobs.go` for the Jobs that run, `upload.go` for the upload endpoint,
+  `scanner_monitor.go` for the status of the scanner and `imagesinuse.go` for
+  the retention list.
+- While a later scan round is in progress the Ready condition keeps the
+  value of the last round, next to a `Reconciling` condition. It is unknown
+  when the spec is new or the previous Ready condition was not the result
+  of a round, as with `ScannerNotReady` or `ReconciliationFailed`.
+- The controller never reads a Secret and has no permission to. The pull
+  secrets of the scanned images are named by the `imagePullSecrets` of the
+  `flux-scanner-sbom` service account and mounted into the SBOM Jobs.
+- The state of the SBOM Jobs is kept in memory (`SBOMJobs`): the queue, the
+  failures and the delays. After a restart the Jobs that exist are found by
+  their labels and their annotations. A change there keeps these properties:
+  at most `--sbom-jobs` pods of Jobs run, also when the cache is behind, as a
+  Job holds its place until its pod has ended or is gone; the end of a Job is
+  read once; and the lock of `SBOMJobs` is never held during a call to the
+  API server or to the scanner.
+- Every call of the controller to the scanner has a time limit
+  (`scannerTimeout`, `imagesInUseTimeout`, and the deadlines of the upload
+  endpoint).
+- A failed pull is a failure of the repository that was pulled from
+  (`registryFailure`), and any other failure one of the image. `SBOMJobs`
+  keeps the references under which an image runs, so that the next Job pulls
+  from another repository.
+- The reason of a failed image and its sentence are user-facing. They are
+  listed in `docs/api/v1/vulnerabilityscan.md`, and a change updates that
+  table. The sentence is one of `failureMessages`, written by the controller:
+  nothing that an SBOM Job, the kubelet or the scanner said goes into the
+  status, an event or the artifact of a namespace, as a Job reads an image
+  that nobody vouches for with the pull secrets mounted. What was said is the
+  `Detail` of a failure, for the log of the controller.
+- The upload endpoint reads the Job for the digest and platform from the
+  controller's cache on each request. It must be an SBOM Job of this
+  controller, unfinished and not being deleted. Java lookups name no
+  image, so any such Job suffices. Neither check needs a reconciliation.
+  On its two routes the endpoint itself answers 400 `InvalidRequest` for
+  an invalid digest or platform, 403 `Forbidden` for no matching active
+  Job (final for `sbom`), 429 `TooManyRequests` at the request limit,
+  502 `ScannerUnavailable` if forwarding fails, or 503 `NotLeader` on a
+  replica or `Internal` if a cache read fails. The 429 and the cache
+  error carry `Retry-After: 5`. Scanner responses pass through unchanged.
+- A Job that completes did its work when it left an SBOM of the revision
+  that the scanner takes. The upload endpoint tells `SBOMJobs` of every
+  upload that the scanner acknowledged (`Uploaded`), by the Job UID read at
+  admission. `Sync` prunes acknowledgments whose UID is absent from its
+  cache list. A controller that has not seen the upload asks the scanner,
+  where findings of an SBOM of a lower revision prove nothing.
+- A request to try the failed images again (`SBOMJobs.Retry`) never brings a
+  Job sooner than `minRetryDelay` after the Job that failed.
+- The list of the images in use is never sent to the scanner when a part of
+  it could not be computed: the scanner removes what no list names.
+- The probes of the `scanner` container run `/scanner health`, as the kubelet
+  cannot send a request to the loopback address that the scanner listens on.
+  The path of the program in the scanner images and its `health` command are
+  what the images and `config/manager/deployment.yaml` agree on, and
+  `TestManifests_Overlays` pins them. The startup probe allows for the two
+  minutes that a scanner waits for the lock of its data directory. The
+  controller also keeps its own readiness check of the scanner
+  (`ScannerCheck`).
+- The manifests of `config/crd`, `config/rbac`, `config/manager` and
+  `config/default` name no engine. What differs between the engines is in
+  `config/grype` and `config/trivy`.
 - The root module imports no engine library (Grype, Syft, Trivy). An engine
   is linked into its scanner program only, behind the `scanner.Engine`
   interface.
@@ -313,6 +416,11 @@ so that the scratch code in it stays out of the main module.
 - A digest, a platform, an engine name, an SBOM revision and a database
   build name are validated before they become a path, and the store reaches
   the volume through `os.Root`.
+- One scanner at a time has the directory of an engine: `store.Open` takes
+  an exclusive lock (flock) on `<engine>.lock` in the data directory, waits
+  up to two minutes for it, and holds it until `Close`. A test that needs
+  the store of a running scanner uses `Scanner.Store()`, and does not open
+  the directory again.
 - The store serves no findings of an SBOM other than the stored one: an
   upload removes the findings of the SBOM it replaces before it replaces it,
   and a scan writes its findings only if no SBOM was uploaded since it read
@@ -355,7 +463,21 @@ so that the scratch code in it stays out of the main module.
   status of a pod and creates the Node objects itself. One test,
   `TestVulnerabilityScanReconciler_Watches`, runs the controller in a manager
   of its own, with the permissions of `config/rbac/role.yaml`, to check the
-  watches, the trimmed cache and the ClusterRole.
+  watches, the trimmed cache, the ClusterRole and the Role.
+- A controller test gets its reconciler from `newTestController`, with a
+  scanner of its own (`fake.Start`), a namespace of its own for the SBOM Jobs
+  and a clock for their delays. The API server keeps the objects of every
+  test, so a test asserts on its own namespaces.
+- A test plays the Job controller and the kubelet with `playJob`, which
+  writes the status of a Job and of its pod from a file of
+  `internal/controller/testdata/sbomjob`. Those files are statuses measured
+  on a cluster, one per way a Job ends: a new case gets a measured file, not
+  a status written from memory.
+- A test that checks a time limit of the upload endpoint or of a call to the
+  scanner sets a short one and waits for it. It proves who ended the wait:
+  the client of the test waits for longer than the limit.
+- `make test` installs kustomize into `bin/` and gives its path to the tests
+  in `KUSTOMIZE`. The tests of the overlays are skipped without it.
 - Every validation rule of the CRD has cases in
   `internal/controller/vulnerabilityscan_validation_test.go`, both accepted
   and rejected, checked against the API server.
@@ -378,9 +500,13 @@ so that the scratch code in it stays out of the main module.
   request.
 - Keep the example in `config/samples/` and the examples in the docs valid.
   `TestManifests_Validation` creates the example of `config/samples/` and the
-  manifests of `config/testdata/` on the API server. The Deployment, the RBAC
-  other than the ClusterRole of the controller, and the examples in the docs
-  are not tested.
+  manifests of `config/testdata/` on the API server. `TestManifests_Overlays`
+  builds `config/grype` and `config/trivy` with kustomize and checks them
+  against the API server and against the names that the controller uses. The
+  examples in the docs are not tested.
+- A change to a condition, a reason, the sentence of a failed image or to
+  what starts a reconciliation updates `docs/api/v1/vulnerabilityscan.md` in
+  the same pull request.
 - Write plain, direct technical prose. Document what the controller does,
   not how the code is laid out.
 
@@ -409,12 +535,18 @@ into `bin/` and stamps `main.VERSION`.
 - Run `make trivy-build` to build `./bin/flux-scanner-trivy`
 - Run `make trivy-docker-build` to build the container image of the Trivy
   scanner, with the root of the repository as the build context
-- Run `make run` to run the controller against the cluster in the current kubeconfig
+- Run `make run SCANNER=grype` or `make run SCANNER=trivy` to run the controller
+  against the cluster in the current kubeconfig. It needs a scanner on
+  `127.0.0.1:9090`, and `SCANNER` names the image of the SBOM Jobs. The Jobs
+  upload to the `flux-scanner` Service of the cluster unless
+  `UPLOAD_ADV_ADDR=<host>:9292` names an address of the machine that the pods
+  of the cluster reach.
 - Run `make docker-build` to build the container image
 - Run `make kind-load` to build the image and load it into a local kind cluster
-- Run `make install` to apply the CRD, and `make deploy` to apply the CRD,
-  the RBAC and the controller with kustomize. The `flux-system` namespace
-  must exist.
+- Run `make install` to apply the CRD, and `make deploy SCANNER=grype` or
+  `make deploy SCANNER=trivy` to apply the CRD, the RBAC, the controller and
+  its scanner with kustomize. The `flux-system` namespace must exist.
+  `make undeploy` takes the same `SCANNER`.
 
 `make tidy`, `make fmt`, `make vet`, `make fix`, `make test`, `make build`
 and `make lint` are for the root module alone. Each scanner has its own, with

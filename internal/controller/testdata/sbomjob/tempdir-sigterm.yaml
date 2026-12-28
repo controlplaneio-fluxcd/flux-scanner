@@ -1,0 +1,98 @@
+# The status of a Job and of its pod: the same, with a program that exits on SIGTERM.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job evict-trap143), at the end.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:24:41Z'
+    lastTransitionTime: '2026-12-27T23:24:41Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: FailureTarget
+  - lastProbeTime: '2026-12-27T23:24:41Z'
+    lastTransitionTime: '2026-12-27T23:24:41Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: Failed
+  failed: 1
+  ready: 0
+  startTime: '2026-12-27T23:24:10Z'
+  terminating: 0
+  uncountedTerminatedPods: {}
+pod:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:24:40Z'
+    observedGeneration: 1
+    status: 'False'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:24:10Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:24:40Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:24:40Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:24:10Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - containerID: containerd://fd1cd43718baa55362229468fa589d2c7084be5c17591a108236c57cbfdb809b
+    image: docker.io/library/busybox:1.36
+    imageID: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    lastState: {}
+    name: c
+    ready: false
+    resources: {}
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://fd1cd43718baa55362229468fa589d2c7084be5c17591a108236c57cbfdb809b
+        exitCode: 143
+        finishedAt: '2026-12-27T23:24:40Z'
+        message: 'got sigterm
+
+          '
+        reason: Error
+        startedAt: '2026-12-27T23:24:10Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 10
+        uid: 0
+    volumeMounts:
+    - mountPath: /work
+      name: tmp
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-p8wm7
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.6
+  hostIPs:
+  - ip: 172.18.0.6
+  message: 'Usage of EmptyDir volume "tmp" exceeds the limit "64Mi". '
+  observedGeneration: 1
+  phase: Failed
+  podIP: 10.244.1.64
+  podIPs:
+  - ip: 10.244.1.64
+  qosClass: BestEffort
+  reason: Evicted
+  resources: {}
+  startTime: '2026-12-27T23:24:10Z'
+podDeleting: false

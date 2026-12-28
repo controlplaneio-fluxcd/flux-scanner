@@ -1,0 +1,91 @@
+# The status of a Job and of its pod: the program exits with a code that is not one of the sbom command.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job kill9), at the end.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:14:15Z'
+    lastTransitionTime: '2026-12-27T23:14:15Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: FailureTarget
+  - lastProbeTime: '2026-12-27T23:14:15Z'
+    lastTransitionTime: '2026-12-27T23:14:15Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: Failed
+  failed: 1
+  ready: 0
+  startTime: '2026-12-27T23:14:12Z'
+  terminating: 0
+  uncountedTerminatedPods: {}
+pod:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:14:15Z'
+    observedGeneration: 1
+    status: 'False'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:14:12Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:14:14Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:14:14Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:14:12Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - containerID: containerd://07097de55d96956a03d0c8a6f786b5fcbfa2bd546c374beef41702b6e572be99
+    image: docker.io/library/busybox:1.36
+    imageID: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    lastState: {}
+    name: c
+    ready: false
+    resources: {}
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://07097de55d96956a03d0c8a6f786b5fcbfa2bd546c374beef41702b6e572be99
+        exitCode: 1
+        finishedAt: '2026-12-27T23:14:13Z'
+        reason: Error
+        startedAt: '2026-12-27T23:14:13Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 10
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-l78pt
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.6
+  hostIPs:
+  - ip: 172.18.0.6
+  observedGeneration: 1
+  phase: Failed
+  podIP: 10.244.1.55
+  podIPs:
+  - ip: 10.244.1.55
+  qosClass: BestEffort
+  resources: {}
+  startTime: '2026-12-27T23:14:12Z'
+podDeleting: false

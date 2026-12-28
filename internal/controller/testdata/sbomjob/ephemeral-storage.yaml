@@ -1,0 +1,103 @@
+# The status of a Job and of its pod: the pod is evicted for the ephemeral-storage limit of its containers.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job ephemeral-emptydir), at the end.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:12:46Z'
+    lastTransitionTime: '2026-12-27T23:12:46Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: FailureTarget
+  - lastProbeTime: '2026-12-27T23:12:46Z'
+    lastTransitionTime: '2026-12-27T23:12:46Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: Failed
+  failed: 1
+  ready: 0
+  startTime: '2026-12-27T23:12:07Z'
+  terminating: 0
+  uncountedTerminatedPods: {}
+pod:
+  allocatedResources:
+    ephemeral-storage: 64Mi
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:45Z'
+    observedGeneration: 1
+    status: 'False'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:07Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:45Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:45Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:07Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - allocatedResources:
+      ephemeral-storage: 64Mi
+    containerID: containerd://f12659ec05756103b0d06a757fc8d178554c65d8d247ea02cc8893facbe1974f
+    image: docker.io/library/busybox:1.36
+    imageID: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    lastState: {}
+    name: c
+    ready: false
+    resources:
+      limits:
+        ephemeral-storage: 64Mi
+      requests:
+        ephemeral-storage: 64Mi
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://f12659ec05756103b0d06a757fc8d178554c65d8d247ea02cc8893facbe1974f
+        exitCode: 137
+        finishedAt: '2026-12-27T23:12:45Z'
+        reason: Error
+        startedAt: '2026-12-27T23:12:07Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 10
+        uid: 0
+    volumeMounts:
+    - mountPath: /work
+      name: tmp
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-s82pf
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.6
+  hostIPs:
+  - ip: 172.18.0.6
+  message: 'Pod ephemeral local storage usage exceeds the total limit of containers 64Mi. '
+  observedGeneration: 1
+  phase: Failed
+  podIP: 10.244.1.42
+  podIPs:
+  - ip: 10.244.1.42
+  qosClass: BestEffort
+  reason: Evicted
+  resources: {}
+  startTime: '2026-12-27T23:12:07Z'
+podDeleting: false

@@ -28,6 +28,15 @@ const (
 	// that report a spec the API server accepted and the controller cannot
 	// work with. The object is stalled until its spec is fixed.
 	InvalidSpecReason = "InvalidSpec"
+
+	// ScannerNotReadyReason is the reason of the conditions and of the
+	// event that report that nothing can be scanned: the scanner does not
+	// answer, or it has no vulnerability database that can be used.
+	ScannerNotReadyReason = "ScannerNotReady"
+
+	// ScanFailedReason is the reason of the conditions and of the event
+	// that report a scan round in which every image failed.
+	ScanFailedReason = "ScanFailed"
 )
 
 var (

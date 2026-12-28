@@ -1,0 +1,87 @@
+# The status of a Job and of its pod: the pod is evicted by a node drain.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job drain-plain), when the Job got the FailureTarget condition, at 23:16:31.
+# The pod is being deleted: it has a deletion timestamp.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:16:31Z'
+    lastTransitionTime: '2026-12-27T23:16:31Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: FailureTarget
+  ready: 0
+  startTime: '2026-12-27T23:16:24Z'
+  terminating: 1
+  uncountedTerminatedPods:
+    failed:
+    - c24f1fbe-259e-4ea3-9b90-8e880555a696
+pod:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:16:30Z'
+    message: 'Eviction API: evicting'
+    reason: EvictionByEvictionAPI
+    status: 'True'
+    type: DisruptionTarget
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:16:24Z'
+    observedGeneration: 2
+    status: 'True'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:16:24Z'
+    observedGeneration: 2
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:16:24Z'
+    observedGeneration: 2
+    status: 'True'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:16:24Z'
+    observedGeneration: 2
+    status: 'True'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:16:24Z'
+    observedGeneration: 2
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - containerID: containerd://753ac434b2ce6bf976191b9251933a4c0b633328d4bec53e9a872603693d39f1
+    image: docker.io/library/busybox:1.36
+    imageID: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    lastState: {}
+    name: c
+    ready: true
+    resources: {}
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-27T23:16:24Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 10
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-t9rd4
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.6
+  hostIPs:
+  - ip: 172.18.0.6
+  observedGeneration: 2
+  phase: Running
+  podIP: 10.244.1.59
+  podIPs:
+  - ip: 10.244.1.59
+  qosClass: BestEffort
+  resources: {}
+  startTime: '2026-12-27T23:16:24Z'
+podDeleting: true

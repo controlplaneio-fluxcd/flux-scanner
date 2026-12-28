@@ -1,0 +1,92 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  annotations:
+    fluxcd.controlplane.io/image: docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000
+    fluxcd.controlplane.io/image-key: sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000/linux/arm64
+  labels:
+    app.kubernetes.io/managed-by: flux-scanner
+    app.kubernetes.io/name: flux-scanner-sbom
+  name: flux-scanner-sbom-e889da6e05dd6999c81bf5c3
+  namespace: flux-system
+spec:
+  activeDeadlineSeconds: 1800
+  backoffLimit: 0
+  template:
+    metadata:
+      annotations:
+        fluxcd.controlplane.io/image: docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000
+        fluxcd.controlplane.io/image-key: sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000/linux/arm64
+      labels:
+        app.kubernetes.io/managed-by: flux-scanner
+        app.kubernetes.io/name: flux-scanner-sbom
+    spec:
+      activeDeadlineSeconds: 900
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - sbom
+        - --image=docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000
+        - --platform=linux/arm64
+        - --upload-url=http://flux-scanner.flux-system.svc:9292
+        - --temp-dir=/tmp
+        - --temp-limit=12Gi
+        - --deadline=14m0s
+        - --provider=generic
+        - --pull-secrets-dir=/pull-secrets
+        env:
+        - name: SBOM_MEMORY_LIMIT
+          valueFrom:
+            resourceFieldRef:
+              containerName: sbom
+              divisor: "1"
+              resource: limits.memory
+        image: ghcr.io/controlplaneio-fluxcd/flux-scanner-fake@sha256:5ca9000000000000000000000000000000000000000000000000000000000000
+        imagePullPolicy: IfNotPresent
+        name: sbom
+        resources:
+          limits:
+            memory: 2Gi
+          requests:
+            cpu: 200m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - mountPath: /tmp
+          name: temp
+        - mountPath: /pull-secrets/ghcr-auth
+          name: pull-secret-0
+          readOnly: true
+        - mountPath: /pull-secrets/registry-credentials
+          name: pull-secret-1
+          readOnly: true
+      nodeSelector:
+        kubernetes.io/os: linux
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: flux-scanner-sbom
+      volumes:
+      - emptyDir:
+          sizeLimit: 12Gi
+        name: temp
+      - name: pull-secret-0
+        secret:
+          optional: true
+          secretName: ghcr-auth
+      - name: pull-secret-1
+        secret:
+          optional: true
+          secretName: registry-credentials
+  ttlSecondsAfterFinished: 3600
+status: {}

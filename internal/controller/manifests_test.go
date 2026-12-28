@@ -4,19 +4,84 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 )
+
+// installNamespace is the namespace of the manifests under config.
+const installNamespace = "flux-system"
+
+// readManifests reads the objects of a YAML stream.
+func readManifests(g *WithT, data []byte) []*unstructured.Unstructured {
+	var objects []*unstructured.Unstructured
+	decoder := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
+	for {
+		obj := &unstructured.Unstructured{}
+		err := decoder.Decode(&obj.Object)
+		if errors.Is(err, io.EOF) {
+			return objects
+		}
+		g.Expect(err).ToNot(HaveOccurred())
+		if len(obj.Object) > 0 {
+			objects = append(objects, obj)
+		}
+	}
+}
+
+// kustomizeBuild builds a directory under config with the kustomize of
+// the Makefile, whose path 'make test' gives in KUSTOMIZE. The test is
+// skipped without it.
+func kustomizeBuild(t *testing.T, g *WithT, dir string) []byte {
+	t.Helper()
+	kustomize := os.Getenv("KUSTOMIZE")
+	if kustomize == "" {
+		t.Skip("KUSTOMIZE is not set: run the test with 'make test'")
+	}
+	cmd := exec.Command(kustomize, "build", filepath.Join("..", "..", "config", dir))
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	g.Expect(err).ToNot(HaveOccurred(), stderr.String())
+	return out
+}
+
+// findManifest returns the object of a kind and a name of a build, as the
+// given type.
+func findManifest[T any](g *WithT, objects []*unstructured.Unstructured, kind, name string) *T {
+	for _, obj := range objects {
+		if obj.GetKind() == kind && obj.GetName() == name {
+			typed := new(T)
+			g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, typed)).To(Succeed())
+			return typed
+		}
+	}
+	g.Expect(kind+"/"+name).To(BeEmpty(), "the object is not in the build")
+	return nil
+}
 
 // The manifests under config are accepted by the API server with strict
 // field validation: the sample and the test data follow the CRD of the
@@ -66,5 +131,238 @@ func TestManifests_Validation(t *testing.T) {
 
 			g.Expect(strictClient.Create(ctx, obj)).To(Succeed())
 		})
+	}
+}
+
+// The install has one overlay per engine, which sets the image of the
+// scanner, and a base that names no engine. Each overlay builds with a
+// plain 'kustomize build', has what the SBOM Jobs need, and agrees with
+// the names that the controller uses. Its probes run the scanner image's
+// entrypoint.
+func TestManifests_Overlays(t *testing.T) {
+	tests := []struct {
+		engine      string
+		wantImage   string
+		wantStorage string
+	}{
+		{
+			engine:      "grype",
+			wantImage:   "ghcr.io/controlplaneio-fluxcd/flux-scanner-grype:latest",
+			wantStorage: "30Gi",
+		},
+		{
+			engine:      "trivy",
+			wantImage:   "ghcr.io/controlplaneio-fluxcd/flux-scanner-trivy:latest",
+			wantStorage: "30Gi",
+		},
+	}
+
+	strictClient := client.WithFieldValidation(testClient, metav1.FieldValidationStrict)
+
+	for _, tt := range tests {
+		t.Run(tt.engine, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+
+			objects := readManifests(g, kustomizeBuild(t, g, tt.engine))
+
+			// The namespace is not created, and everything that has a
+			// namespace is in the one of Flux.
+			kinds := make(map[string]int)
+			for _, obj := range objects {
+				kinds[obj.GetKind()]++
+				if obj.GetNamespace() != "" {
+					g.Expect(obj.GetNamespace()).To(Equal(installNamespace), obj.GetKind()+"/"+obj.GetName())
+				}
+			}
+			g.Expect(kinds).ToNot(HaveKey("Namespace"))
+			g.Expect(kinds).To(HaveKeyWithValue("CustomResourceDefinition", 1))
+
+			// The scanner is the one of the engine, next to the controller.
+			deployment := findManifest[appsv1.Deployment](g, objects, "Deployment", "flux-scanner")
+			g.Expect(deployment.Spec.Strategy.Type).To(Equal(appsv1.RecreateDeploymentStrategyType))
+			pod := deployment.Spec.Template.Spec
+			g.Expect(pod.Containers).To(HaveLen(2))
+			manager, scannerContainer := pod.Containers[0], pod.Containers[1]
+			g.Expect(manager.Name).To(Equal("manager"))
+			g.Expect(scannerContainer.Name).To(Equal(ScannerContainerName))
+			g.Expect(scannerContainer.Image).To(Equal(tt.wantImage))
+			g.Expect(scannerContainer.Args).To(Equal([]string{"serve"}))
+
+			// The probes of the scanner run the health command of its
+			// program, by the path that the program has in the image of
+			// every engine: the path and the command are what the
+			// manifest and the images agree on.
+			dockerfile, err := os.ReadFile(filepath.Join("..", "..", "scanners", tt.engine, "Dockerfile"))
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(strings.Split(string(dockerfile), "\n")).To(ContainElement(`ENTRYPOINT ["/scanner"]`))
+			health := corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"/scanner", "health"}}}
+			probes := map[string]*corev1.Probe{
+				"startup":   scannerContainer.StartupProbe,
+				"liveness":  scannerContainer.LivenessProbe,
+				"readiness": scannerContainer.ReadinessProbe,
+			}
+			for name, probe := range probes {
+				g.Expect(probe).ToNot(BeNil(), name)
+				g.Expect(probe.ProbeHandler).To(Equal(health), name)
+				// The command gives up after 3 seconds, and is not
+				// killed before it has answered.
+				g.Expect(probe.TimeoutSeconds).To(BeNumerically(">", 3), name)
+				g.Expect(probe.PeriodSeconds).To(BeNumerically(">=", probe.TimeoutSeconds), name)
+				g.Expect(probe.InitialDelaySeconds).To(BeZero(), name)
+			}
+			// A scanner waits up to 2 minutes for the lock of its data
+			// directory before it answers, and is not restarted for it.
+			startup := scannerContainer.StartupProbe
+			g.Expect(time.Duration(startup.FailureThreshold*startup.PeriodSeconds) * time.Second).
+				To(BeNumerically(">", 2*time.Minute))
+			g.Expect(scannerContainer.LivenessProbe.FailureThreshold).To(BeEquivalentTo(3))
+			g.Expect(scannerContainer.ReadinessProbe.FailureThreshold).To(BeEquivalentTo(3))
+			// The controller keeps its own probes, on its health port.
+			g.Expect(manager.LivenessProbe.HTTPGet.Path).To(Equal("/healthz"))
+			g.Expect(manager.ReadinessProbe.HTTPGet.Path).To(Equal("/readyz"))
+			g.Expect(manager.StartupProbe).To(BeNil())
+			g.Expect(*scannerContainer.SecurityContext.ReadOnlyRootFilesystem).To(BeTrue())
+			g.Expect(*scannerContainer.SecurityContext.AllowPrivilegeEscalation).To(BeFalse())
+			g.Expect(scannerContainer.SecurityContext.Capabilities.Drop).To(Equal([]corev1.Capability{"ALL"}))
+			g.Expect(scannerContainer.Resources.Limits).To(HaveKey(corev1.ResourceMemory))
+			g.Expect(scannerContainer.VolumeMounts).To(ConsistOf(
+				corev1.VolumeMount{Name: "data", MountPath: "/data", SubPath: "scanner"}))
+			g.Expect(pod.Volumes).To(ConsistOf(corev1.Volume{
+				Name: "data",
+				VolumeSource: corev1.VolumeSource{
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "flux-scanner"},
+				},
+			}))
+			g.Expect(*pod.SecurityContext.FSGroup).To(BeEquivalentTo(65532))
+			g.Expect(*pod.SecurityContext.FSGroupChangePolicy).To(Equal(corev1.FSGroupChangeOnRootMismatch))
+
+			// The controller is told its namespace and its pod, where it
+			// reads the image of the scanner, and has the upload port.
+			g.Expect(manager.Env).To(ConsistOf(
+				corev1.EnvVar{Name: "RUNTIME_NAMESPACE", ValueFrom: &corev1.EnvVarSource{
+					FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"},
+				}},
+				corev1.EnvVar{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{
+					FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
+				}},
+			))
+			g.Expect(manager.Ports).To(ContainElement(
+				corev1.ContainerPort{Name: "http-upload", ContainerPort: 9292, Protocol: corev1.ProtocolTCP}))
+
+			// The volume of the scanner.
+			claim := findManifest[corev1.PersistentVolumeClaim](g, objects, "PersistentVolumeClaim", "flux-scanner")
+			g.Expect(claim.Spec.Resources.Requests.Storage().String()).To(Equal(tt.wantStorage))
+			g.Expect(claim.Spec.AccessModes).To(Equal([]corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}))
+
+			// The service account of the SBOM Jobs.
+			account := findManifest[corev1.ServiceAccount](g, objects, "ServiceAccount", SBOMJobName)
+			g.Expect(*account.AutomountServiceAccountToken).To(BeFalse())
+
+			// The role of the controller in its namespace, for the Jobs,
+			// their pods and their service account, bound to its account.
+			role := findManifest[rbacv1.Role](g, objects, "Role", "flux-scanner-manager-role")
+			g.Expect(role.Rules).To(ConsistOf(
+				rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"}},
+				rbacv1.PolicyRule{
+					APIGroups:     []string{""},
+					Resources:     []string{"serviceaccounts"},
+					ResourceNames: []string{SBOMJobName},
+					Verbs:         []string{"get"},
+				},
+				rbacv1.PolicyRule{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"create", "delete", "get", "list", "watch"}},
+			))
+			binding := findManifest[rbacv1.RoleBinding](g, objects, "RoleBinding", "flux-scanner-manager-rolebinding")
+			g.Expect(binding.RoleRef).To(Equal(rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "flux-scanner-manager-role"}))
+			g.Expect(binding.Subjects).To(ConsistOf(
+				rbacv1.Subject{Kind: "ServiceAccount", Name: pod.ServiceAccountName, Namespace: installNamespace}))
+			// No role of the install reads a Secret.
+			clusterRole := findManifest[rbacv1.ClusterRole](g, objects, "ClusterRole", "flux-scanner-manager-role")
+			for _, rule := range append(role.Rules, clusterRole.Rules...) {
+				g.Expect(rule.Resources).ToNot(ContainElement("secrets"))
+				g.Expect(rule.Resources).ToNot(ContainElement("*"))
+			}
+
+			// The Jobs reach the upload port by the Service, which
+			// selects the pod of the controller.
+			podLabels := labels.Set(deployment.Spec.Template.Labels)
+			service := findManifest[corev1.Service](g, objects, "Service", "flux-scanner")
+			g.Expect(labels.SelectorFromSet(service.Spec.Selector).Matches(podLabels)).To(BeTrue())
+			g.Expect(service.Spec.Ports).To(ConsistOf(corev1.ServicePort{
+				Name:       "http-upload",
+				Port:       9292,
+				Protocol:   corev1.ProtocolTCP,
+				TargetPort: intstr.FromString("http-upload"),
+			}))
+
+			// The policy selects the pod of the controller, lets the pods
+			// of the SBOM Jobs reach the upload port and nobody else, and
+			// leaves the metrics port open.
+			policy := findManifest[networkingv1.NetworkPolicy](g, objects, "NetworkPolicy", "flux-scanner")
+			policySelector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(policySelector.Matches(podLabels)).To(BeTrue())
+			g.Expect(policy.Spec.PolicyTypes).To(Equal([]networkingv1.PolicyType{networkingv1.PolicyTypeIngress}))
+			g.Expect(policy.Spec.Ingress).To(HaveLen(2))
+			upload, metrics := policy.Spec.Ingress[0], policy.Spec.Ingress[1]
+			g.Expect(upload.Ports).To(HaveLen(1))
+			g.Expect(upload.Ports[0].Port.String()).To(Equal("http-upload"))
+			g.Expect(upload.From).To(HaveLen(1))
+			g.Expect(upload.From[0].NamespaceSelector).To(BeNil())
+			g.Expect(upload.From[0].IPBlock).To(BeNil())
+			from, err := metav1.LabelSelectorAsSelector(upload.From[0].PodSelector)
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(from.Matches(labels.Set(sbomJobLabels()))).To(BeTrue())
+			g.Expect(from.Matches(podLabels)).To(BeFalse())
+			g.Expect(metrics.From).To(BeEmpty())
+			g.Expect(metrics.Ports).To(HaveLen(1))
+			g.Expect(metrics.Ports[0].Port.String()).To(Equal("http-metrics"))
+
+			// The API server accepts every object, with strict field
+			// validation. The objects are not created: a cluster-scoped one
+			// gets a name of its own, and the others a namespace.
+			ns, err := testEnv.CreateNamespace(ctx, "test")
+			g.Expect(err).ToNot(HaveOccurred())
+			for _, obj := range objects {
+				if obj.GetKind() == "CustomResourceDefinition" {
+					continue
+				}
+				if obj.GetNamespace() != "" {
+					obj.SetNamespace(ns.Name)
+				} else {
+					obj.SetName(obj.GetName() + "-" + ns.Name)
+				}
+				g.Expect(strictClient.Create(ctx, obj, client.DryRunAll)).To(Succeed(), obj.GetKind()+"/"+obj.GetName())
+			}
+		})
+	}
+}
+
+// The base of the install names no engine: it deploys the controller with
+// a scanner image that no registry has, which an overlay replaces.
+func TestManifests_BaseNamesNoEngine(t *testing.T) {
+	g := NewWithT(t)
+
+	base := kustomizeBuild(t, g, "default")
+	objects := readManifests(g, base)
+	deployment := findManifest[appsv1.Deployment](g, objects, "Deployment", "flux-scanner")
+	g.Expect(deployment.Spec.Template.Spec.Containers[1].Image).To(Equal("scanner.invalid/flux-scanner-engine:latest"))
+
+	// Neither the build nor a file of the base, comments included.
+	for _, engine := range []string{"grype", "trivy"} {
+		g.Expect(strings.ToLower(string(base))).ToNot(ContainSubstring(engine))
+	}
+	for _, dir := range []string{"crd", "default", "manager", "rbac"} {
+		files, err := filepath.Glob(filepath.Join("..", "..", "config", dir, "*.yaml"))
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(files).ToNot(BeEmpty())
+		for _, file := range files {
+			data, err := os.ReadFile(file)
+			g.Expect(err).ToNot(HaveOccurred())
+			for _, engine := range []string{"grype", "trivy"} {
+				g.Expect(strings.ToLower(string(data))).ToNot(ContainSubstring(engine), file)
+			}
+		}
 	}
 }

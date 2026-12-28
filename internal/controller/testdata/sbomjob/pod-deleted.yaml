@@ -1,0 +1,81 @@
+# The status of a Job and of its pod: the same, while the pod is still terminating.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job np-podgone), when the Job got the FailureTarget condition, at 23:14:22.
+# The pod is being deleted: it has a deletion timestamp.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:14:22Z'
+    lastTransitionTime: '2026-12-27T23:14:22Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: FailureTarget
+  ready: 0
+  startTime: '2026-12-27T23:14:12Z'
+  terminating: 1
+  uncountedTerminatedPods:
+    failed:
+    - 281a0a3f-2f5b-4301-913d-72f82623cbea
+pod:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:14:13Z'
+    observedGeneration: 2
+    status: 'True'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:14:12Z'
+    observedGeneration: 2
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:14:13Z'
+    observedGeneration: 2
+    status: 'True'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:14:13Z'
+    observedGeneration: 2
+    status: 'True'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:14:12Z'
+    observedGeneration: 2
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - containerID: containerd://a1e5cec29ac5ae26869471eb607ff9345a1d4d8da8930b9184e20e6011f372e8
+    image: docker.io/library/busybox:1.36
+    imageID: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    lastState: {}
+    name: c
+    ready: true
+    resources: {}
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-27T23:14:13Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 10
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-p4hxk
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.4
+  hostIPs:
+  - ip: 172.18.0.4
+  observedGeneration: 2
+  phase: Running
+  podIP: 10.244.2.25
+  podIPs:
+  - ip: 10.244.2.25
+  qosClass: BestEffort
+  resources: {}
+  startTime: '2026-12-27T23:14:12Z'
+podDeleting: true

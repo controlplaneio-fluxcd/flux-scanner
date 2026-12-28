@@ -1,0 +1,90 @@
+# The status of a Job and of its pod: the program exits with 0.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job complete), at the end.
+job:
+  completionTime: '2026-12-27T23:12:21Z'
+  conditions:
+  - lastProbeTime: '2026-12-27T23:12:21Z'
+    lastTransitionTime: '2026-12-27T23:12:21Z'
+    message: Reached expected number of succeeded pods
+    reason: CompletionsReached
+    status: 'True'
+    type: SuccessCriteriaMet
+  - lastProbeTime: '2026-12-27T23:12:21Z'
+    lastTransitionTime: '2026-12-27T23:12:21Z'
+    message: Reached expected number of succeeded pods
+    reason: CompletionsReached
+    status: 'True'
+    type: Complete
+  ready: 0
+  startTime: '2026-12-27T23:12:08Z'
+  succeeded: 1
+  terminating: 0
+  uncountedTerminatedPods: {}
+pod:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:20Z'
+    observedGeneration: 1
+    status: 'False'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:08Z'
+    observedGeneration: 1
+    reason: PodCompleted
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:19Z'
+    observedGeneration: 1
+    reason: PodCompleted
+    status: 'False'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:19Z'
+    observedGeneration: 1
+    reason: PodCompleted
+    status: 'False'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:08Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - containerID: containerd://4c683839a5a493a06390ea8c1a5ffb6ab2ca00467b5d0cdc909ec0781c79825e
+    image: docker.io/library/busybox:1.36
+    imageID: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    lastState: {}
+    name: c
+    ready: false
+    resources: {}
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://4c683839a5a493a06390ea8c1a5ffb6ab2ca00467b5d0cdc909ec0781c79825e
+        exitCode: 0
+        finishedAt: '2026-12-27T23:12:18Z'
+        reason: Completed
+        startedAt: '2026-12-27T23:12:18Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 10
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-lfssc
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.3
+  hostIPs:
+  - ip: 172.18.0.3
+  observedGeneration: 1
+  phase: Succeeded
+  qosClass: BestEffort
+  resources: {}
+  startTime: '2026-12-27T23:12:08Z'
+podDeleting: false

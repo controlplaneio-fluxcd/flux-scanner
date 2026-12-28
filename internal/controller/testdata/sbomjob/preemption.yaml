@@ -1,0 +1,96 @@
+# The status of a Job and of its pod: the pod is preempted by the scheduler.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job preempt-victim), when the Job got the FailureTarget condition, at 23:16:49.
+# The pod is being deleted: it has a deletion timestamp.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:16:49Z'
+    lastTransitionTime: '2026-12-27T23:16:49Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: FailureTarget
+  ready: 0
+  startTime: '2026-12-27T23:16:43Z'
+  terminating: 1
+  uncountedTerminatedPods:
+    failed:
+    - fcb0cc37-7ef6-46cd-bf64-a4b4e2d2c657
+pod:
+  allocatedResources:
+    cpu: '10'
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:16:48Z'
+    message: 'default-scheduler: preempting to accommodate a higher priority pod'
+    observedGeneration: 1
+    reason: PreemptionByScheduler
+    status: 'True'
+    type: DisruptionTarget
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:16:43Z'
+    observedGeneration: 2
+    status: 'True'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:16:43Z'
+    observedGeneration: 2
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:16:43Z'
+    observedGeneration: 2
+    status: 'True'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:16:43Z'
+    observedGeneration: 2
+    status: 'True'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:16:43Z'
+    observedGeneration: 2
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - allocatedResources:
+      cpu: '10'
+    containerID: containerd://fc9ef49678613cd2569962e15689d8513ddf7dbe693a3efc4024e594f4a286b7
+    image: docker.io/library/busybox:1.36
+    imageID: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    lastState: {}
+    name: c
+    ready: true
+    resources:
+      requests:
+        cpu: '10'
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-27T23:16:43Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 10
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-lzzgr
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.6
+  hostIPs:
+  - ip: 172.18.0.6
+  observedGeneration: 2
+  phase: Running
+  podIP: 10.244.1.61
+  podIPs:
+  - ip: 10.244.1.61
+  qosClass: Burstable
+  resources:
+    requests:
+      cpu: 9987m
+  startTime: '2026-12-27T23:16:43Z'
+podDeleting: true

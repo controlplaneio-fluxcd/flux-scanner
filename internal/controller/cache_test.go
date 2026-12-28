@@ -52,6 +52,7 @@ func fullPod() *corev1.Pod {
 		},
 		Spec: corev1.PodSpec{
 			NodeName:           "node-1",
+			HostNetwork:        true,
 			ServiceAccountName: "cache",
 			RestartPolicy:      corev1.RestartPolicyAlways,
 			Volumes:            []corev1.Volume{{Name: "data"}},
@@ -83,6 +84,7 @@ func fullPod() *corev1.Pod {
 		Status: corev1.PodStatus{
 			Phase:  corev1.PodRunning,
 			PodIP:  "10.244.1.7",
+			PodIPs: []corev1.PodIP{{IP: "10.244.1.7"}, {IP: "fd00:10:244:1::7"}},
 			HostIP: "172.18.0.3",
 			Conditions: []corev1.PodCondition{{
 				Type:   corev1.PodReady,
@@ -154,7 +156,6 @@ func TestTransformPod(t *testing.T) {
 				EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", Image: "busybox:1.37"},
 			}},
 		},
-		// The phase, and the image of a status, are not read.
 		Status: corev1.PodStatus{
 			InitContainerStatuses: []corev1.ContainerStatus{{
 				Name:    "init",
@@ -353,4 +354,122 @@ func TestTransform_OtherObjects(t *testing.T) {
 			g.Expect(got).To(BeIdenticalTo(tt.obj))
 		})
 	}
+}
+
+// The cache of the program keeps, of the pod of an SBOM Job of the
+// controller, what says why the Job failed, and of every other pod what
+// TransformPod keeps.
+func TestNewPodTransform(t *testing.T) {
+	g := NewWithT(t)
+	const namespace = "flux-system"
+
+	// jobPod returns the pod of an SBOM Job that was evicted, as the API
+	// server sends it.
+	jobPod := func() *corev1.Pod {
+		pod := fullPod()
+		pod.Namespace = namespace
+		pod.Labels = sbomJobLabels()
+		pod.Labels[jobNameLabel] = "flux-scanner-sbom-e889da6e05dd6999c81bf5c3"
+		pod.DeletionTimestamp = new(metav1.Date(2026, 12, 27, 14, 5, 0, 0, time.UTC))
+		pod.Status.Phase = corev1.PodFailed
+		pod.Status.Reason = "Evicted"
+		pod.Status.Message = `Usage of EmptyDir volume "temp" exceeds the limit "12Gi". `
+		pod.Status.PodIP = "10.244.1.59"
+		pod.Status.PodIPs = []corev1.PodIP{{IP: "10.244.1.59"}}
+		pod.Status.HostIP = "172.18.0.6"
+		pod.Status.StartTime = new(metav1.Date(2026, 12, 27, 14, 2, 11, 0, time.UTC))
+		pod.Status.Conditions = []corev1.PodCondition{{
+			Type:               corev1.DisruptionTarget,
+			Status:             corev1.ConditionTrue,
+			Reason:             "TerminationByKubelet",
+			Message:            "The node was low on resource: ephemeral-storage.",
+			LastTransitionTime: metav1.Date(2026, 12, 27, 14, 4, 0, 0, time.UTC),
+		}}
+		pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+			ExitCode:    23,
+			Reason:      "Error",
+			Message:     `{"code":23,"reason":"Terminated","message":"terminated by a signal"}`,
+			ContainerID: "containerd://753ac434b2ce",
+			StartedAt:   metav1.Date(2026, 12, 27, 14, 2, 12, 0, time.UTC),
+			FinishedAt:  metav1.Date(2026, 12, 27, 14, 4, 30, 0, time.UTC),
+		}}
+		return pod
+	}
+
+	transform := NewPodTransform(namespace)
+	got, err := transform(jobPod())
+	g.Expect(err).ToNot(HaveOccurred())
+
+	// The whole pod is compared, so that a field that is kept by mistake
+	// fails the test: what is more than TransformPod keeps is listed.
+	base, err := TransformPod(jobPod())
+	g.Expect(err).ToNot(HaveOccurred())
+	want := base.(*corev1.Pod)
+	want.Status.Phase = corev1.PodFailed
+	want.DeletionTimestamp = new(metav1.Date(2026, 12, 27, 14, 5, 0, 0, time.UTC))
+	want.Status.Reason = "Evicted"
+	want.Status.Message = `Usage of EmptyDir volume "temp" exceeds the limit "12Gi". `
+	want.Status.Conditions = []corev1.PodCondition{{
+		Type:    corev1.DisruptionTarget,
+		Status:  corev1.ConditionTrue,
+		Reason:  "TerminationByKubelet",
+		Message: "The node was low on resource: ephemeral-storage.",
+	}}
+	want.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+		ExitCode: 23,
+		Reason:   "Error",
+		Message:  `{"code":23,"reason":"Terminated","message":"terminated by a signal"}`,
+	}}
+	g.Expect(got).To(Equal(want))
+	g.Expect(got.(*corev1.Pod).ManagedFields).To(BeEmpty())
+
+	// The cache can transform an object more than once.
+	again, err := transform(got)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(again).To(Equal(want))
+
+	// The states of a container that waits and of one that runs.
+	pod := jobPod()
+	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+		Reason:  "ImagePullBackOff",
+		Message: "Back-off pulling image",
+	}}
+	got, err = transform(pod)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(got.(*corev1.Pod).Status.ContainerStatuses[0].State).To(Equal(corev1.ContainerState{
+		Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "Back-off pulling image"},
+	}))
+	pod = jobPod()
+	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{
+		StartedAt: metav1.Date(2026, 12, 27, 14, 2, 12, 0, time.UTC),
+	}}
+	got, err = transform(pod)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(got.(*corev1.Pod).Status.ContainerStatuses[0].State).To(Equal(corev1.ContainerState{
+		Running: &corev1.ContainerStateRunning{},
+	}))
+
+	// Every other pod is trimmed as TransformPod trims it: a pod of
+	// another namespace with the labels of an SBOM Job, a pod of the
+	// namespace of the controller without them, and any pod of a workload.
+	elsewhere := jobPod()
+	elsewhere.Namespace = "apps"
+	neighbour := jobPod()
+	neighbour.Labels = map[string]string{"app.kubernetes.io/name": "source-controller"}
+	for _, pod := range []*corev1.Pod{elsewhere, neighbour, fullPod()} {
+		got, err := transform(pod.DeepCopy())
+		g.Expect(err).ToNot(HaveOccurred())
+		want, err := TransformPod(pod.DeepCopy())
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(got).To(Equal(want))
+		g.Expect(got.(*corev1.Pod).DeletionTimestamp).To(BeNil())
+		g.Expect(got.(*corev1.Pod).Status.Reason).To(BeEmpty())
+		g.Expect(got.(*corev1.Pod).Status.Conditions).To(BeEmpty())
+	}
+
+	// What is not a pod is returned as it is.
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}}
+	other, err := transform(node)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(other).To(BeIdenticalTo(node))
 }
