@@ -41,11 +41,9 @@ func TestServer_StartInterrupted(t *testing.T) {
 	s.Upload(imageA, linuxArm64)
 	db := filepath.Join(s.Dir, "fake", "db")
 
-	// A second scanner on the same volume stands for the next start.
-	st, err := store.Open(s.Dir, "fake")
-	g.Expect(err).ToNot(HaveOccurred())
-	defer st.Close()
-	srv, err := server.New(server.Options{Engine: s.Engine, Store: st, Now: s.Clock.Now})
+	// A second server on the store of the scanner stands for the next
+	// start: the volume has one store at a time.
+	srv, err := server.New(server.Options{Engine: s.Engine, Store: s.Store(), Now: s.Clock.Now})
 	g.Expect(err).ToNot(HaveOccurred())
 	defer srv.Close()
 	build := func() string {
@@ -93,11 +91,9 @@ func TestServer_BuildInUseCannotBeRead(t *testing.T) {
 		t.Skip("the root user reads a directory without permissions")
 	}
 
-	// A second scanner on the same volume stands for the next start.
-	st, err := store.Open(s.Dir, "fake")
-	g.Expect(err).ToNot(HaveOccurred())
-	defer st.Close()
-	srv, err := server.New(server.Options{Engine: s.Engine, Store: st, Now: s.Clock.Now})
+	// A second server on the store of the scanner stands for the next
+	// start: the volume has one store at a time.
+	srv, err := server.New(server.Options{Engine: s.Engine, Store: s.Store(), Now: s.Clock.Now})
 	g.Expect(err).ToNot(HaveOccurred())
 	defer srv.Close()
 	status := func() scanner.Status {
@@ -149,10 +145,7 @@ func TestServer_SwitchFailsAfterTheLinkMoved(t *testing.T) {
 
 	// The volume is left as that switch leaves it: the link points at
 	// the new build, and the scanner has not been told.
-	st, err := store.Open(s.Dir, "fake")
-	g.Expect(err).ToNot(HaveOccurred())
-	defer st.Close()
-	builds, err := st.Builds(store.DatabaseDir)
+	builds, err := s.Store().Builds(store.DatabaseDir)
 	g.Expect(err).ToNot(HaveOccurred())
 	next, err := builds.Next()
 	g.Expect(err).ToNot(HaveOccurred())

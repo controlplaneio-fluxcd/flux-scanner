@@ -1,0 +1,29 @@
+# The status of a Job and of its pod: the Job passes its activeDeadlineSeconds with a pod that no node has room for.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job unschedulable-memory), when the Job got the FailureTarget condition, at 23:13:08.
+# The pod is being deleted: it has a deletion timestamp.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:13:08Z'
+    lastTransitionTime: '2026-12-27T23:13:08Z'
+    message: Job was active longer than specified deadline
+    reason: DeadlineExceeded
+    status: 'True'
+    type: FailureTarget
+  ready: 0
+  startTime: '2026-12-27T23:12:08Z'
+  terminating: 1
+  uncountedTerminatedPods:
+    failed:
+    - 795483ef-2ea0-4077-be7a-c7142a5352bf
+pod:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:08Z'
+    message: '0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 Insufficient memory. no new claims to deallocate, preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling.'
+    observedGeneration: 1
+    reason: Unschedulable
+    status: 'False'
+    type: PodScheduled
+  phase: Pending
+  qosClass: Burstable
+podDeleting: true

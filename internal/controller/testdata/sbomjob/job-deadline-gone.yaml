@@ -1,0 +1,22 @@
+# The status of a Job and of its pod: the same, once the pod is deleted.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job deadline), at the end.
+# The pod is gone.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:12:17Z'
+    lastTransitionTime: '2026-12-27T23:12:17Z'
+    message: Job was active longer than specified deadline
+    reason: DeadlineExceeded
+    status: 'True'
+    type: FailureTarget
+  - lastProbeTime: '2026-12-27T23:12:23Z'
+    lastTransitionTime: '2026-12-27T23:12:23Z'
+    message: Job was active longer than specified deadline
+    reason: DeadlineExceeded
+    status: 'True'
+    type: Failed
+  failed: 1
+  ready: 0
+  startTime: '2026-12-27T23:12:07Z'
+  terminating: 0
+  uncountedTerminatedPods: {}

@@ -1,0 +1,68 @@
+# The status of a Job and of its pod: the Job is active and its pod waits for an image that cannot be pulled.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job nopull), at the end.
+job:
+  active: 1
+  ready: 0
+  startTime: '2026-12-27T23:12:08Z'
+  terminating: 0
+  uncountedTerminatedPods: {}
+pod:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:08Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:08Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:08Z'
+    message: 'containers with unready status: [c]'
+    observedGeneration: 1
+    reason: ContainersNotReady
+    status: 'False'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:08Z'
+    message: 'containers with unready status: [c]'
+    observedGeneration: 1
+    reason: ContainersNotReady
+    status: 'False'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:08Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - image: flux-scanner-research-registry:5000/lib/doesnotexist:v1
+    imageID: ''
+    lastState: {}
+    name: c
+    ready: false
+    restartCount: 0
+    started: false
+    state:
+      waiting:
+        message: 'Back-off pulling image "flux-scanner-research-registry:5000/lib/doesnotexist:v1": ErrImagePull: rpc error: code = NotFound desc = failed to pull and unpack image "flux-scanner-research-registry:5000/lib/doesnotexist:v1": failed to resolve reference "flux-scanner-research-registry:5000/lib/doesnotexist:v1": flux-scanner-research-registry:5000/lib/doesnotexist:v1: not found'
+        reason: ImagePullBackOff
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-hbrzb
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.6
+  hostIPs:
+  - ip: 172.18.0.6
+  observedGeneration: 1
+  phase: Pending
+  podIP: 10.244.1.49
+  podIPs:
+  - ip: 10.244.1.49
+  qosClass: BestEffort
+  resources: {}
+  startTime: '2026-12-27T23:12:08Z'
+podDeleting: false

@@ -6,6 +6,7 @@ package store
 import (
 	"bytes"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -116,6 +117,123 @@ func files(t *testing.T, st *Store) []string {
 	})
 	g.Expect(err).ToNot(HaveOccurred())
 	return list
+}
+
+// logWriter gives every line that is logged to a channel.
+type logWriter chan string
+
+// Write gives a line to the channel.
+func (w logWriter) Write(p []byte) (int, error) {
+	w <- string(p)
+	return len(p), nil
+}
+
+// One scanner at a time has the directory of an engine: a second one
+// waits for the first to close, touches nothing meanwhile, and gives up
+// after a time.
+func TestOpen_Lock(t *testing.T) {
+	// setLock sets the wait for the lock and the time between two tries
+	// for the time of a test.
+	setLock := func(t *testing.T, wait, retry time.Duration) {
+		t.Helper()
+		oldWait, oldRetry := lockWait, lockRetry
+		lockWait, lockRetry = wait, retry
+		t.Cleanup(func() { lockWait, lockRetry = oldWait, oldRetry })
+	}
+
+	t.Run("a second open fails while the first one holds the directory", func(t *testing.T) {
+		g := NewWithT(t)
+		setLock(t, 50*time.Millisecond, 5*time.Millisecond)
+		dir := t.TempDir()
+
+		first, err := Open(dir, "grype")
+		g.Expect(err).ToNot(HaveOccurred())
+		defer first.Close()
+		tmp, err := first.CreateTemp()
+		g.Expect(err).ToNot(HaveOccurred())
+		_, err = tmp.WriteString("half an upload")
+		g.Expect(err).ToNot(HaveOccurred())
+
+		_, err = Open(dir, "grype")
+		g.Expect(err).To(MatchError(ErrLocked))
+		g.Expect(err).To(MatchError(ContainSubstring(filepath.Join(dir, "grype.lock"))))
+
+		// The file that the first scanner writes is still there, and the
+		// first scanner still works.
+		g.Expect(tmp.Path()).To(BeARegularFile())
+		_, err = tmp.WriteString(", and the rest")
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(tmp.Discard()).To(Succeed())
+		saveSBOM(t, first, key(digestA), 1, "sbom")
+
+		// Another engine has another directory, and another lock.
+		trivy, err := Open(dir, "trivy")
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(trivy.Close()).To(Succeed())
+	})
+
+	t.Run("a second open waits for the first one to close", func(t *testing.T) {
+		g := NewWithT(t)
+		setLock(t, time.Minute, 5*time.Millisecond)
+		lines := make(logWriter, 16)
+		old := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(lines, nil)))
+		t.Cleanup(func() { slog.SetDefault(old) })
+		dir := t.TempDir()
+
+		first, err := Open(dir, "grype")
+		g.Expect(err).ToNot(HaveOccurred())
+		tmp, err := first.CreateTemp()
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(tmp.Close()).To(Succeed())
+
+		type opened struct {
+			st  *Store
+			err error
+		}
+		second := make(chan opened, 1)
+		go func() {
+			st, err := Open(dir, "grype")
+			second <- opened{st, err}
+		}()
+
+		// The second open says that it waits, once, and waits.
+		g.Expect(<-lines).To(And(
+			ContainSubstring("waiting for another scanner to release the directory of the engine"),
+			ContainSubstring("grype.lock"),
+		))
+		g.Expect(second).ToNot(Receive())
+		g.Expect(tmp.Path()).To(BeARegularFile(), "nothing is removed under the first scanner")
+
+		// The first scanner ends: the second one has the directory,
+		// and removes what the first one left in tmp/.
+		g.Expect(first.Close()).To(Succeed())
+		got := <-second
+		g.Expect(got.err).ToNot(HaveOccurred())
+		defer got.st.Close()
+		g.Expect(tmp.Path()).ToNot(BeAnExistingFile())
+		g.Expect(lines).To(BeEmpty())
+	})
+
+	t.Run("a store that fails to open releases the directory", func(t *testing.T) {
+		g := NewWithT(t)
+		setLock(t, 50*time.Millisecond, 5*time.Millisecond)
+		dir := t.TempDir()
+		g.Expect(os.Mkdir(filepath.Join(dir, "grype"), 0o755)).To(Succeed())
+		if os.Getuid() == 0 {
+			t.Skip("the root user writes to a directory without permissions")
+		}
+		g.Expect(os.Chmod(filepath.Join(dir, "grype"), 0o555)).To(Succeed())
+
+		_, err := Open(dir, "grype")
+		g.Expect(err).To(HaveOccurred())
+		g.Expect(err).ToNot(MatchError(ErrLocked))
+
+		g.Expect(os.Chmod(filepath.Join(dir, "grype"), 0o755)).To(Succeed())
+		st, err := Open(dir, "grype")
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(st.Close()).To(Succeed())
+	})
 }
 
 func TestOpen(t *testing.T) {

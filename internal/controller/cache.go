@@ -6,7 +6,74 @@ package controller
 import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	toolscache "k8s.io/client-go/tools/cache"
 )
+
+// NewPodTransform returns the transform of the pods of the cache, for a
+// controller that runs its SBOM Jobs in the given namespace. It trims a pod
+// as TransformPod does, and keeps more of the pods of the SBOM Jobs: see
+// keepJobPodStatus. No other pod of the cluster keeps anything more.
+func NewPodTransform(jobNamespace string) toolscache.TransformFunc {
+	return func(obj any) (any, error) {
+		pod, ok := obj.(*corev1.Pod)
+		if !ok {
+			return obj, nil
+		}
+		trimmed := trimPod(pod)
+		if pod.Namespace == jobNamespace && isSBOMJobPod(pod) {
+			keepJobPodStatus(trimmed, pod)
+		}
+		return trimmed, nil
+	}
+}
+
+// keepJobPodStatus copies to the trimmed pod of an SBOM Job what the
+// controller reads of it and of no other pod: whether and how it ended.
+//
+// It keeps the deletion timestamp, phase, reason and message of the pod,
+// the type, the status, the reason and the message of its conditions, and
+// the state of its containers: the reason and the message of one that
+// waits, and the exit code, the reason and the message of one that ended.
+// The message of a container that ended is the termination message of the
+// sbom command.
+func keepJobPodStatus(trimmed, pod *corev1.Pod) {
+	trimmed.DeletionTimestamp = pod.DeletionTimestamp
+	trimmed.Status.Phase = pod.Status.Phase
+	trimmed.Status.Reason = pod.Status.Reason
+	trimmed.Status.Message = pod.Status.Message
+
+	if n := len(pod.Status.Conditions); n > 0 {
+		trimmed.Status.Conditions = make([]corev1.PodCondition, n)
+		for i := range pod.Status.Conditions {
+			trimmed.Status.Conditions[i] = corev1.PodCondition{
+				Type:    pod.Status.Conditions[i].Type,
+				Status:  pod.Status.Conditions[i].Status,
+				Reason:  pod.Status.Conditions[i].Reason,
+				Message: pod.Status.Conditions[i].Message,
+			}
+		}
+	}
+
+	for i := range pod.Status.ContainerStatuses {
+		state := &pod.Status.ContainerStatuses[i].State
+		kept := &trimmed.Status.ContainerStatuses[i].State
+		switch {
+		case state.Terminated != nil:
+			*kept = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				ExitCode: state.Terminated.ExitCode,
+				Reason:   state.Terminated.Reason,
+				Message:  state.Terminated.Message,
+			}}
+		case state.Waiting != nil:
+			*kept = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+				Reason:  state.Waiting.Reason,
+				Message: state.Waiting.Message,
+			}}
+		case state.Running != nil:
+			*kept = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+		}
+	}
+}
 
 // TransformPod trims a pod to what the controller reads, before the pod is
 // committed to the cache. The pods of the whole cluster are cached, so what
@@ -17,18 +84,25 @@ import (
 // every container of the spec, and the name and the image ID of every
 // container status. Of the state of a container it keeps one fact, whether
 // the container waits for its image. Everything else is dropped: the managed
-// fields, the other owner references, the phase and the image of a container
-// status, which is not a name the image can be told by. The UID and the
-// resource version are kept for the cache itself.
+// fields, the other owner references and the image of a container status,
+// which is not a name the image can be told by. The UID and the resource
+// version are kept for the cache itself.
 //
 // Code that reads another field of a pod from the cache gets it empty: the
 // field has to be added here first. What is not a pod is returned as it is.
+//
+// The program uses NewPodTransform, which keeps more of the pods of the SBOM
+// Jobs of the controller.
 func TransformPod(obj any) (any, error) {
 	pod, ok := obj.(*corev1.Pod)
 	if !ok {
 		return obj, nil
 	}
+	return trimPod(pod), nil
+}
 
+// trimPod returns a pod with what TransformPod keeps of it.
+func trimPod(pod *corev1.Pod) *corev1.Pod {
 	trimmed := &corev1.Pod{
 		TypeMeta: pod.TypeMeta,
 		ObjectMeta: metav1.ObjectMeta{
@@ -73,7 +147,7 @@ func TransformPod(obj any) (any, error) {
 			trimmed.Spec.EphemeralContainers[i].Image = pod.Spec.EphemeralContainers[i].Image
 		}
 	}
-	return trimmed, nil
+	return trimmed
 }
 
 // trimContainerStatuses keeps the name and the image ID of the

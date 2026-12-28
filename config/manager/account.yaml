@@ -5,3 +5,14 @@ metadata:
   labels:
     app.kubernetes.io/name: flux-scanner
   name: flux-scanner
+---
+# The service account of the SBOM Jobs, which pull the scanned images.
+# It has no role. The names under imagePullSecrets are the pull secrets of
+# the scanned images: the controller mounts each of them into every Job.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/name: flux-scanner
+  name: flux-scanner-sbom
+automountServiceAccountToken: false

@@ -23,6 +23,12 @@
 // A second database of the engine, such as an index of Java archives, has
 // a directory of its own next to db/, with the same content.
 //
+// One scanner at a time has the directory of an engine. Open takes a lock
+// on the file <engine>.lock, next to the directory, and holds it until
+// Close: a second scanner on the same volume, as when a pod is replaced
+// while it still runs or two pods of one node mount the volume, waits for
+// the first one to end and does not empty tmp/ under it.
+//
 // A file is written to tmp/, synced, renamed into place, and its directory
 // is synced: it exists whole or not at all, whether the process is killed
 // or the node loses power. What a kill leaves behind is removed when the
@@ -48,12 +54,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
@@ -68,7 +76,24 @@ const (
 	sbomsDir    = "sboms"
 	findingsDir = "findings"
 	tmpDir      = "tmp"
+
+	// lockSuffix is what follows the name of an engine
+	// in the name of the lock file of its directory.
+	lockSuffix = ".lock"
 )
+
+var (
+	// lockWait is the time Open waits for a scanner
+	// that has the directory of the engine to release it.
+	lockWait = 2 * time.Minute
+
+	// lockRetry is the time between two tries to take the lock.
+	lockRetry = 250 * time.Millisecond
+)
+
+// ErrLocked is the error of Open when another scanner has the directory
+// of the engine and does not release it in time.
+var ErrLocked = errors.New("another scanner has the directory of the engine")
 
 // ErrNotFound is the error for a file that the store does not have.
 // A damaged file is reported with this error too.
@@ -91,6 +116,10 @@ type Store struct {
 	// root is that directory. Every file is opened through it.
 	root *os.Root
 
+	// lock is the lock file of the directory, which is locked
+	// for as long as the store is open.
+	lock *os.File
+
 	// mu is held while a file is moved into place or removed. It is
 	// held for one file or one image at a time, never for a scan. It
 	// makes one step of what has to be one: the move of an SBOM with
@@ -108,6 +137,11 @@ type Store struct {
 
 // Open opens the directory of the engine under dir and creates what is
 // missing of it. It removes the files that a kill left in tmp/.
+//
+// The directory is locked until Close, with an advisory lock on a file
+// next to it. When another scanner has the lock, Open says so in the log,
+// waits two minutes for it and then fails with ErrLocked: nothing of the
+// directory is touched before the lock is taken.
 func Open(dir, engine string) (*Store, error) {
 	if !engineRegexp.MatchString(engine) {
 		return nil, fmt.Errorf("engine name %q cannot be a directory name", engine)
@@ -119,29 +153,67 @@ func Open(dir, engine string) (*Store, error) {
 	if err := os.MkdirAll(abs, 0o755); err != nil {
 		return nil, fmt.Errorf("failed to create the engine directory: %w", err)
 	}
+	lock, err := lockDir(abs + lockSuffix)
+	if err != nil {
+		return nil, err
+	}
 	root, err := os.OpenRoot(abs)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open the engine directory: %w", err)
+		return nil, errors.Join(fmt.Errorf("failed to open the engine directory: %w", err), lock.Close())
 	}
 
-	s := &Store{dir: abs, root: root, uploads: make(map[scanner.ImageKey]uint64)}
+	s := &Store{dir: abs, root: root, lock: lock, uploads: make(map[scanner.ImageKey]uint64)}
 	if err := s.root.RemoveAll(tmpDir); err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to empty %s: %w", tmpDir, err), root.Close())
+		return nil, errors.Join(fmt.Errorf("failed to empty %s: %w", tmpDir, err), s.Close())
 	}
 	for _, name := range []string{sbomsDir, findingsDir, tmpDir} {
 		if err := s.root.MkdirAll(name, 0o755); err != nil {
-			return nil, errors.Join(fmt.Errorf("failed to create %s: %w", name, err), root.Close())
+			return nil, errors.Join(fmt.Errorf("failed to create %s: %w", name, err), s.Close())
 		}
 	}
 	if err := s.syncDir("."); err != nil {
-		return nil, errors.Join(err, root.Close())
+		return nil, errors.Join(err, s.Close())
 	}
 	return s, nil
 }
 
-// Close releases the directory.
+// lockDir takes the exclusive lock on the file of the given path, which it
+// creates, and returns the file: the lock is held until the file is closed,
+// and the kernel releases it when the process ends, however it ends.
+//
+// The lock is an advisory one of flock, which every scanner takes: it
+// keeps no other program out. It is tried again at an interval and not
+// waited for, so that the wait has an end.
+func lockDir(name string) (*os.File, error) {
+	file, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open the lock file of the engine directory: %w", err)
+	}
+
+	deadline := time.Now().Add(lockWait)
+	for waiting := false; ; {
+		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return file, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return nil, errors.Join(fmt.Errorf("failed to lock %s: %w", name, err), file.Close())
+		}
+		if !time.Now().Before(deadline) {
+			return nil, errors.Join(fmt.Errorf("%w: %s was not released within %s", ErrLocked, name, lockWait), file.Close())
+		}
+		if !waiting {
+			waiting = true
+			slog.Warn("waiting for another scanner to release the directory of the engine",
+				"lock", name, "timeout", lockWait.String())
+		}
+		time.Sleep(lockRetry)
+	}
+}
+
+// Close releases the directory and its lock.
 func (s *Store) Close() error {
-	return s.root.Close()
+	return errors.Join(s.root.Close(), s.lock.Close())
 }
 
 // Dir returns the absolute path of the engine's directory.

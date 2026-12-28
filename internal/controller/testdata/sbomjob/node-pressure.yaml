@@ -1,0 +1,85 @@
+# The status of a Job and of its pod: the kubelet rejects the pod on a node under disk pressure.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job diskpressure-plain), at the end.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:24:23Z'
+    lastTransitionTime: '2026-12-27T23:24:23Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: FailureTarget
+  - lastProbeTime: '2026-12-27T23:24:23Z'
+    lastTransitionTime: '2026-12-27T23:24:23Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: Failed
+  failed: 1
+  ready: 0
+  startTime: '2026-12-27T23:24:10Z'
+  terminating: 0
+  uncountedTerminatedPods: {}
+pod:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:24:20Z'
+    observedGeneration: 1
+    status: 'False'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:24:20Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:24:20Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:24:20Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:24:20Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - containerID: containerd://0ffb472e08404b756cb5e00c90f507f9f2371e64e99da67d5def36fcadbecb52
+    image: docker.io/library/busybox:1.36
+    imageID: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    lastState: {}
+    name: c
+    ready: false
+    resources: {}
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://0ffb472e08404b756cb5e00c90f507f9f2371e64e99da67d5def36fcadbecb52
+        exitCode: 137
+        finishedAt: '2026-12-27T23:24:19Z'
+        reason: Error
+        startedAt: '2026-12-27T23:24:10Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 10
+        uid: 0
+  hostIP: 172.18.0.3
+  hostIPs:
+  - ip: 172.18.0.3
+  message: 'Pod was rejected: The node had condition: [DiskPressure]. '
+  observedGeneration: 1
+  phase: Failed
+  qosClass: BestEffort
+  reason: Evicted
+  resources: {}
+  startTime: '2026-12-27T23:24:10Z'
+podDeleting: false

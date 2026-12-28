@@ -1,0 +1,88 @@
+# The status of a Job and of its pod: the node of the pod is lost and the taint manager deletes the pod.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job lost-plain), when the Job got the FailureTarget condition, at 23:21:56.
+# The pod is being deleted: it has a deletion timestamp.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:21:56Z'
+    lastTransitionTime: '2026-12-27T23:21:56Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: FailureTarget
+  ready: 0
+  startTime: '2026-12-27T23:20:52Z'
+  terminating: 1
+  uncountedTerminatedPods:
+    failed:
+    - e414a0fe-6f1f-4008-a329-67c8ea960e9e
+pod:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:20:52Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:20:52Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:21:45Z'
+    observedGeneration: 1
+    status: 'False'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:20:52Z'
+    observedGeneration: 1
+    status: 'True'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:20:52Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:21:55Z'
+    message: 'Taint manager: deleting due to NoExecute taint'
+    observedGeneration: 1
+    reason: DeletionByTaintManager
+    status: 'True'
+    type: DisruptionTarget
+  containerStatuses:
+  - containerID: containerd://f896631837c3cadf751eab428020adae9c1ef6972697e53f377bbfb5cc45f676
+    image: docker.io/library/busybox:1.36
+    imageID: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    lastState: {}
+    name: c
+    ready: true
+    resources: {}
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-27T23:20:52Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 10
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-s7k7j
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.3
+  hostIPs:
+  - ip: 172.18.0.3
+  observedGeneration: 1
+  phase: Running
+  podIP: 10.244.2.2
+  podIPs:
+  - ip: 10.244.2.2
+  qosClass: BestEffort
+  resources: {}
+  startTime: '2026-12-27T23:20:52Z'
+podDeleting: true

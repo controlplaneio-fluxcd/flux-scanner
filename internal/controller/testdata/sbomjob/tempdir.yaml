@@ -1,0 +1,95 @@
+# The status of a Job and of its pod: the pod is evicted for the size limit of its emptyDir volume.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job emptydir-limit), at the end.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:12:48Z'
+    lastTransitionTime: '2026-12-27T23:12:48Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: FailureTarget
+  - lastProbeTime: '2026-12-27T23:12:48Z'
+    lastTransitionTime: '2026-12-27T23:12:48Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: Failed
+  failed: 1
+  ready: 0
+  startTime: '2026-12-27T23:12:07Z'
+  terminating: 0
+  uncountedTerminatedPods: {}
+pod:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:47Z'
+    observedGeneration: 1
+    status: 'False'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:07Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:47Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:47Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:07Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - containerID: containerd://c00c7bb947ee0b8db8efdd2fed33a521a7d966f896601909b495daf509423765
+    image: docker.io/library/busybox:1.36
+    imageID: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    lastState: {}
+    name: c
+    ready: false
+    resources: {}
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://c00c7bb947ee0b8db8efdd2fed33a521a7d966f896601909b495daf509423765
+        exitCode: 137
+        finishedAt: '2026-12-27T23:12:47Z'
+        reason: Error
+        startedAt: '2026-12-27T23:12:07Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 10
+        uid: 0
+    volumeMounts:
+    - mountPath: /work
+      name: tmp
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-kvcrk
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.6
+  hostIPs:
+  - ip: 172.18.0.6
+  message: 'Usage of EmptyDir volume "tmp" exceeds the limit "64Mi". '
+  observedGeneration: 1
+  phase: Failed
+  podIP: 10.244.1.41
+  podIPs:
+  - ip: 10.244.1.41
+  qosClass: BestEffort
+  reason: Evicted
+  resources: {}
+  startTime: '2026-12-27T23:12:07Z'
+podDeleting: false

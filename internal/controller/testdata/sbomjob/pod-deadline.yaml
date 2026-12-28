@@ -1,0 +1,93 @@
+# The status of a Job and of its pod: the pod passes its activeDeadlineSeconds.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job deadline-pod), at the end.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:12:24Z'
+    lastTransitionTime: '2026-12-27T23:12:24Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: FailureTarget
+  - lastProbeTime: '2026-12-27T23:12:24Z'
+    lastTransitionTime: '2026-12-27T23:12:24Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: Failed
+  failed: 1
+  ready: 0
+  startTime: '2026-12-27T23:12:07Z'
+  terminating: 0
+  uncountedTerminatedPods: {}
+pod:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:23Z'
+    observedGeneration: 1
+    status: 'False'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:07Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:17Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:17Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:07Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - containerID: containerd://06b2f089d7f01022e7ed8833cc7db8b6d500fc410b3b3f08502c687cda5a3fbe
+    image: docker.io/library/busybox:1.36
+    imageID: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    lastState: {}
+    name: c
+    ready: false
+    resources: {}
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://06b2f089d7f01022e7ed8833cc7db8b6d500fc410b3b3f08502c687cda5a3fbe
+        exitCode: 137
+        finishedAt: '2026-12-27T23:12:23Z'
+        reason: Error
+        startedAt: '2026-12-27T23:12:08Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 10
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-f7gwg
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.6
+  hostIPs:
+  - ip: 172.18.0.6
+  message: Pod was active on the node longer than the specified deadline
+  observedGeneration: 1
+  phase: Failed
+  podIP: 10.244.1.45
+  podIPs:
+  - ip: 10.244.1.45
+  qosClass: BestEffort
+  reason: DeadlineExceeded
+  resources: {}
+  startTime: '2026-12-27T23:12:07Z'
+podDeleting: false

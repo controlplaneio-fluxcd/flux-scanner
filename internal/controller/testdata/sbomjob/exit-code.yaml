@@ -1,0 +1,91 @@
+# The status of a Job and of its pod: the program exits with a code of its own and a termination message.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job exit-message), at the end.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:12:18Z'
+    lastTransitionTime: '2026-12-27T23:12:18Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: FailureTarget
+  - lastProbeTime: '2026-12-27T23:12:18Z'
+    lastTransitionTime: '2026-12-27T23:12:18Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: Failed
+  failed: 1
+  ready: 0
+  startTime: '2026-12-27T23:12:07Z'
+  terminating: 0
+  uncountedTerminatedPods: {}
+pod:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:17Z'
+    observedGeneration: 1
+    status: 'False'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:07Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:16Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:16Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:07Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - containerID: containerd://9debc9a0ea567d6986e00e0f9baeac41af5c06a51cb861f94b28491e34ae0bb9
+    image: docker.io/library/busybox:1.36
+    imageID: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    lastState: {}
+    name: c
+    ready: false
+    resources: {}
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://9debc9a0ea567d6986e00e0f9baeac41af5c06a51cb861f94b28491e34ae0bb9
+        exitCode: 13
+        finishedAt: '2026-12-27T23:12:15Z'
+        message: '{"reason":"RegistryError","message":"UNAUTHORIZED: authentication required"}
+
+          '
+        reason: Error
+        startedAt: '2026-12-27T23:12:15Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 10
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-z7j94
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.3
+  hostIPs:
+  - ip: 172.18.0.3
+  observedGeneration: 1
+  phase: Failed
+  qosClass: BestEffort
+  resources: {}
+  startTime: '2026-12-27T23:12:07Z'
+podDeleting: false

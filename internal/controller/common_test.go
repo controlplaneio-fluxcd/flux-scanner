@@ -68,11 +68,12 @@ func TestFinalizeObjectStatus(t *testing.T) {
 		wantReconciling string
 	}{
 		{
-			name: "ready removes the reconciling condition",
+			name: "ready from the last scan round keeps the reconciling condition of the next one",
 			setup: func(obj *fluxcdv1.VulnerabilityScan) {
-				conditions.MarkReconciling(obj, meta.ProgressingReason, "%s", msgInProgress)
-				conditions.MarkTrue(obj, meta.ReadyCondition, meta.ReconciliationSucceededReason, "%s", msgNoScan)
+				conditions.MarkTrue(obj, meta.ReadyCondition, meta.ReconciliationSucceededReason, "%s", "Scanned 2 of 2 images")
+				conditions.MarkReconciling(obj, meta.ProgressingReason, "%s", "Scanning 3 images: 2 scanned, 1 waiting for an SBOM")
 			},
+			wantReconciling: meta.ProgressingReason,
 		},
 		{
 			name: "in progress keeps the reconciling condition",

@@ -1,0 +1,17 @@
+---
+# The upload endpoint of the controller, which the SBOM Jobs call.
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/name: flux-scanner
+  name: flux-scanner
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: flux-scanner
+  ports:
+    - name: http-upload
+      port: 9292
+      protocol: TCP
+      targetPort: http-upload

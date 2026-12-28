@@ -1,0 +1,100 @@
+# The status of a Job and of its pod: the container is killed for its memory limit.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job oom-never), at the end.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:12:13Z'
+    lastTransitionTime: '2026-12-27T23:12:13Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: FailureTarget
+  - lastProbeTime: '2026-12-27T23:12:13Z'
+    lastTransitionTime: '2026-12-27T23:12:13Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: Failed
+  failed: 1
+  ready: 0
+  startTime: '2026-12-27T23:12:07Z'
+  terminating: 0
+  uncountedTerminatedPods: {}
+pod:
+  allocatedResources:
+    memory: 32Mi
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:12Z'
+    observedGeneration: 1
+    status: 'False'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:07Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:11Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:11Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:12:07Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - allocatedResources:
+      memory: 32Mi
+    containerID: containerd://908c7406234e185e0a8a37435c15627c73d3251268aa6198075f2b7ca86538d5
+    image: docker.io/library/busybox:1.36
+    imageID: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    lastState: {}
+    name: c
+    ready: false
+    resources:
+      limits:
+        memory: 32Mi
+      requests:
+        memory: 32Mi
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://908c7406234e185e0a8a37435c15627c73d3251268aa6198075f2b7ca86538d5
+        exitCode: 137
+        finishedAt: '2026-12-27T23:12:10Z'
+        reason: OOMKilled
+        startedAt: '2026-12-27T23:12:10Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 10
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-ml7lh
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.3
+  hostIPs:
+  - ip: 172.18.0.3
+  observedGeneration: 1
+  phase: Failed
+  qosClass: Burstable
+  resources:
+    limits:
+      memory: 32Mi
+    requests:
+      memory: 32Mi
+  startTime: '2026-12-27T23:12:07Z'
+podDeleting: false

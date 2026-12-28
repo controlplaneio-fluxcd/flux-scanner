@@ -72,8 +72,8 @@ tidy: ## Run go mod tidy.
 	go mod tidy
 
 .PHONY: test
-test: tidy generate fmt vet envtest download-crd-deps ## Run all unit tests.
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./... -race $(GO_TEST_ARGS) -coverprofile cover.out
+test: tidy generate fmt vet envtest kustomize download-crd-deps ## Run all unit tests.
+	KUSTOMIZE="$(KUSTOMIZE)" KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./... -race $(GO_TEST_ARGS) -coverprofile cover.out
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci linters.
@@ -85,16 +85,24 @@ lint: golangci-lint ## Run golangci linters.
 build: generate fmt vet ## Build the flux-scanner binary.
 	CGO_ENABLED=0 GOFIPS140=latest go build -ldflags="-s -w -X main.VERSION=$(FLUX_SCANNER_DEV_VERSION)" -o ./bin/flux-scanner ./cmd/controller/
 
+# UPLOAD_ADV_ADDR is the address, as host:port, at which the SBOM Jobs of
+# the cluster reach the upload endpoint of a controller that 'make run'
+# starts on this machine: an address of this machine that the pods can
+# connect to, with the port of --upload-addr, which is 9292. Without it the
+# controller tells its Jobs to upload to the flux-scanner Service of the
+# cluster, which does not lead to this machine.
+UPLOAD_ADV_ADDR ?=
+
 .PHONY: run
-run: generate fmt vet ## Run the flux-scanner controller locally.
-	CGO_ENABLED=0 GOFIPS140=latest go run ./cmd/controller/main.go --enable-leader-election=false
+run: require-scanner generate fmt vet ## Run the flux-scanner controller locally, with SCANNER=grype or SCANNER=trivy for the image of the SBOM Jobs and UPLOAD_ADV_ADDR=<host>:9292 for the address of this machine that the pods of the cluster upload to.
+	CGO_ENABLED=0 GOFIPS140=latest go run ./cmd/controller/main.go --enable-leader-election=false --scanner-image=$(SCANNER_IMG) $(if $(UPLOAD_ADV_ADDR),--upload-adv-addr=$(UPLOAD_ADV_ADDR))
 
 .PHONY: docker-build
 docker-build: ## Build flux-scanner docker image.
 	$(CONTAINER_TOOL) build -t ${IMG} --build-arg VERSION=$(FLUX_SCANNER_DEV_VERSION) .
 
-# TODO(scanners): 'kind-load' builds and loads the three images
-# once the scanner images exist.
+# 'kind-load' builds and loads only the controller image.
+# TODO(scanners): Load the image of the chosen scanner too.
 .PHONY: kind-load
 kind-load: docker-build ## Build the flux-scanner docker image and load it into the local kind cluster.
 	kind load docker-image ${IMG} --name $(KIND_CLUSTER)
@@ -199,6 +207,18 @@ ifndef ignore-not-found
   ignore-not-found = false
 endif
 
+# The scanner engine to deploy, grype or trivy. There is no default:
+# the install has one overlay per engine, config/grype and config/trivy.
+SCANNER ?=
+SCANNER_IMG ?= ghcr.io/controlplaneio-fluxcd/flux-scanner-$(SCANNER):latest
+
+.PHONY: require-scanner
+require-scanner:
+	@if [ "$(SCANNER)" != "grype" ] && [ "$(SCANNER)" != "trivy" ]; then \
+		echo "SCANNER must be set to the scanner engine: 'make $(firstword $(MAKECMDGOALS)) SCANNER=grype' or 'make $(firstword $(MAKECMDGOALS)) SCANNER=trivy'" >&2; \
+		exit 1; \
+	fi
+
 .PHONY: install
 install: generate kustomize ## Install CRDs into the K8s cluster specified in ~/.kube/config.
 	$(KUSTOMIZE) build config/crd | $(KUBECTL) apply -f -
@@ -208,15 +228,15 @@ uninstall: generate kustomize ## Uninstall CRDs from the K8s cluster specified i
 	$(KUSTOMIZE) build config/crd | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
 
 .PHONY: deploy
-deploy: generate kustomize ## Deploy flux-scanner to the K8s cluster specified in ~/.kube/config.
-	mkdir -p config/dev && cp config/default/* config/dev
-	cd config/dev && $(KUSTOMIZE) edit set image ghcr.io/controlplaneio-fluxcd/flux-scanner=${IMG}
+deploy: require-scanner generate kustomize ## Deploy flux-scanner with SCANNER=grype or SCANNER=trivy to the K8s cluster specified in ~/.kube/config.
+	rm -rf config/dev && mkdir -p config/dev && cp config/$(SCANNER)/* config/dev
+	cd config/dev && $(KUSTOMIZE) edit set image ghcr.io/controlplaneio-fluxcd/flux-scanner=${IMG} scanner.invalid/flux-scanner-engine=$(SCANNER_IMG)
 	$(KUSTOMIZE) build config/dev | $(KUBECTL) apply -f -
 	rm -rf config/dev
 
 .PHONY: undeploy
-undeploy: kustomize ## Delete flux-scanner from the K8s cluster specified in ~/.kube/config.
-	$(KUSTOMIZE) build config/default | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
+undeploy: require-scanner kustomize ## Delete flux-scanner with SCANNER=grype or SCANNER=trivy from the K8s cluster specified in ~/.kube/config.
+	$(KUSTOMIZE) build config/$(SCANNER) | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
 
 ##@ Dependencies
 

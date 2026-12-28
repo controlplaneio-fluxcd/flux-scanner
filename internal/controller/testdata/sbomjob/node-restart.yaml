@@ -1,0 +1,88 @@
+# The status of a Job and of its pod: the node of the pod restarts.
+# Measured on a kind cluster with Kubernetes 1.36.1 (Job reboot-plain), at the end.
+job:
+  conditions:
+  - lastProbeTime: '2026-12-27T23:20:15Z'
+    lastTransitionTime: '2026-12-27T23:20:15Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: FailureTarget
+  - lastProbeTime: '2026-12-27T23:20:15Z'
+    lastTransitionTime: '2026-12-27T23:20:15Z'
+    message: Job has reached the specified backoff limit
+    reason: BackoffLimitExceeded
+    status: 'True'
+    type: Failed
+  failed: 1
+  ready: 0
+  startTime: '2026-12-27T23:20:05Z'
+  terminating: 0
+  uncountedTerminatedPods: {}
+pod:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:20:14Z'
+    observedGeneration: 1
+    status: 'False'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:20:05Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:20:14Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:20:14Z'
+    observedGeneration: 1
+    reason: PodFailed
+    status: 'False'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-27T23:20:05Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - containerID: containerd://7b974a7bf4ddfb9b6f53cfd62b64432566a184cae37d5037a4cf7da04119d6ee
+    image: docker.io/library/busybox:1.36
+    imageID: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    lastState: {}
+    name: c
+    ready: false
+    resources: {}
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://7b974a7bf4ddfb9b6f53cfd62b64432566a184cae37d5037a4cf7da04119d6ee
+        exitCode: 255
+        finishedAt: '2026-12-27T23:20:12Z'
+        reason: Unknown
+        startedAt: '2026-12-27T23:20:05Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 10
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-kpcxz
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.3
+  hostIPs:
+  - ip: 172.18.0.3
+  observedGeneration: 1
+  phase: Failed
+  qosClass: BestEffort
+  resources: {}
+  startTime: '2026-12-27T23:20:05Z'
+podDeleting: false

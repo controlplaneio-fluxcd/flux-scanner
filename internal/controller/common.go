@@ -22,7 +22,6 @@ import (
 const (
 	msgInProgress    = "Reconciliation in progress"
 	msgInitSuspended = "Initialized with reconciliation suspended"
-	msgNoScan        = "Reconciliation finished, image scanning is not implemented"
 	msgTerminalError = "Reconciliation failed terminally due to configuration error"
 )
 
@@ -54,6 +53,11 @@ func initializeObjectStatus(obj *fluxcdv1.VulnerabilityScan) {
 // finalizeObjectStatus updates the status of the object after a reconciliation:
 // it acknowledges the reconciliation request and removes the conditions that
 // no longer apply, as the kstatus specification requires.
+//
+// A stalled object is not reconciling. A ready object can be: its Ready
+// condition is the one of the last scan round that ended, and it stays
+// while a later round waits for its SBOMs and its scans. The scan round
+// removes the Reconciling condition itself when it ends.
 func finalizeObjectStatus(obj *fluxcdv1.VulnerabilityScan) {
 	// Set the value of the reconciliation request in status.
 	if v, ok := meta.ReconcileAnnotationValue(obj.GetAnnotations()); ok {
@@ -70,7 +74,7 @@ func finalizeObjectStatus(obj *fluxcdv1.VulnerabilityScan) {
 	}
 
 	// Remove the Reconciling condition.
-	if conditions.IsTrue(obj, meta.ReadyCondition) || conditions.IsTrue(obj, meta.StalledCondition) {
+	if conditions.IsTrue(obj, meta.StalledCondition) {
 		conditions.Delete(obj, meta.ReconcilingCondition)
 	}
 }
