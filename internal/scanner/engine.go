@@ -48,8 +48,9 @@ type EngineScan struct {
 	// UnsupportedOS names the distribution of the image, as its family
 	// and its release such as "gentoo 2.17", when the image has packages
 	// of a distribution that the engine has no advisories for, in its
-	// code or in the database of the scan. Those packages have no
-	// findings, whatever is wrong with them. It is empty
+	// code or in the database of the scan. The packages were not matched
+	// against distribution advisories. They can still have other findings:
+	// Grype also matches apk packages by CPE. UnsupportedOS is empty
 	// when the engine knows the distribution, and when the image has no
 	// packages of a distribution, as a static binary on scratch.
 	UnsupportedOS string

@@ -239,6 +239,7 @@ func archiveWith(t *testing.T, name string, content []byte) []byte {
 //
 //	CVE-2099-0001        debian  openssl  high        fixed in 3.5.1-1, EPSS 1.23%, known exploited
 //	CVE-2099-0002        debian  openssl  low         will not be fixed, EPSS 0.5%
+//	CVE-2099-0003        nvd     widget   by CPE, also related to the GitHub advisory
 //	GHSA-mini-0003-aaaa  github  x/net    medium      fixed in 0.17.0, alias CVE-2099-0003, EPSS 45.678%
 //	GHSA-mini-0004-bbbb  github  x/net    critical    only for a binary that has html.Parse: no match
 //	CVE-2099-0005        debian  zlib     high        fixed in 1:1.2.0-1, before the installed version: no match
@@ -246,7 +247,7 @@ func archiveWith(t *testing.T, name string, content []byte) []byte {
 //	CVE-2099-0007        debian  zlib     none        no fix information
 //
 // The options can add a record, leave the EPSS scores out and give the
-// database the schema version of an older Grype.
+// database the schema version of an older Grype or an EOL date for Debian.
 func writeTestDatabase(t *testing.T, dir string, built time.Time, opts databaseOptions) {
 	t.Helper()
 	// The default cache size asks SQLite for 1 GiB.
@@ -258,7 +259,7 @@ func writeTestDatabase(t *testing.T, dir string, built time.Time, opts databaseO
 	provider := func(id string) *v6.Provider {
 		return &v6.Provider{ID: id, Version: "1", Processor: "flux-scanner-test", DateCaptured: &built, InputDigest: "xxh64:0000000000000000"}
 	}
-	debian13 := &v6.OperatingSystem{Name: "debian", ReleaseID: "debian", MajorVersion: "13", Codename: "trixie"}
+	debian13 := &v6.OperatingSystem{Name: "debian", ReleaseID: "debian", MajorVersion: "13", Codename: "trixie", EOLDate: opts.eol}
 	record := func(p *v6.Provider, id, severity string, aliases ...string) *v6.VulnerabilityHandle {
 		blob := &v6.VulnerabilityBlob{ID: id, Description: "test record", Aliases: aliases}
 		if severity != "" {
@@ -291,6 +292,13 @@ func writeTestDatabase(t *testing.T, dir string, built time.Time, opts databaseO
 	}}
 	v8 := record(debian, extraFindingID, "medium")
 	if err := w.AddVulnerabilities(v1, v2, v3, v4, v5, v6a, v7, v3nvd); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AddAffectedCPEs(&v6.AffectedCPEHandle{
+		VulnerabilityID: v3nvd.ID,
+		CPE:             &v6.Cpe{Part: "a", Vendor: "acme", Product: "widget"},
+		BlobValue:       &v6.PackageBlob{Ranges: []v6.Range{{Version: v6.Version{Type: "unknown", Constraint: "< 2.0"}}}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if opts.extraRecord {
@@ -384,6 +392,9 @@ func writeTestDatabase(t *testing.T, dir string, built time.Time, opts databaseO
 
 // databaseOptions says how a test database differs from the usual one.
 type databaseOptions struct {
+	// eol is the end of life of the Debian release.
+	eol *time.Time
+
 	// extraRecord adds a record that the test SBOM matches:
 	//
 	//	CVE-2099-0008  debian  openssl  medium  not fixed

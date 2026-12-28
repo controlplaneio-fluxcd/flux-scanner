@@ -5,12 +5,24 @@ package scanner
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/gomega"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 )
+
+func TestCutName(t *testing.T) {
+	full := strings.Repeat("a", 64)
+	for _, tt := range []struct{ name, want string }{
+		{"", ""}, {"debian", "debian"}, {full, full},
+		{full + "b", full}, {full[:63] + "é", full[:63]},
+	} {
+		g := NewWithT(t)
+		g.Expect(cutName(tt.name)).To(Equal(tt.want))
+	}
+}
 
 func TestParseSeverity(t *testing.T) {
 	tests := []struct {

@@ -112,10 +112,10 @@ type ScanResult struct {
 
 	// UnsupportedOS names the distribution of the image, as its family
 	// and its release, when the image has packages of a distribution
-	// that the engine has no advisories for: those packages have no
-	// findings, whatever is wrong with them. It is left out when the
-	// engine knows the distribution and when the image has no packages
-	// of a distribution.
+	// that the engine has no advisories for. Those packages can still
+	// match other sources, such as NVD for apk packages scanned by Grype.
+	// It is left out when the engine has distribution coverage or the
+	// image has no distribution packages.
 	UnsupportedOS string `json:"unsupportedOS,omitempty"`
 }
 

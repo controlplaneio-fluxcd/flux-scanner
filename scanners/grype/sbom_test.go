@@ -31,6 +31,7 @@ import (
 	"github.com/anchore/syft/syft/format/syftjson"
 	syftpkg "github.com/anchore/syft/syft/pkg"
 	"github.com/anchore/syft/syft/sbom"
+	syftsource "github.com/anchore/syft/syft/source"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -120,9 +121,9 @@ func (r *testRegistry) push(repository string, image v1.Image) string {
 	return ref.String()
 }
 
-// pushIndex pushes an index of images, each for the platform of its
-// config, and returns the reference of the index with its digest.
-func (r *testRegistry) pushIndex(repository string, images ...v1.Image) string {
+// pushIndexes pushes a platform index inside an index whose child has no
+// platform. Both indexes are then pullable by the returned references.
+func (r *testRegistry) pushIndexes(repository string, images ...v1.Image) (plain, nested string) {
 	r.t.Helper()
 	var index v1.ImageIndex = empty.Index
 	for _, image := range images {
@@ -135,6 +136,11 @@ func (r *testRegistry) pushIndex(repository string, images ...v1.Image) string {
 			Descriptor: v1.Descriptor{Platform: config.Platform()},
 		})
 	}
+	child, err := index.Digest()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	index = mutate.AppendManifests(empty.Index, mutate.IndexAddendum{Add: index})
 	digest, err := index.Digest()
 	if err != nil {
 		r.t.Fatal(err)
@@ -146,7 +152,7 @@ func (r *testRegistry) pushIndex(repository string, images ...v1.Image) string {
 	if err := remote.WriteIndex(ref, index); err != nil {
 		r.t.Fatal(err)
 	}
-	return ref.String()
+	return ref.Context().Digest(child.String()).Name(), ref.String()
 }
 
 // imageOf returns an image for a platform with one layer of the given
@@ -1068,32 +1074,56 @@ func TestDropFileLists(t *testing.T) {
 
 func TestCreateSBOM_Platform(t *testing.T) {
 	images := newTestRegistry(t)
-	index := images.pushIndex("apps/demo",
-		imageOf(t, linuxAmd64, debianFiles(linuxAmd64, "3.5.0-1")),
-		imageOf(t, linuxArm64, debianFiles(linuxArm64, "3.5.2-1")),
-	)
+	linuxArm := scanner.Platform{OS: "linux", Arch: "arm"}
+	platformImages := map[scanner.Platform]v1.Image{
+		linuxArm:   imageOf(t, linuxArm, debianFiles(linuxArm, "3.5.0-1")),
+		linuxAmd64: imageOf(t, linuxAmd64, debianFiles(linuxAmd64, "3.5.0-1")),
+		linuxArm64: imageOf(t, linuxArm64, debianFiles(linuxArm64, "3.5.2-1")),
+	}
+	single := images.push("apps/demo", platformImages[linuxArm])
+	index, nested := images.pushIndexes("apps/demo", platformImages[linuxAmd64], platformImages[linuxArm64])
+	images.require("Bearer registry-token")
 	engine := mustEngine(Options{Version: "1.2.3"})
 
 	tests := []struct {
+		name     string
+		image    string
 		platform scanner.Platform
 		want     string
 		wantErr  string
 	}{
-		{platform: linuxAmd64, want: "openssl@3.5.0-1"},
-		{platform: linuxArm64, want: "openssl@3.5.2-1"},
-		{platform: scanner.Platform{OS: "linux", Arch: "s390x"}, wantErr: "failed to pull the image"},
-		{platform: scanner.Platform{OS: "linux"}, wantErr: "arch"},
+		{"image", single, linuxArm, "openssl@3.5.0-1", ""},
+		{"index", index, linuxAmd64, "openssl@3.5.0-1", ""},
+		{"nested index", nested, linuxAmd64, "openssl@3.5.0-1", ""},
+		{"second platform", nested, linuxArm64, "openssl@3.5.2-1", ""},
+		{"missing platform", nested, scanner.Platform{OS: "linux", Arch: "s390x"}, "", "failed to pull the image"},
+		{"invalid platform", nested, scanner.Platform{OS: "linux"}, "", "arch"},
 	}
 	for _, tt := range tests {
-		t.Run(tt.platform.String(), func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
-			result, _, err := createSBOM(t, engine, index, tt.platform, scanner.RegistryAuth{})
+			result, _, err := createSBOM(t, engine, tt.image, tt.platform, scanner.RegistryAuth{RegistryToken: "registry-token"})
 			if tt.wantErr != "" {
 				g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)))
 				return
 			}
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(packagesOf(result)).To(Equal([]string{tt.want, "zlib1g@1:1.3.1-1"}))
+			ref, err := name.NewDigest(tt.image)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result.Source.Name).To(Equal(ref.Context().Name()))
+			g.Expect(result.Source.Version).To(Equal(ref.DigestStr()))
+			meta := result.Source.Metadata.(syftsource.ImageMetadata)
+			g.Expect(meta.UserInput).To(Equal(tt.image))
+			g.Expect(meta.RepoDigests).To(Equal([]string{tt.image}))
+			g.Expect(meta.Architecture).To(Equal(tt.platform.Arch))
+			g.Expect(meta.Variant).To(BeEmpty())
+			// Even for an index request, the manifest and source ID
+			// identify the selected platform image.
+			digest, err := platformImages[tt.platform].Digest()
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(meta.ManifestDigest).To(Equal(digest.String()))
+			g.Expect(result.Source.ID).To(Equal(digest.Hex))
 		})
 	}
 }

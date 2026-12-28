@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/anchore/grype/grype"
+	v6 "github.com/anchore/grype/grype/db/v6"
 	"github.com/anchore/grype/grype/distro"
 	"github.com/anchore/grype/grype/match"
 	"github.com/anchore/grype/grype/matcher"
@@ -34,7 +36,9 @@ import (
 	"github.com/anchore/grype/grype/vex"
 	"github.com/anchore/grype/grype/vulnerability"
 	"github.com/anchore/syft/syft/file"
+	"github.com/anchore/syft/syft/linux"
 	syftpkg "github.com/anchore/syft/syft/pkg"
+	"gorm.io/gorm"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
@@ -69,7 +73,7 @@ var ignoreLinuxKernelHeaders = []match.IgnoreRule{
 }
 
 // defaultMatchers returns the matchers of the grype program with its
-// default settings: CPEs are matched by the stock matcher only, and no
+// default settings: the stock and apk matchers search by CPE, and no
 // matcher asks a service on the network.
 func defaultMatchers() []match.Matcher {
 	return matcher.NewDefaultMatchers(matcher.Config{
@@ -140,9 +144,13 @@ type scanProvider interface {
 // search that fails while the database could be read: Grype then skips
 // the package for the matcher that searched, and logs it as a warning for
 // some matchers and at the debug level, which this program drops, for the
-// others (Grype 0.124.0, MatchPackageByEcosystemAndCPEs).
+// others (Grype 0.124.0, MatchPackageByEcosystemAndCPEs). Its reader
+// observes the distribution lookups for this scan alone.
 type skippedLookups struct {
 	scanProvider
+
+	// distribution observes the OS records used by this scan's provider.
+	distribution *distributionReader
 
 	// failures counts the statements on the build that failed.
 	failures *readFailures
@@ -227,18 +235,13 @@ func (r *sbomReader) Seek(offset int64, whence int) (int64, error) {
 }
 
 // Scan matches the packages of the SBOM in the file sbomPath against the
-// database build in databaseDir and returns what it found: see scan. It
-// names no distribution that Grype has no advisories for, which this
-// engine does not detect yet.
-func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanner.EngineScan, error) {
-	findings, err := e.scan(ctx, sbomPath, databaseDir)
-	return scanner.EngineScan{Findings: findings}, err
-}
-
-// scan matches the packages of the SBOM in the file sbomPath against the
 // database build in databaseDir, as the grype program does with its
-// default settings, and returns one finding per match. The database is
-// opened by the first scan that names its directory and stays open until
+// default settings, and returns one finding per match, with the end-of-life
+// finding first when Grype reports it. Grype reads the clock itself; the
+// time cannot be set. A distribution with packages is named alongside the
+// findings if Grype cannot identify it or a lookup found no matching OS
+// record. A package error alone does not establish that. The first scan opens
+// the database in its directory, and the database stays open until
 // Database.Close is called for it. Several scans can run at once, on one
 // build and on two, but the scans of one build are no faster together
 // than one after the other: see openBuild.
@@ -263,60 +266,177 @@ func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanne
 // skips the package for the matcher that searched, and so does the scan,
 // which logs a warning with the package and the error: see
 // skippedLookups.
-func (e *Engine) scan(ctx context.Context, sbomPath, databaseDir string) ([]scanner.Finding, error) {
+func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanner.EngineScan, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return scanner.EngineScan{}, err
 	}
 	build, err := e.database.openBuild(databaseDir)
 	if err != nil {
-		return nil, err
+		return scanner.EngineScan{}, err
 	}
 	// A statement on the build that fails from here on fails the scan,
 	// also while the scan still reads its SBOM.
 	failed := build.failures.count()
 	packages, pkgContext, err := loadSBOM(ctx, sbomPath)
 	if err != nil {
-		return nil, err
+		return scanner.EngineScan{}, err
 	}
-	lookups := &skippedLookups{scanProvider: build.provider, failures: build.failures, started: failed}
+	lookups := build.providers.Get().(*skippedLookups)
+	lookups.started = failed
+	lookups.distribution.queried, lookups.distribution.present = false, false
 	findings, err := findMatches(ctx, lookups, packages, pkgContext)
 	if err != nil {
-		return nil, err
+		return scanner.EngineScan{}, err
 	}
-	if err := build.failures.since(failed); err != nil {
-		return nil, fmt.Errorf("failed to read the database: %w", err)
+	unsupported, err := lookups.unsupportedOS(ctx, packages, pkgContext)
+	if err != nil {
+		return scanner.EngineScan{}, err
 	}
-	return findings, nil
+	if failure := build.failures.since(failed); failure != nil {
+		return scanner.EngineScan{}, fmt.Errorf("failed to read the database: %w", failure)
+	}
+	build.providers.Put(lookups)
+	return scanner.EngineScan{Findings: findings, UnsupportedOS: unsupported}, nil
 }
 
-// loadSBOM reads the packages of the SBOM in a file as Grype matches
-// them. The error wraps scanner.ErrInvalidSBOM when the file was read and
-// holds no SBOM that Grype can read. It is the error of ctx when ctx is
-// done before the SBOM is read and decoded: the reading stops there, and
-// what was read by then is decoded to its end.
-func loadSBOM(ctx context.Context, sbomPath string) ([]grypepkg.Package, grypepkg.Context, error) {
+// databaseReader includes the gorm handle that Grype's provider uses
+// to load references after it has read the matching package handles.
+type databaseReader interface {
+	v6.Reader
+	GetDB() *gorm.DB
+}
+
+// distributionReader sees the OS specifiers after Grype has resolved
+// ID_LIKE, fix channels and search rules. A successful OS-specific
+// package query found an OS record even if it found no affected package;
+// otherwise the reader returns v6.ErrOSNotPresent, which Grype swallows.
+type distributionReader struct {
+	databaseReader
+	queried, present bool
+}
+
+// GetAffectedPackages observes the OS lookup for affected packages.
+func (r *distributionReader) GetAffectedPackages(pkg *v6.PackageSpecifier, opts *v6.GetPackageOptions) ([]v6.AffectedPackageHandle, error) {
+	rows, err := r.databaseReader.GetAffectedPackages(pkg, opts)
+	r.observe(opts, err)
+	return rows, err
+}
+
+// GetUnaffectedPackages observes OS records reached by a search for an
+// unaffected package, including one routed by a search rule.
+func (r *distributionReader) GetUnaffectedPackages(pkg *v6.PackageSpecifier, opts *v6.GetPackageOptions) ([]v6.UnaffectedPackageHandle, error) {
+	rows, err := r.databaseReader.GetUnaffectedPackages(pkg, opts)
+	r.observe(opts, err)
+	return rows, err
+}
+
+// observe records only queries scoped to a distribution. A language
+// package or an apk matched by CPE needs no OS record.
+func (r *distributionReader) observe(opts *v6.GetPackageOptions, err error) {
+	if r.present || opts == nil || (err != nil && !errors.Is(err, v6.ErrOSNotPresent)) {
+		return
+	}
+	for _, spec := range opts.OSs {
+		if spec != nil && spec.Name != "" {
+			r.queried = true
+			r.present = err == nil
+			return
+		}
+	}
+}
+
+// unsupportedOS names a distribution with packages if Grype cannot identify
+// it or an OS query found no record. If no matcher queried a known distribution,
+// it tries its packages in turn. FindVulnerabilities logs package errors; if
+// no lookup reaches the OS query, the distribution is not named. A failed
+// statement stops the search and fails Scan. When ctx ends, the search stops
+// after the current lookup and returns the context error.
+func (l *skippedLookups) unsupportedOS(ctx context.Context, packages []grypepkg.Package, image sbomContext) (string, error) {
+	probe := !l.distribution.queried && image.Distro != nil
+	hasPackages := false
+	for _, p := range packages {
+		if ctx.Err() != nil {
+			break
+		}
+		if !isDistributionPackage(p.Type) {
+			continue
+		}
+		hasPackages = true
+		if !probe {
+			break
+		}
+		_, err := l.FindVulnerabilities(search.ByDistro(*image.Distro), search.ByPackageName(p.Name), search.WithPackage(p))
+		if (err == nil && l.distribution.queried) || l.failures.since(l.started) != nil {
+			break
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !hasPackages || l.distribution.present || (probe && !l.distribution.queried) {
+		return "", nil
+	}
+	return scanner.DistributionName(image.family, image.release), nil
+}
+
+// isDistributionPackage is the set of package managers Grype counts as
+// belonging to a distribution (Grype 0.124.0, grype/pkg/package.go:isOSPackage).
+func isDistributionPackage(t syftpkg.Type) bool {
+	switch t {
+	case syftpkg.DebPkg, syftpkg.RpmPkg, syftpkg.PortagePkg, syftpkg.AlpmPkg, syftpkg.ApkPkg:
+		return true
+	}
+	return false
+}
+
+// sbomContext keeps the image's own family and release alongside the
+// distribution that Grype uses for its lookups.
+type sbomContext struct {
+	grypepkg.Context
+	family, release string
+}
+
+// loadSBOM reads the packages as Grype matches them and the distribution
+// name, keeping the image's own ID when only its parent is known to Grype.
+// A file that can be read but not decoded returns scanner.ErrInvalidSBOM.
+// If ctx ends during decoding, the reading stops and the error is the one of ctx.
+func loadSBOM(ctx context.Context, sbomPath string) ([]grypepkg.Package, sbomContext, error) {
 	sbomFile, err := os.Open(sbomPath)
 	if err != nil {
-		return nil, grypepkg.Context{}, fmt.Errorf("failed to open the SBOM: %w", err)
+		return nil, sbomContext{}, fmt.Errorf("failed to open the SBOM: %w", err)
 	}
 	defer sbomFile.Close()
 
 	reader := &sbomReader{ctx: ctx, file: sbomFile}
-	packages, pkgContext, _, err := grypepkg.ProvideFromReader(reader, providerConfig())
+	packages, pkgContext, sbom, err := grypepkg.ProvideFromReader(reader, providerConfig())
 	switch {
 	case ctx.Err() != nil:
-		return nil, grypepkg.Context{}, ctx.Err()
+		return nil, sbomContext{}, ctx.Err()
 	case reader.err != nil:
-		return nil, grypepkg.Context{}, fmt.Errorf("failed to read the SBOM: %w", reader.err)
+		return nil, sbomContext{}, fmt.Errorf("failed to read the SBOM: %w", reader.err)
 	case err != nil:
-		return nil, grypepkg.Context{}, fmt.Errorf("%w: %w", scanner.ErrInvalidSBOM, err)
+		return nil, sbomContext{}, fmt.Errorf("%w: %w", scanner.ErrInvalidSBOM, err)
 	}
-	return packages, pkgContext, nil
+	image := sbomContext{Context: pkgContext}
+	if d := image.Distro; d != nil {
+		image.family, image.release = d.Name(), cmp.Or(d.Version, d.Codename)
+	}
+	if r := sbom.Artifacts.LinuxDistribution; r != nil {
+		// A recognized ID (including an alias) keeps Grype's name. If
+		// only ID_LIKE identified the type, the parent is a search key.
+		if image.Distro == nil || (distro.TypeFromRelease(linux.Release{ID: r.ID}) == "" &&
+			distro.TypeFromRelease(linux.Release{IDLike: r.IDLike}) == image.Distro.Type) {
+			image.family = cmp.Or(r.ID, r.Name)
+			image.release = cmp.Or(r.VersionID, r.Version, r.VersionCodename)
+		}
+	}
+	return packages, image, nil
 }
 
 // findMatches matches packages against a database build through its
-// provider and returns one finding per match, in the order of their IDs.
-func findMatches(ctx context.Context, provider scanProvider, packages []grypepkg.Package, pkgContext grypepkg.Context) ([]scanner.Finding, error) {
+// provider and returns one finding per match, in the order of their IDs,
+// after the end-of-life finding for the image's own release, if any.
+func findMatches(ctx context.Context, provider scanProvider, packages []grypepkg.Package, pkgContext sbomContext) ([]scanner.Finding, error) {
 	ignoreRules := slices.Clone(ignoreLinuxKernelHeaders)
 	vexProcessor, err := vex.NewProcessor(vex.ProcessorOptions{IgnoreRules: ignoreRules})
 	if err != nil {
@@ -332,7 +452,7 @@ func findMatches(ctx context.Context, provider scanProvider, packages []grypepkg
 		VexProcessor:          vexProcessor,
 		Alerts:                grype.AlertsConfig{EnableEOLDistroWarnings: true},
 	}
-	matches, _, err := vulnerabilityMatcher.FindMatchesContext(ctx, packages, pkgContext)
+	matches, _, err := vulnerabilityMatcher.FindMatchesContext(ctx, packages, pkgContext.Context)
 	if err != nil {
 		return nil, fmt.Errorf("failed to match the packages of the SBOM: %w", err)
 	}
@@ -341,12 +461,20 @@ func findMatches(ctx context.Context, provider scanProvider, packages []grypepkg
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if matches == nil {
-		return []scanner.Finding{}, nil
+	var sorted []match.Match
+	if matches != nil {
+		sorted = matches.Sorted()
 	}
-
-	sorted := matches.Sorted()
-	findings := make([]scanner.Finding, 0, len(sorted))
+	eolPackages := vulnerabilityMatcher.EOLDistroPackages()
+	findings := make([]scanner.Finding, 0, len(sorted)+min(1, len(eolPackages)))
+	if d := pkgContext.Distro; d != nil {
+		for _, p := range eolPackages {
+			if p.Distro.Type == d.Type && p.Distro.Version == d.Version && p.Distro.Codename == d.Codename {
+				findings = append(findings, scanner.EndOfLifeFinding(pkgContext.family, pkgContext.release))
+				break
+			}
+		}
+	}
 	for _, m := range sorted {
 		findings = append(findings, toFinding(m))
 	}

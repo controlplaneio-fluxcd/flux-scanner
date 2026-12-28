@@ -250,8 +250,9 @@ so that the scratch code in it stays out of the main module.
   of the distribution of the image when the engine has no advisories for its
   packages (`UnsupportedOS`), which the scanner serves as `unsupportedOS`
   with the findings. An image of a distribution that is past its end of life
-  has one more finding, `scanner.EndOfLifeID`. The Trivy engine reports
-  both, the Grype engine neither yet.
+  has one more finding, `scanner.EndOfLifeID`, first in the scan. Both
+  engines cut the family and the release at 64 bytes each in that finding
+  and in `unsupportedOS` (`cutName` in `internal/scanner`).
 - The scanner refuses a database build that says it was built more than 24
   hours after now, as a build that failed its check: the age of a build is
   counted from that time.
@@ -266,12 +267,37 @@ so that the scratch code in it stays out of the main module.
 - The image of a platform is found in an index by `sbomcmd.PlatformImages`,
   for the size check of the `sbom` command and for the engine that pulls it,
   so that both mean the same image. The size check counts the config of an
-  image with its layers.
+  image with its layers. Grype gives stereoscope the first image digest
+  that `PlatformImages` returns. The SBOM names the requested reference
+  and repository digest, and the manifest of the selected platform image.
+  `TestCreateSBOM_Platform` checks both the source and the packages.
 - The Grype engine matches with the defaults of the `grype` program, which
   are copied from unexported code of Grype (`scanners/grype/scan.go` and
   `sbom.go`). An upgrade of Grype or Syft compares the findings with the ones
   of the `grype` program of the same version on the same SBOMs, and raises
   `sbomRevision` when what an SBOM holds changes.
+- Grype reports the end of life of the image's release from its matcher's
+  `EOLDistroPackages`. Grype uses the database date, then `SUPPORT_END`
+  from the image, and reads the machine's clock. `TestScan_EndOfLife`
+  checks both sources and their order; `TestScan_EndOfLifeReadFails`
+  checks that a failed EOL statement fails the scan.
+- A Grype scan names a known distribution without advisories only when
+  a package lookup queried the operating system and found no record. If no
+  matcher queried it, the scan tries the distribution packages in turn.
+  If every lookup fails before that query, the scan logs the package
+  warnings and leaves the distribution unnamed. If the scan context ends,
+  it stops after the current lookup and returns the context error. The reader
+  sees the lookups after Grype has applied its search rules, aliases and
+  release fallbacks. A lookup that finds the release but no affected package is
+  supported. `TestScan_Distribution` checks real matches through a database
+  alias, a major release and `ID_LIKE`. When Grype takes the type from
+  `ID_LIKE`, the unsupported distribution and the end-of-life finding
+  name the image's own release. Without distribution advisories, language
+  packages can still have findings, and Grype still matches apk packages
+  against NVD records by CPE. A scan with no distribution packages is not
+  unsupported; packages with no named distribution are `unknown`.
+  `TestDistributionPackage_AsGrype` compares the package types with
+  `isOSPackage` in Grype's `grype/pkg/package.go` through `FromPackages`.
 - The Grype scanner program imports the pure Go SQLite driver by name. Syft
   reads the package database of an RPM image with it, and finds no package
   without it.
@@ -338,9 +364,7 @@ so that the scratch code in it stays out of the main module.
 - An SBOM with more than one operating system component is not an SBOM of
   the Trivy engine, and its scan fails as the scan of an invalid SBOM
   (`readDistribution`): Trivy would scan it with whichever its map gives
-  first. The family and the release of a distribution are cut at 64 bytes
-  each where a scan names them (`cutName`), in the `END-OF-LIFE` finding and
-  in `unsupportedOS`.
+  first.
 - Trivy keeps state for the whole process: the one vulnerability database
   that trivy-db has open, one temp directory, and the default logger of
   `log/slog`. So the Trivy engine runs a scan and the check of a database

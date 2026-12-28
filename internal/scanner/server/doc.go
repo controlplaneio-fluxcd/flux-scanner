@@ -78,7 +78,9 @@
 //	     version of the engine. Its unsupportedOS names the distribution
 //	     of the image, as its family and its release, when the image has
 //	     packages of a distribution that the engine has no advisories
-//	     for: those packages have no findings. It is left out otherwise.
+//	     for. They were not matched against distribution advisories;
+//	     Grype can still find NVD records for apk packages by CPE.
+//	     The field is left out otherwise.
 //	     An image whose distribution is past its end of life has one
 //	     finding with the ID END-OF-LIFE (scanner.EndOfLifeID), next to
 //	     the findings of its packages.
