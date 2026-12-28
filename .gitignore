@@ -39,6 +39,9 @@ go.work.sum
 plans/
 bin/
 
+# Local helper scripts and their private settings
+workspace/
+
 # Test manifests downloaded at build time
 config/crd/bases/externalartifacts.yaml
 
