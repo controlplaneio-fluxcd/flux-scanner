@@ -109,6 +109,14 @@ type ScanResult struct {
 	// Findings holds what was found, before the severities
 	// and the VEX statements of any namespace.
 	Findings []Finding `json:"findings"`
+
+	// UnsupportedOS names the distribution of the image, as its family
+	// and its release, when the image has packages of a distribution
+	// that the engine has no advisories for: those packages have no
+	// findings, whatever is wrong with them. It is left out when the
+	// engine knows the distribution and when the image has no packages
+	// of a distribution.
+	UnsupportedOS string `json:"unsupportedOS,omitempty"`
 }
 
 // ImagesInUse is the full list of the images that pods run, which the

@@ -3,14 +3,18 @@
 
 // Command flux-scanner-grype is the scanner program of the Grype engine,
 // with Grype and Syft linked in as libraries. It is the one program of
-// the flux-scanner-grype image, and has two commands:
+// the flux-scanner-grype image, where its path is /scanner, and has three
+// commands:
 //
-//	flux-scanner-grype serve   the scanner, the second container of the controller's pod
-//	flux-scanner-grype sbom    the command of an SBOM Job
+//	flux-scanner-grype serve    the scanner, the second container of the controller's pod
+//	flux-scanner-grype sbom     the command of an SBOM Job
+//	flux-scanner-grype health   the command of the probes of the scanner container
 //
-// Both are the shared code of internal/scanner with the Grype engine: the
-// server package documents the API that serve offers, and the sbomcmd
-// package the flags of sbom.
+// The first two are the shared code of internal/scanner with the Grype
+// engine: the server package documents the API that serve offers, and the
+// sbomcmd package the flags of sbom. health is the Health function of the
+// client package, which needs no engine: it asks the scanner for its
+// status and exits with 0 when the scanner answers.
 package main
 
 import (
@@ -34,6 +38,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/sbomcmd"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/server"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/store"
@@ -43,11 +48,13 @@ import (
 var VERSION = "0.0.0-dev.0"
 
 const usage = `Usage:
-  flux-scanner-grype serve [flags]   Run the scanner: store SBOMs, scan them, keep the database up to date.
-  flux-scanner-grype sbom [flags]    Make the SBOM of one image for one platform and upload it.
+  flux-scanner-grype serve [flags]    Run the scanner: store SBOMs, scan them, keep the database up to date.
+  flux-scanner-grype sbom [flags]     Make the SBOM of one image for one platform and upload it.
+  flux-scanner-grype health [flags]   Exit with 0 when the scanner answers on its address.
 
-Run serve --help to list the flags of serve. The flags of sbom are the ones
-of an SBOM Job, which the controller sets: the sbomcmd package documents them.
+Run serve --help or health --help to list the flags of the command. The flags
+of sbom are the ones of an SBOM Job, which the controller sets: the sbomcmd
+package documents them.
 `
 
 func main() {
@@ -75,6 +82,9 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		// that the command writes there.
 		libraryLog.use(slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
 		return sbomcmd.Run(ctx, engine, args[1:])
+	case "health":
+		// No engine: the command starts at once and writes nothing.
+		return client.Health(ctx, args[1:], stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
 		return int(scanner.ExitUsage)
@@ -97,7 +107,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.StringVar(&listenAddr, "listen-addr", "127.0.0.1:9090",
+	flags.StringVar(&listenAddr, "listen-addr", client.DefaultAddr,
 		"The address the API binds to. It has to be a loopback address: the API has no authentication.")
 	flags.StringVar(&dataDir, "data-dir", "/data",
 		"The directory of the scanner on the volume. The engine keeps its files in the grype directory under it.")

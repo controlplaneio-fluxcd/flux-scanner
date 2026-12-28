@@ -38,7 +38,7 @@ jobs:
             exit 1
           fi
   scanner-grype:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24-arm-4c-16g
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,5 +64,30 @@ jobs:
             echo 'run make grype-test and commit changes'
             exit 1
           fi
-  # TODO(scanners): the scanner-trivy job is added with the scanner
-  # module: lint, make trivy-test and make trivy-build.
+  scanner-trivy:
+    runs-on: ubuntu-24-arm-4c-16g
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.x
+          cache-dependency-path: |
+            **/go.sum
+            **/go.mod
+      - name: Run linters
+        run: make trivy-lint
+      - name: Run Trivy scanner tests
+        run: make trivy-test
+      - name: Build Trivy scanner
+        run: make trivy-build
+      - name: Check if working tree is dirty
+        run: |
+          # Any change fails, in a file of the repository or in a new file.
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git status --porcelain
+            git --no-pager diff
+            echo 'run make trivy-test and commit changes'
+            exit 1
+          fi

@@ -130,6 +130,26 @@ func TestAPI_JSON(t *testing.T) {
 				`"version":"3.5.0","fix":["3.5.1"],"purl":"pkg:deb/debian/openssl@3.5.0","type":"deb"}]}`,
 		},
 		{
+			name: "scan result of an image of a distribution without advisories",
+			value: ScanResult{
+				Engine:        "trivy",
+				EngineVersion: "0.77.0",
+				SBOMRevision:  2,
+				Database:      "sha256-1789cb99",
+				Findings: []Finding{{
+					ID:       EndOfLifeID,
+					Severity: fluxcdv1.SeverityCritical,
+					State:    FixStateWontFix,
+					Package:  "debian",
+					Version:  "9.13",
+				}},
+				UnsupportedOS: "gentoo 2.17",
+			},
+			want: `{"engine":"trivy","engineVersion":"0.77.0","sbomRevision":2,"database":"sha256-1789cb99",` +
+				`"findings":[{"id":"END-OF-LIFE","severity":"critical","state":"wont-fix","package":"debian",` +
+				`"version":"9.13"}],"unsupportedOS":"gentoo 2.17"}`,
+		},
+		{
 			name:  "status before the first download",
 			value: Status{Engine: "trivy", EngineVersion: "0.71.0", SBOMRevision: 1, JavaIndex: &DatabaseStatus{}},
 			want: `{"engine":"trivy","engineVersion":"0.71.0","sbomRevision":1,"knownExploited":false,"ready":false,` +

@@ -30,9 +30,10 @@ WORKDIR /
 # Copy the license.
 COPY LICENSE /licenses/LICENSE
 
-# Copy the scanner binary.
-COPY --from=builder /workspace/flux-scanner-grype .
+# Copy the scanner binary. It has the same path in the image of every
+# engine, so that one probe command works with any of them.
+COPY --from=builder /workspace/flux-scanner-grype /scanner
 
 # Run the scanner as a non-root user.
 USER 65532:65532
-ENTRYPOINT ["/flux-scanner-grype"]
+ENTRYPOINT ["/scanner"]

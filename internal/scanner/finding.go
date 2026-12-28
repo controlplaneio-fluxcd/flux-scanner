@@ -29,6 +29,14 @@ const (
 	FixStateUnknown FixState = "unknown"
 )
 
+// EndOfLifeID is the ID of the finding that an engine reports for an image
+// whose distribution is past its end of life, in place of a CVE. The
+// distribution gets no security updates, and no advisories either: its
+// packages can have few findings and be vulnerable all the same. The
+// finding is critical and will get no fix, its package is the family of
+// the distribution, such as debian, and its version is the release.
+const EndOfLifeID = "END-OF-LIFE"
+
 // Finding is one vulnerability in one package of an image, in the format
 // that both engines are mapped to. What an engine does not know is left
 // out, it is not set to zero.

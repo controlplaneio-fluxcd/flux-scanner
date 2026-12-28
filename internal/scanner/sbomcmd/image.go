@@ -151,9 +151,9 @@ type manifest struct {
 	// auth is the credential that the registry accepted.
 	auth scanner.RegistryAuth
 
-	// layersSize is the compressed size of the layers of the image for
-	// the platform, in bytes.
-	layersSize int64
+	// size is the size in the registry of the config and the layers of
+	// the image for the platform, in bytes.
+	size int64
 }
 
 // readManifest reads the manifest of the image with each credential in
@@ -172,7 +172,7 @@ func (c *command) readManifest(ctx context.Context, opts options, candidates []c
 			remote.WithAuth(authn.FromConfig(*config)),
 		}, c.remoteOptions...)
 
-		size, err := layersSize(opts.ref, opts.platform, options)
+		size, err := imageSize(opts.ref, opts.platform, options)
 		if status := statusCode(err); status == http.StatusUnauthorized || status == http.StatusForbidden {
 			refused = append(refused, fmt.Sprintf("with %s: %v", candidate.source, err))
 			continue
@@ -180,7 +180,7 @@ func (c *command) readManifest(ctx context.Context, opts options, candidates []c
 		if err != nil {
 			return nil, registryFailure(opts, err)
 		}
-		return &manifest{auth: registryAuth(*config), layersSize: size}, nil
+		return &manifest{auth: registryAuth(*config), size: size}, nil
 	}
 	return nil, failf(scanner.ExitRegistryUnauthorized, "the registry refused access to %s: %s",
 		opts.image, strings.Join(refused, "; "))
@@ -202,43 +202,68 @@ var (
 // maxIndexDepth is the number of indexes that can be inside each other.
 const maxIndexDepth = 3
 
-// layersSize returns the compressed size of the layers of an image for a
-// platform. When an index has several manifests for the platform, which
-// differ in their variant, it returns the size of the largest.
-func layersSize(ref name.Digest, platform scanner.Platform, options []remote.Option) (int64, error) {
+// PlatformImages returns the manifests of the images that a digest names
+// for a platform, in the order their index lists them. The digest of an
+// image names that image, whatever the platform. The digest of an index
+// names the images of the platform in it and in the indexes it holds:
+// several, when they differ in their variant.
+//
+// The size check of the command and the engine that pulls the image both
+// find the image with it, so that the image that is pulled is the one
+// whose size was checked.
+func PlatformImages(ref name.Digest, platform scanner.Platform, options ...remote.Option) ([]*remote.Descriptor, error) {
 	descriptor, err := remote.Get(ref, options...)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if !descriptor.MediaType.IsIndex() {
-		return manifestLayersSize(descriptor.Manifest)
+		return []*remote.Descriptor{descriptor}, nil
 	}
-	size, found, err := indexLayersSize(ref, descriptor.Manifest, platform, options, 1)
+	images, err := indexImages(ref, descriptor.Manifest, platform, options, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(images) == 0 {
+		return nil, errNoPlatform
+	}
+	return images, nil
+}
+
+// imageSize returns the size in the registry of the config and the layers
+// of an image for a platform. When an index has several manifests for the
+// platform, which differ in their variant, it returns the size of the
+// largest: a node does not say which it runs.
+func imageSize(ref name.Digest, platform scanner.Platform, options []remote.Option) (int64, error) {
+	images, err := PlatformImages(ref, platform, options...)
 	if err != nil {
 		return 0, err
 	}
-	if !found {
-		return 0, errNoPlatform
+	var largest int64
+	for _, image := range images {
+		size, err := manifestSize(image.Manifest)
+		if err != nil {
+			return 0, err
+		}
+		largest = max(largest, size)
 	}
-	return size, nil
+	return largest, nil
 }
 
-// indexLayersSize returns the size of the layers of the largest image for
-// a platform that an index lists, and whether it lists one. An entry is
-// read as what its media type says it is, in the index and then in the
-// answer of the registry: an index in the index is searched too, down to
-// maxIndexDepth, and an entry that is neither an index nor an image, such
-// as an attestation, is not an image to pull.
-func indexLayersSize(ref name.Digest, raw []byte, platform scanner.Platform, options []remote.Option, depth int) (int64, bool, error) {
+// indexImages returns the manifests of the images for a platform that an
+// index lists, in its order. An entry is read as what its media type says
+// it is, in the index and then in the answer of the registry: an index in
+// the index is searched too, down to maxIndexDepth, and an entry that is
+// neither an index nor an image, such as an attestation, is not an image
+// to pull.
+func indexImages(ref name.Digest, raw []byte, platform scanner.Platform, options []remote.Option, depth int) ([]*remote.Descriptor, error) {
 	if depth > maxIndexDepth {
-		return 0, false, errIndexTooDeep
+		return nil, errIndexTooDeep
 	}
 	index, err := v1.ParseIndexManifest(bytes.NewReader(raw))
 	if err != nil {
-		return 0, false, fmt.Errorf("the index of the image cannot be read: %w", err)
+		return nil, fmt.Errorf("the index of the image cannot be read: %w", err)
 	}
-	var largest int64
-	found := false
+	var images []*remote.Descriptor
 	for _, entry := range index.Manifests {
 		switch {
 		case entry.MediaType.IsIndex() && entry.Platform == nil:
@@ -250,47 +275,42 @@ func indexLayersSize(ref name.Digest, raw []byte, platform scanner.Platform, opt
 		}
 		child, err := remote.Get(ref.Context().Digest(entry.Digest.String()), options...)
 		if err != nil {
-			return 0, false, err
+			return nil, err
 		}
 		// What the registry serves decides, as it does for a pull: an
 		// entry that is listed as an image and served as an index would
 		// be read as an image without layers.
-		var size int64
-		has := true
 		switch {
 		case child.MediaType.IsIndex():
-			size, has, err = indexLayersSize(ref, child.Manifest, platform, options, depth+1)
+			inner, err := indexImages(ref, child.Manifest, platform, options, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			images = append(images, inner...)
 		case child.MediaType.IsImage():
-			size, err = manifestLayersSize(child.Manifest)
-		default:
-			continue
-		}
-		if err != nil {
-			return 0, false, err
-		}
-		if has {
-			largest = max(largest, size)
-			found = true
+			images = append(images, child)
 		}
 	}
-	return largest, found, nil
+	return images, nil
 }
 
-// manifestLayersSize returns the sum of the sizes of the layers that a
-// manifest lists. It refuses sizes that are negative, and sizes whose sum
-// or whose product with tempFactor is more than a number can hold: they
-// would pass for a small image.
-func manifestLayersSize(raw []byte) (int64, error) {
+// manifestSize returns the sum of the sizes of the config and of the
+// layers that a manifest lists. The config counts: it is read into memory
+// and written to the temp directory as a layer is, and a manifest can say
+// that it has any size. It refuses sizes that are negative, and sizes
+// whose sum or whose product with tempFactor is more than a number can
+// hold: they would pass for a small image.
+func manifestSize(raw []byte) (int64, error) {
 	parsed, err := v1.ParseManifest(bytes.NewReader(raw))
 	if err != nil {
 		return 0, fmt.Errorf("the manifest of the image cannot be read: %w", err)
 	}
 	var size int64
-	for _, layer := range parsed.Layers {
-		if layer.Size < 0 || layer.Size > math.MaxInt64/tempFactor-size {
+	for _, blob := range append([]v1.Descriptor{parsed.Config}, parsed.Layers...) {
+		if blob.Size < 0 || blob.Size > math.MaxInt64/tempFactor-size {
 			return 0, errImpossibleSizes
 		}
-		size += layer.Size
+		size += blob.Size
 	}
 	return size, nil
 }

@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -167,7 +168,7 @@ func newJob(t *testing.T, opts ...fake.Option) *job {
 }
 
 // pushImage pushes an image of two layers to the registry and returns
-// its reference with its digest, and the size of its layers.
+// its reference with its digest, and the size of its config and layers.
 func (j *job) pushImage(repository string) (string, int64) {
 	j.t.Helper()
 	image, err := random.Image(2048, 2)
@@ -185,12 +186,12 @@ func (j *job) pushImage(repository string) (string, int64) {
 	if err := remote.Write(ref, image); err != nil {
 		j.t.Fatal(err)
 	}
-	return ref.String(), layersSizeOf(j.t, image)
+	return ref.String(), imageSizeOf(j.t, image)
 }
 
 // pushIndex pushes an index with one image per platform and returns its
-// reference with the digest of the index, and the size of the layers of
-// each of its images in the order of the platforms.
+// reference with the digest of the index, and the size of the config and
+// the layers of each of its images in the order of the platforms.
 func (j *job) pushIndex(repository string, platforms ...v1.Platform) (string, []int64) {
 	j.t.Helper()
 	var index v1.ImageIndex = empty.Index
@@ -204,7 +205,7 @@ func (j *job) pushIndex(repository string, platforms ...v1.Platform) (string, []
 			Add:        image,
 			Descriptor: v1.Descriptor{Platform: &platform},
 		})
-		sizes = append(sizes, layersSizeOf(j.t, image))
+		sizes = append(sizes, imageSizeOf(j.t, image))
 	}
 	digest, err := index.Digest()
 	if err != nil {
@@ -220,13 +221,15 @@ func (j *job) pushIndex(repository string, platforms ...v1.Platform) (string, []
 	return ref.String(), sizes
 }
 
-func layersSizeOf(t *testing.T, image v1.Image) int64 {
+// imageSizeOf returns the size of the config and of the layers of an
+// image, as its manifest gives them.
+func imageSizeOf(t *testing.T, image v1.Image) int64 {
 	t.Helper()
 	manifest, err := image.Manifest()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var size int64
+	size := manifest.Config.Size
 	for _, layer := range manifest.Layers {
 		size += layer.Size
 	}
@@ -420,19 +423,55 @@ func TestRun_Usage(t *testing.T) {
 func TestRun_ImageTooLarge(t *testing.T) {
 	g := NewWithT(t)
 	j := newJob(t)
-	image, layers := j.pushImage("valkey/valkey")
+	image, size := j.pushImage("valkey/valkey")
 
-	// One byte less than four times the layers.
-	code, message := j.run(image, "--temp-limit", fmt.Sprint(layers*4-1))
+	// One byte less than four times the config and the layers.
+	code, message := j.run(image, "--temp-limit", fmt.Sprint(size*4-1))
 	g.Expect(code).To(Equal(scanner.ExitImageTooLarge))
 	g.Expect(message.Reason).To(Equal("ImageTooLarge"))
 	g.Expect(message.Message).To(Equal(fmt.Sprintf(
-		"the layers of the image are %d bytes compressed and pulling them is taken to need 4 times that, "+
-			"which is over the limit of the temp directory of %d bytes", layers, layers*4-1)))
+		"the config and the layers of the image are %d bytes in the registry and pulling them is taken to need 4 times that, "+
+			"which is over the limit of the temp directory of %d bytes", size, size*4-1)))
 	g.Expect(j.requests).To(BeEmpty(), "the image is not pulled")
 	g.Expect(j.stored(image)).To(BeFalse())
 
-	code, message = j.run(image, "--temp-limit", fmt.Sprint(layers*4))
+	code, message = j.run(image, "--temp-limit", fmt.Sprint(size*4))
+	g.Expect(code).To(Equal(scanner.ExitOK), message.Message)
+}
+
+// The config of an image is a blob as a layer is, of the size that its
+// manifest says. An image of small layers and a config of gigabytes is
+// too large as well, and is refused before its config is read.
+func TestRun_ConfigTooLarge(t *testing.T) {
+	g := NewWithT(t)
+	j := newJob(t)
+	manifest := func(configSize string) string {
+		return `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",` +
+			`"config":{"mediaType":"application/vnd.oci.image.config.v1+json","size":` + configSize + `,` +
+			`"digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},` +
+			`"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":1024,` +
+			`"digest":"sha256:88a0bd7f3e80aa11bb22cc33dd44ee55ff66778899aabbccddeeff0011223344"}]}`
+	}
+	var blobs atomic.Int32
+	j.intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if strings.Contains(r.URL.Path, "/blobs/") {
+			blobs.Add(1)
+		}
+		return false
+	}
+
+	// 8 GiB of config and 1 KiB of layers, with a temp directory of 1 GiB.
+	image := j.pushManifest("valkey/valkey", "application/vnd.oci.image.manifest.v1+json", manifest("8589934592"))
+	code, message := j.run(image, "--temp-limit", "1Gi")
+
+	g.Expect(code).To(Equal(scanner.ExitImageTooLarge), message.Message)
+	g.Expect(message.Message).To(HavePrefix("the config and the layers of the image are 8589935616 bytes in the registry"))
+	g.Expect(j.requests).To(BeEmpty(), "the image is not pulled")
+	g.Expect(blobs.Load()).To(BeZero(), "no blob is read")
+
+	// The same layers with a config of 2 bytes fit.
+	image = j.pushManifest("valkey/valkey", "application/vnd.oci.image.manifest.v1+json", manifest("2"))
+	code, message = j.run(image, "--temp-limit", "1Gi")
 	g.Expect(code).To(Equal(scanner.ExitOK), message.Message)
 }
 
@@ -1094,9 +1133,14 @@ func TestRun_UploadRetries(t *testing.T) {
 
 // An upload that the scanner refuses for good is not tried again.
 func TestRun_UploadRefused(t *testing.T) {
+	// available is what the volume of the scanner has left, in bytes.
+	var available atomic.Int64
+	available.Store(1 << 30)
 	tests := []struct {
-		name     string
-		scanner  func(o *server.Options)
+		name    string
+		scanner func(o *server.Options)
+		// started is called once the scanner runs.
+		started  func()
 		engine   scanner.EngineInfo
 		wantText string
 	}{
@@ -1116,10 +1160,15 @@ func TestRun_UploadRefused(t *testing.T) {
 			wantText: "scanner answered 413 TooLarge",
 		},
 		{
+			// The volume fills once the scanner has its database: there
+			// is no download without room for it.
 			name: "the volume of the scanner is full",
 			scanner: func(o *server.Options) {
-				o.VolumeUsage = func() (store.Usage, error) { return store.Usage{Capacity: 1 << 30, Available: 1 << 20}, nil }
+				o.VolumeUsage = func() (store.Usage, error) {
+					return store.Usage{Capacity: 1 << 30, Available: available.Load()}, nil
+				}
 			},
+			started:  func() { available.Store(1 << 20) },
 			wantText: "scanner answered 507 VolumeFull",
 		},
 	}
@@ -1132,6 +1181,9 @@ func TestRun_UploadRefused(t *testing.T) {
 				opts = append(opts, fake.WithServerOptions(tt.scanner))
 			}
 			j := newJob(t, opts...)
+			if tt.started != nil {
+				tt.started()
+			}
 			image, _ := j.pushImage("valkey/valkey")
 			if tt.engine.Name != "" {
 				j.engine.SetInfo(tt.engine)
@@ -1506,14 +1558,19 @@ func TestRun_ImpossibleSizes(t *testing.T) {
 	}
 	tests := []struct {
 		name   string
+		config string
 		layers []string
 		valid  bool
 	}{
-		{name: "a negative size", layers: []string{layer("1024"), layer("-1")}},
-		{name: "sizes that cancel each other out", layers: []string{layer("-9223372036854775807"), layer("9223372036854775807")}},
-		{name: "a sum that overflows", layers: []string{layer("9223372036854775807"), layer("9223372036854775807")}},
-		{name: "a product that overflows", layers: []string{layer("2305843009213693952")}},
-		{name: "the largest sizes that can be true", layers: []string{layer("2305843009213693950"), layer("1")}, valid: true},
+		{name: "a negative size", config: "2", layers: []string{layer("1024"), layer("-1")}},
+		{name: "sizes that cancel each other out", config: "2", layers: []string{layer("-9223372036854775807"), layer("9223372036854775807")}},
+		{name: "a sum that overflows", config: "2", layers: []string{layer("9223372036854775807"), layer("9223372036854775807")}},
+		{name: "a product that overflows", config: "2", layers: []string{layer("2305843009213693952")}},
+		{name: "a config of a negative size", config: "-1", layers: []string{layer("1024")}},
+		{name: "a config that cancels the layers out", config: "-1024", layers: []string{layer("1024")}},
+		{name: "a config that makes the sum overflow", config: "9223372036854775807", layers: []string{layer("1024")}},
+		{name: "a config that makes the product overflow", config: "3", layers: []string{layer("2305843009213693948"), layer("1")}},
+		{name: "the largest sizes that can be true", config: "2", layers: []string{layer("2305843009213693948"), layer("1")}, valid: true},
 	}
 
 	for _, tt := range tests {
@@ -1522,7 +1579,7 @@ func TestRun_ImpossibleSizes(t *testing.T) {
 			j := newJob(t)
 			image := j.pushManifest("valkey/valkey", "application/vnd.oci.image.manifest.v1+json",
 				`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",`+
-					`"config":{"mediaType":"application/vnd.oci.image.config.v1+json","size":2,`+
+					`"config":{"mediaType":"application/vnd.oci.image.config.v1+json","size":`+tt.config+`,`+
 					`"digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},`+
 					`"layers":[`+strings.Join(tt.layers, ",")+`]}`)
 
@@ -1549,7 +1606,7 @@ func TestRun_NestedIndex(t *testing.T) {
 		return mutate.AppendManifests(empty.Index, mutate.IndexAddendum{Add: inner, Descriptor: v1.Descriptor{Platform: platform}})
 	}
 	// leaf returns an index with one image for a platform, and the size
-	// of the layers of the image.
+	// of the config and the layers of the image.
 	leaf := func(t *testing.T, platform v1.Platform) (v1.ImageIndex, int64) {
 		t.Helper()
 		image, err := random.Image(4096, 2)
@@ -1559,7 +1616,7 @@ func TestRun_NestedIndex(t *testing.T) {
 		return mutate.AppendManifests(empty.Index, mutate.IndexAddendum{
 			Add:        image,
 			Descriptor: v1.Descriptor{Platform: &platform},
-		}), layersSizeOf(t, image)
+		}), imageSizeOf(t, image)
 	}
 	push := func(t *testing.T, j *job, index v1.ImageIndex) string {
 		t.Helper()
@@ -1585,7 +1642,7 @@ func TestRun_NestedIndex(t *testing.T) {
 
 		code, message := j.run(image, "--temp-limit", fmt.Sprint(size*4-1))
 		g.Expect(code).To(Equal(scanner.ExitImageTooLarge), message.Message)
-		g.Expect(message.Message).To(ContainSubstring(fmt.Sprintf("the layers of the image are %d bytes compressed", size)))
+		g.Expect(message.Message).To(ContainSubstring(fmt.Sprintf("the config and the layers of the image are %d bytes in the registry", size)))
 
 		code, message = j.run(image, "--temp-limit", fmt.Sprint(size*4))
 		g.Expect(code).To(Equal(scanner.ExitOK), message.Message)
@@ -1681,6 +1738,124 @@ func TestRun_NestedIndex(t *testing.T) {
 		code, _ := j.run(image)
 		g.Expect(code).To(Equal(scanner.ExitImageNotFound))
 	})
+}
+
+// The engine pulls the image that the size check has found. Both find it
+// with PlatformImages, which gives the images of a platform in the order
+// of their index, also from an index inside an index.
+func TestPlatformImages(t *testing.T) {
+	arm64 := v1.Platform{OS: "linux", Architecture: "arm64"}
+	amd64 := v1.Platform{OS: "linux", Architecture: "amd64"}
+	newImage := func(t *testing.T) v1.Image {
+		t.Helper()
+		image, err := random.Image(1024, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return image
+	}
+	// indexOf returns an index of the given images and indexes. An entry
+	// with a nil platform says nothing about its platform.
+	type entry struct {
+		add      mutate.Appendable
+		platform *v1.Platform
+	}
+	indexOf := func(entries ...entry) v1.ImageIndex {
+		var index v1.ImageIndex = empty.Index
+		for _, e := range entries {
+			index = mutate.AppendManifests(index, mutate.IndexAddendum{Add: e.add, Descriptor: v1.Descriptor{Platform: e.platform}})
+		}
+		return index
+	}
+	digestOf := func(t *testing.T, image v1.Image) string {
+		t.Helper()
+		digest, err := image.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return digest.String()
+	}
+
+	armImage, amdImage, v6Image, v7Image := newImage(t), newImage(t), newImage(t), newImage(t)
+	tests := []struct {
+		name    string
+		index   v1.ImageIndex
+		image   v1.Image
+		want    []v1.Image
+		wantErr string
+	}{
+		{name: "the digest of an image", image: amdImage, want: []v1.Image{amdImage}},
+		{
+			name:  "an index",
+			index: indexOf(entry{amdImage, &amd64}, entry{armImage, &arm64}),
+			want:  []v1.Image{armImage},
+		},
+		{
+			// go-containerregistry takes a child index that names no
+			// platform as linux/amd64, and finds no linux/arm64 image.
+			name:  "an index inside an index that names no platform",
+			index: indexOf(entry{indexOf(entry{amdImage, &amd64}, entry{armImage, &arm64}), nil}),
+			want:  []v1.Image{armImage},
+		},
+		{
+			name: "the variants of a platform, in the order of the indexes",
+			index: indexOf(
+				entry{v7Image, &v1.Platform{OS: "linux", Architecture: "arm64", Variant: "v8"}},
+				entry{indexOf(entry{v6Image, &arm64}, entry{amdImage, &amd64}), nil},
+				entry{armImage, &arm64},
+			),
+			want: []v1.Image{v7Image, v6Image, armImage},
+		},
+		{
+			name:    "an index without the platform",
+			index:   indexOf(entry{indexOf(entry{amdImage, &amd64}), nil}),
+			wantErr: "no manifest for the platform",
+		},
+		{
+			name:    "indexes more than three deep",
+			index:   indexOf(entry{indexOf(entry{indexOf(entry{indexOf(entry{armImage, &arm64}), nil}), nil}), nil}),
+			wantErr: "the index of the image holds indexes more than three levels deep",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			j := newJob(t)
+			var digest v1.Hash
+			var err error
+			if tt.index != nil {
+				digest, err = tt.index.Digest()
+			} else {
+				digest, err = tt.image.Digest()
+			}
+			g.Expect(err).ToNot(HaveOccurred())
+			ref, err := name.NewDigest(j.registryHost + "/nubis-weather/nubis@" + digest.String())
+			g.Expect(err).ToNot(HaveOccurred())
+			if tt.index != nil {
+				g.Expect(remote.WriteIndex(ref, tt.index)).To(Succeed())
+			} else {
+				g.Expect(remote.Write(ref, tt.image)).To(Succeed())
+			}
+
+			images, err := PlatformImages(ref, linuxArm64)
+
+			if tt.wantErr != "" {
+				g.Expect(err).To(MatchError(tt.wantErr))
+				return
+			}
+			g.Expect(err).ToNot(HaveOccurred())
+			got := make([]string, 0, len(images))
+			for _, image := range images {
+				got = append(got, image.Digest.String())
+			}
+			want := make([]string, 0, len(tt.want))
+			for _, image := range tt.want {
+				want = append(want, digestOf(t, image))
+			}
+			g.Expect(got).To(Equal(want))
+		})
+	}
 }
 
 // The path that the engine writes the SBOM to can hold a file already,

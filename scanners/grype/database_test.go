@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -191,7 +192,7 @@ func TestDatabase_LatestFails(t *testing.T) {
 
 			// A listing that names no build downloads none.
 			dir := emptyDir(t)
-			g.Expect(database.Download(ctx, "20261227T013122Z", dir)).To(MatchError(ContainSubstring(tt.want)))
+			g.Expect(database.Download(ctx, "20261227T013122Z", dir, math.MaxInt64)).To(MatchError(ContainSubstring(tt.want)))
 			g.Expect(entries(t, dir)).To(BeEmpty())
 		})
 	}
@@ -228,7 +229,7 @@ func TestDatabase_Download(t *testing.T) {
 	database := engine.Database()
 
 	dir := emptyDir(t)
-	g.Expect(database.Download(ctx, build, dir)).To(Succeed())
+	g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(Succeed())
 
 	// The directory holds the database as Grype lays it out, and
 	// neither the archive nor what the import unpacked it to.
@@ -249,7 +250,7 @@ func TestDatabase_Download(t *testing.T) {
 	checked, err = database.Check(ctx, renamed)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(checked.Equal(built)).To(BeTrue())
-	findings, err := engine.Scan(ctx, writeTestSBOM(t), renamed)
+	findings, err := engine.scan(ctx, writeTestSBOM(t), renamed)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(rounded(findings)).To(Equal(testFindings()))
 }
@@ -314,7 +315,7 @@ func TestDatabase_DownloadFails(t *testing.T) {
 			database := newTestEngine(p).Database()
 
 			dir := emptyDir(t)
-			g.Expect(database.Download(ctx, build, dir)).To(MatchError(ContainSubstring(tt.want)))
+			g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(MatchError(ContainSubstring(tt.want)))
 			// Nothing of the download is left, and no database.
 			g.Expect(entries(t, dir)).To(BeEmpty())
 			_, err := database.Check(ctx, dir)
@@ -359,7 +360,7 @@ func TestDatabase_DownloadImportFails(t *testing.T) {
 			database := newTestEngine(p).Database()
 
 			dir := emptyDir(t)
-			g.Expect(database.Download(ctx, build, dir)).To(MatchError(ContainSubstring(tt.want)))
+			g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(MatchError(ContainSubstring(tt.want)))
 			// The archive is removed. The scanner empties the directory
 			// before the next download, which removes what the import
 			// of Grype left.
@@ -394,12 +395,12 @@ func TestDatabase_DownloadContext(t *testing.T) {
 		return true
 	})
 	dir := emptyDir(t)
-	g.Expect(database.Download(requestCtx, build, dir)).To(MatchError(context.Canceled))
+	g.Expect(database.Download(requestCtx, build, dir, math.MaxInt64)).To(MatchError(context.Canceled))
 	g.Expect(entries(t, dir)).To(BeEmpty())
 
 	// A directory that is not there.
 	p.setIntercept(nil)
-	g.Expect(database.Download(ctx, build, filepath.Join(dir, "missing"))).To(MatchError(os.ErrNotExist))
+	g.Expect(database.Download(ctx, build, filepath.Join(dir, "missing"), math.MaxInt64)).To(MatchError(os.ErrNotExist))
 }
 
 func TestDatabase_Check(t *testing.T) {
@@ -449,7 +450,7 @@ func TestDatabase_Check(t *testing.T) {
 			g := NewWithT(t)
 			database := newTestEngine(p).Database()
 			dir := emptyDir(t)
-			g.Expect(database.Download(ctx, "20261227T013122Z", dir)).To(Succeed())
+			g.Expect(database.Download(ctx, "20261227T013122Z", dir, math.MaxInt64)).To(Succeed())
 			t.Cleanup(func() { _ = database.Close(dir) })
 			if tt.damage != nil {
 				tt.damage(g, dir)
@@ -506,7 +507,7 @@ func TestDatabase_CheckNoRecords(t *testing.T) {
 		p.archives[archive.Path] = content
 	})
 	database := newTestEngine(p).Database()
-	g.Expect(database.Download(ctx, build, dir)).To(Succeed())
+	g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(Succeed())
 	t.Cleanup(func() { _ = database.Close(dir) })
 
 	_, err = database.Check(ctx, dir)
@@ -531,7 +532,7 @@ func TestDatabase_CAFile(t *testing.T) {
 	database := mustEngine(Options{DatabaseURL: tlsServer.URL, DatabaseCAFile: caFile}).Database()
 	g.Expect(database.Latest(ctx)).To(Equal(build))
 	dir := emptyDir(t)
-	g.Expect(database.Download(ctx, build, dir)).To(Succeed())
+	g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(Succeed())
 	t.Cleanup(func() { _ = database.Close(dir) })
 	checked, err := database.Check(ctx, dir)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -560,6 +561,99 @@ func caFileOf(t *testing.T, server *httptest.Server) string {
 	return caFile
 }
 
+// A download writes no more than the room that the volume has for it,
+// when that is lower than the limits of the engine: the archive, and the
+// files that are unpacked from it while the archive is still there.
+func TestDatabase_Room(t *testing.T) {
+	g := NewWithT(t)
+	p := newPublisher(t)
+	build := p.publish(built)
+	database := newTestEngine(p).database
+	archivePath := filepath.Join(t.TempDir(), "vulnerability-db.tar.zst")
+	p.mu.Lock()
+	for _, archive := range p.archives {
+		g.Expect(os.WriteFile(archivePath, archive, 0o644)).To(Succeed())
+	}
+	p.mu.Unlock()
+	archived := p.archiveSize()
+	unpacked, err := unpackedSize(ctx, archivePath, maxUnpackedSize)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	tests := []struct {
+		name string
+		room int64
+		// limit sets a limit of the engine that is lower than the room.
+		limit func()
+		// wantErr is the end of the error, empty for a download that
+		// has the room.
+		wantErr string
+	}{
+		{
+			name: "room for the archive and its files",
+			room: archived + unpacked,
+		},
+		{
+			name: "one byte less than the archive and its files",
+			room: archived + unpacked - 1,
+			wantErr: fmt.Sprintf("failed to read the database archive: handling file: vulnerability.db: the archive unpacks to more than the limit of %d bytes, "+
+				"which is the room that the volume has for the build next to its archive", unpacked-1),
+		},
+		{
+			name: "room for the archive and none for its files",
+			room: archived,
+			wantErr: "failed to read the database archive: handling file: vulnerability.db: the archive unpacks to more than the limit of 0 bytes, " +
+				"which is the room that the volume has for the build next to its archive",
+		},
+		{
+			name: "one byte less than the archive",
+			room: archived - 1,
+			wantErr: fmt.Sprintf("failed to download the database archive: the archive is over the limit of %d bytes, "+
+				"which is the room that the volume has for the build", archived-1),
+		},
+		{
+			name: "no room",
+			room: 0,
+			wantErr: "failed to download the database archive: the archive is over the limit of 0 bytes, " +
+				"which is the room that the volume has for the build",
+		},
+		{
+			// The limit of the engine is the lower one, and the error
+			// names it alone.
+			name:    "an archive over the limit of the engine, with room",
+			room:    archived + unpacked,
+			limit:   func() { database.maxArchiveSize = archived - 1 },
+			wantErr: fmt.Sprintf("failed to download the database archive: the archive is over the limit of %d bytes", archived-1),
+		},
+		{
+			name:    "files over the limit of the engine, with room",
+			room:    archived + unpacked,
+			limit:   func() { database.maxUnpackedSize = unpacked - 1 },
+			wantErr: fmt.Sprintf("failed to read the database archive: handling file: vulnerability.db: the archive unpacks to more than the limit of %d bytes", unpacked-1),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			database.maxArchiveSize, database.maxUnpackedSize = maxArchiveSize, maxUnpackedSize
+			if tt.limit != nil {
+				tt.limit()
+			}
+			dir := emptyDir(t)
+
+			err := database.Download(ctx, build, dir, tt.room)
+
+			if tt.wantErr == "" {
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(database.Close(dir)).To(Succeed())
+				return
+			}
+			g.Expect(err).To(MatchError(HaveSuffix(tt.wantErr)))
+			// Nothing of the download is left.
+			g.Expect(entries(t, dir)).To(BeEmpty())
+		})
+	}
+}
+
 func TestDatabase_SizeLimits(t *testing.T) {
 	g := NewWithT(t)
 	p := newPublisher(t)
@@ -569,7 +663,7 @@ func TestDatabase_SizeLimits(t *testing.T) {
 	// An archive of the size of the limit is downloaded.
 	database.maxArchiveSize = p.archiveSize()
 	dir := emptyDir(t)
-	g.Expect(database.Download(ctx, build, dir)).To(Succeed())
+	g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(Succeed())
 	g.Expect(database.Close(dir)).To(Succeed())
 
 	// One byte over, it is not, whether the server says its size or not.
@@ -582,7 +676,7 @@ func TestDatabase_SizeLimits(t *testing.T) {
 			return false
 		})
 		dir = emptyDir(t)
-		err := database.Download(ctx, build, dir)
+		err := database.Download(ctx, build, dir, math.MaxInt64)
 		g.Expect(err).To(MatchError(ContainSubstring("failed to download the database archive")))
 		g.Expect(err).To(MatchError(ContainSubstring(fmt.Sprintf("the archive is over the limit of %d bytes", p.archiveSize()-1))))
 		g.Expect(entries(t, dir)).To(BeEmpty())
@@ -598,7 +692,7 @@ func TestDatabase_SizeLimits(t *testing.T) {
 		return true
 	})
 	dir = emptyDir(t)
-	g.Expect(database.Download(ctx, build, dir)).To(MatchError(ContainSubstring("the archive is over the limit of")))
+	g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(MatchError(ContainSubstring("the archive is over the limit of")))
 	g.Expect(entries(t, dir)).To(BeEmpty())
 	p.setIntercept(nil)
 
@@ -616,13 +710,13 @@ func TestDatabase_SizeLimits(t *testing.T) {
 	database.maxArchiveSize = maxArchiveSize
 	database.maxUnpackedSize = unpacked
 	dir = emptyDir(t)
-	g.Expect(database.Download(ctx, build, dir)).To(Succeed())
+	g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(Succeed())
 	g.Expect(database.Close(dir)).To(Succeed())
 
 	// One byte over, it is not unpacked at all.
 	database.maxUnpackedSize = unpacked - 1
 	dir = emptyDir(t)
-	err = database.Download(ctx, build, dir)
+	err = database.Download(ctx, build, dir, math.MaxInt64)
 	g.Expect(err).To(MatchError(ContainSubstring("failed to read the database archive")))
 	g.Expect(err).To(MatchError(ContainSubstring(fmt.Sprintf("the archive unpacks to more than the limit of %d bytes", unpacked-1))))
 	g.Expect(entries(t, dir)).To(BeEmpty())
@@ -641,7 +735,7 @@ func TestDatabase_SizeLimits(t *testing.T) {
 	p.mu.Unlock()
 	_, err = database.Latest(ctx)
 	g.Expect(err).To(MatchError("the database listing is over the limit of 1048576 bytes"))
-	g.Expect(database.Download(ctx, build, dir)).To(MatchError(ContainSubstring("the database listing is over the limit")))
+	g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(MatchError(ContainSubstring("the database listing is over the limit")))
 }
 
 func TestDatabase_SecretsOfTheURL(t *testing.T) {
@@ -692,7 +786,9 @@ func TestDatabase_SecretsOfTheURL(t *testing.T) {
 					return true
 				})
 			},
-			call: func(database *Database, build, dir string) error { return database.Download(ctx, build, dir) },
+			call: func(database *Database, build, dir string) error {
+				return database.Download(ctx, build, dir, math.MaxInt64)
+			},
 			want: ".tar.zst: 404 Not Found",
 		},
 		{
@@ -702,7 +798,9 @@ func TestDatabase_SecretsOfTheURL(t *testing.T) {
 					archive.Checksum = "sha256:" + strings.Repeat("0", 64)
 				})
 			},
-			call: func(database *Database, build, dir string) error { return database.Download(ctx, build, dir) },
+			call: func(database *Database, build, dir string) error {
+				return database.Download(ctx, build, dir, math.MaxInt64)
+			},
 			want: ".tar.zst is sha256:",
 		},
 		{
@@ -729,7 +827,7 @@ func TestDatabase_SecretsOfTheURL(t *testing.T) {
 
 			// The token is sent for the listing and for the archive.
 			dir := emptyDir(t)
-			g.Expect(database.Download(ctx, build, dir)).To(Succeed())
+			g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(Succeed())
 			g.Expect(database.Close(dir)).To(Succeed())
 			g.Expect(p.asked()).To(HaveLen(2))
 			g.Expect(p.asked()).To(HaveEach(HaveSuffix("?token=" + token)))
@@ -766,7 +864,7 @@ func TestDatabase_Redirects(t *testing.T) {
 	database := mustEngine(Options{DatabaseURL: mirror.URL + "/databases/grype.json?token=of-the-mirror"}).database
 	g.Expect(database.Latest(ctx)).To(Equal(build))
 	dir := emptyDir(t)
-	g.Expect(database.Download(ctx, build, dir)).To(Succeed())
+	g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(Succeed())
 	g.Expect(database.Close(dir)).To(Succeed())
 	// The server that a redirect leads to is not told the URL of the
 	// mirror, which has a token: not in its query and not as a Referer.
@@ -788,7 +886,7 @@ func TestDatabase_Redirects(t *testing.T) {
 	caFile := caFileOf(t, tlsServer)
 	database = mustEngine(Options{DatabaseURL: tlsServer.URL + "/moved/latest.json", DatabaseCAFile: caFile}).database
 	dir = emptyDir(t)
-	g.Expect(database.Download(ctx, build, dir)).To(Succeed())
+	g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(Succeed())
 	g.Expect(database.Close(dir)).To(Succeed())
 
 	// A download that is asked for over HTTPS does not go on over HTTP,
@@ -804,7 +902,7 @@ func TestDatabase_Redirects(t *testing.T) {
 		t.Cleanup(leaving.Close)
 		database = mustEngine(Options{DatabaseURL: leaving.URL, DatabaseCAFile: caFileOf(t, leaving)}).database
 		dir = emptyDir(t)
-		err := database.Download(ctx, build, dir)
+		err := database.Download(ctx, build, dir, math.MaxInt64)
 		g.Expect(err).To(MatchError(ContainSubstring("refused the redirect from HTTPS to "+p.url()+"/v6/")), redirected)
 		g.Expect(err.Error()).NotTo(ContainSubstring("token"))
 		g.Expect(entries(t, dir)).To(BeEmpty())
@@ -848,7 +946,7 @@ func TestDatabase_DownloadAnotherBuild(t *testing.T) {
 	g.Expect(database.Latest(ctx)).To(Equal(build))
 
 	dir := emptyDir(t)
-	g.Expect(database.Download(ctx, build, dir)).To(MatchError(
+	g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(MatchError(
 		"the archive of build 20261228T013122Z holds another build, 20261227T013122Z"))
 	g.Expect(entries(t, dir)).NotTo(ContainElement(HaveSuffix(".tar.zst")))
 }
@@ -882,7 +980,7 @@ func TestDatabase_DownloadContextEndsOnImport(t *testing.T) {
 	g.Expect(importing.Err()).NotTo(HaveOccurred())
 	// The import cannot be stopped. A download whose time is up when the
 	// import returns has not worked: the scanner must not go on with it.
-	g.Expect(database.Download(importing, build, dir)).To(MatchError(context.DeadlineExceeded))
+	g.Expect(database.Download(importing, build, dir, math.MaxInt64)).To(MatchError(context.DeadlineExceeded))
 	g.Expect(importing.database).To(BeAnExistingFile())
 }
 
@@ -959,7 +1057,7 @@ func TestDatabase_OpenReadFails(t *testing.T) {
 	g.Expect(logs.String()).To(ContainSubstring("unable to read search rules from DB; using the built-in rules"))
 
 	// No scan runs on it.
-	findings, err := engine.Scan(ctx, sbomPath, dir)
+	findings, err := engine.scan(ctx, sbomPath, dir)
 	g.Expect(err).To(MatchError(ContainSubstring("while opening it")))
 	g.Expect(findings).To(BeNil())
 }
@@ -1025,7 +1123,7 @@ func TestDatabase_CheckRefuses(t *testing.T) {
 			engine := newTestEngine(p)
 			database := engine.Database()
 			dir := emptyDir(t)
-			g.Expect(database.Download(ctx, build, dir)).To(Succeed())
+			g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(Succeed())
 			t.Cleanup(func() { _ = database.Close(dir) })
 			if tt.change != nil {
 				tt.change(g, dir)
@@ -1055,7 +1153,7 @@ func TestDatabase_OpenWithoutEPSS(t *testing.T) {
 	// first lookup, and two scans race for it when that first read has
 	// failed. A build whose first read fails is not opened, by a scan
 	// as by a check.
-	findings, err := engine.Scan(ctx, writeTestSBOM(t), dir)
+	findings, err := engine.scan(ctx, writeTestSBOM(t), dir)
 	g.Expect(err).To(MatchError(ContainSubstring("failed to read the EPSS scores of the database in " + dir)))
 	g.Expect(findings).To(BeNil())
 	g.Expect(engine.database.open).To(BeEmpty())

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	. "github.com/onsi/gomega"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
@@ -548,4 +549,85 @@ func TestServer_ScanTimeout_FindingsAfterTheLimit(t *testing.T) {
 	result, err := s.Client.Findings(ctx, key)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.Findings).To(HaveLen(3))
+}
+
+// An engine gets the path of an SBOM in the temp directory, which does not
+// name the image. The context of the scan does, for what the engine logs.
+func TestServer_ScanNamesTheImage(t *testing.T) {
+	g := NewWithT(t)
+	s := fake.Start(t)
+	keys := make(chan scanner.ImageKey, 4)
+	s.Engine.OnScan(func(ctx context.Context, _, _ string) error {
+		key, _ := scanner.ImageKeyFrom(ctx)
+		keys <- key
+		return nil
+	})
+
+	keyA := s.Upload(imageA, linuxArm64)
+	g.Expect(<-keys).To(Equal(keyA))
+
+	// The scan after a new build of the database names it too.
+	g.Expect(s.Engine.PublishDatabase("db-2", s.Clock.Now(), fake.DefaultAdvisories()...)).To(Succeed())
+	s.Update()
+	g.Expect(<-keys).To(Equal(keyA))
+}
+
+// An engine says when an image has packages of a distribution that it has
+// no advisories for. The scanner writes the name of the distribution
+// into the findings file and serves it, and leaves it out of both when
+// the engine names none.
+func TestServer_UnsupportedOS(t *testing.T) {
+	g := NewWithT(t)
+	s := fake.Start(t)
+
+	key := s.Upload(imageA, linuxArm64)
+	result, err := s.Client.Findings(ctx, key)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(result.UnsupportedOS).To(BeEmpty())
+	g.Expect(readFindingsFile(t, s, hexA)).ToNot(ContainSubstring("unsupportedOS"))
+
+	s.Engine.SetUnsupportedOS("gentoo 2.17")
+	sbom, err := fake.CompressedSBOM(imageA, linuxArm64)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(put(s, key, sbom)).To(Succeed())
+	s.Wait()
+
+	result, err = s.Client.Findings(ctx, key)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(*result).To(Equal(scanner.ScanResult{
+		Engine:        "fake",
+		EngineVersion: "1.0.0",
+		SBOMRevision:  1,
+		Database:      fake.DefaultDatabaseBuild,
+		Findings:      fake.Findings(imageA, linuxArm64, fake.DefaultAdvisories()),
+		UnsupportedOS: "gentoo 2.17",
+	}))
+	g.Expect(readFindingsFile(t, s, hexA)).To(ContainSubstring(`"unsupportedOS":"gentoo 2.17"`))
+
+	// The file is what a scanner serves after a restart, with no scan.
+	s.Engine.SetUnsupportedOS("")
+	s.Restart()
+	result, err = s.Client.Findings(ctx, key)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(result.UnsupportedOS).To(Equal("gentoo 2.17"))
+}
+
+// readFindingsFile returns the findings file of an image as it is on the
+// volume, decompressed.
+func readFindingsFile(t *testing.T, s *fake.Scanner, hex string) string {
+	t.Helper()
+	data, err := os.ReadFile(findingsFile(s, hex))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder, err := zstd.NewReader(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoder.Close()
+	content, err := decoder.DecodeAll(data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
 }

@@ -16,11 +16,11 @@
 //     until the registry accepts one. A registry that takes none of them
 //     is tried without. In an index it looks for the image of the
 //     platform, also in an index that the index holds.
-//  4. It ends at once when four times the compressed size of the layers
-//     is over the limit of the temp directory: a pull that cannot finish
-//     is not started. Sizes that cannot be true, negative ones and ones
-//     that add up to more than a number holds, are an error of the
-//     registry.
+//  4. It ends at once when four times the size of the config and of the
+//     compressed layers is over the limit of the temp directory: a pull
+//     that cannot finish is not started. Sizes that cannot be true,
+//     negative ones and ones that add up to more than a number holds, are
+//     an error of the registry.
 //  5. It has the engine make the SBOM in the temp directory, with the
 //     credential that worked and the number of CPUs of the container. A
 //     file that is at the path of the SBOM already is removed first.
@@ -98,7 +98,8 @@ const (
 	sbomFile = "sbom.json"
 
 	// tempFactor is the room the pull of an image is taken to need in the
-	// temp directory, as a multiple of the compressed size of its layers.
+	// temp directory, as a multiple of the size of its config and of its
+	// compressed layers.
 	tempFactor = 4
 
 	// javaLookupAttempts is the number of times a batch of Java lookups
@@ -218,11 +219,11 @@ func (c *command) execute(ctx context.Context, opts options) (int64, error) {
 		return 0, interrupted(ctx, opts, "reading the manifest of the image", err)
 	}
 	// The product cannot overflow: readManifest refuses such sizes.
-	if need := manifest.layersSize * tempFactor; opts.tempLimit > 0 && need > opts.tempLimit {
+	if need := manifest.size * tempFactor; opts.tempLimit > 0 && need > opts.tempLimit {
 		return 0, failf(scanner.ExitImageTooLarge,
-			"the layers of the image are %d bytes compressed and pulling them is taken to need %d times that, "+
+			"the config and the layers of the image are %d bytes in the registry and pulling them is taken to need %d times that, "+
 				"which is over the limit of the temp directory of %d bytes",
-			manifest.layersSize, tempFactor, opts.tempLimit)
+			manifest.size, tempFactor, opts.tempLimit)
 	}
 
 	sbomPath := filepath.Join(opts.tempDir, sbomFile)

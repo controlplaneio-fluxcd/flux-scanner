@@ -24,8 +24,9 @@ const (
 	DefaultMaxUploadSize = 64 << 20
 
 	// DefaultMaxSBOMSize is the default limit of what an upload
-	// decompresses to.
-	DefaultMaxSBOMSize = 512 << 20
+	// decompresses to: 128 MiB. The largest SBOM measured has 8 MB, and
+	// a scan holds an SBOM in memory several times over.
+	DefaultMaxSBOMSize = 128 << 20
 
 	// DefaultRetention is the default time an SBOM is kept
 	// after the last list of images in use that named it.

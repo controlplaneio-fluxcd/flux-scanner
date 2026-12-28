@@ -9,12 +9,14 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -413,6 +415,79 @@ func TestServer_InvalidPaths(t *testing.T) {
 	}
 }
 
+// The engine is told how much the download of a build can write: what
+// the volume has left, less the room that is kept for an upload. A build
+// of any size then leaves room for an SBOM.
+func TestServer_DownloadRoom(t *testing.T) {
+	const kept = 1 << 20
+	var available atomic.Int64
+	withVolume := fake.WithServerOptions(func(o *server.Options) {
+		o.MaxUploadSize = kept
+		o.VolumeUsage = func() (store.Usage, error) {
+			return store.Usage{Capacity: 30 << 30, Available: available.Load()}, nil
+		}
+	})
+
+	t.Run("a first build and a second", func(t *testing.T) {
+		g := NewWithT(t)
+		available.Store(10 << 30)
+		s := fake.Start(t, withVolume)
+		database := s.Engine.FakeDatabase()
+		// The first build, with no build in use.
+		g.Expect(database.Rooms()).To(Equal([]int64{10<<30 - kept}))
+
+		// A second build, next to the one in use.
+		available.Store(5 << 30)
+		g.Expect(s.Engine.PublishDatabase("db-2", s.Clock.Now(), fake.DefaultAdvisories()...)).To(Succeed())
+		s.Update()
+		g.Expect(database.Rooms()).To(Equal([]int64{10<<30 - kept, 5<<30 - kept}))
+		g.Expect(databaseBuild(g, s)).To(Equal("db-2"))
+
+		// A build that is larger than the room: the engine stops, and
+		// nothing of the download is left.
+		size, err := os.Stat(filepath.Join(s.Dir, "fake", "db", "db-2", "database.json"))
+		g.Expect(err).ToNot(HaveOccurred())
+		need := size.Size() + size.Size()/4
+		available.Store(kept + need)
+		many := slices.Repeat(fake.DefaultAdvisories(), 4)
+		g.Expect(s.Engine.PublishDatabase("db-3", s.Clock.Now(), many...)).To(Succeed())
+		err = s.Server().UpdateDatabases(ctx)
+		g.Expect(err).To(MatchError(ContainSubstring("failed to download build db-3: the build has")))
+		g.Expect(err).To(MatchError(ContainSubstring(fmt.Sprintf("the volume has room for %d", need))))
+		g.Expect(database.Downloads()).To(Equal([]string{"db-1", "db-2", "db-3"}))
+		g.Expect(database.Rooms()).To(Equal([]int64{10<<30 - kept, 5<<30 - kept, need}))
+		g.Expect(filepath.Join(s.Dir, "fake", "db", "next")).ToNot(BeADirectory())
+		g.Expect(databaseBuild(g, s)).To(Equal("db-2"))
+
+		// With room, it is downloaded.
+		available.Store(10 << 30)
+		s.Update()
+		g.Expect(databaseBuild(g, s)).To(Equal("db-3"))
+	})
+
+	t.Run("no room for a first build", func(t *testing.T) {
+		g := NewWithT(t)
+		available.Store(kept)
+		s := fake.Start(t, fake.WithoutDatabase(), withVolume)
+		g.Expect(s.Engine.PublishDatabase("db-1", s.Clock.Now(), fake.DefaultAdvisories()...)).To(Succeed())
+
+		g.Expect(s.Server().UpdateDatabases(ctx)).To(MatchError(fmt.Sprintf(
+			"vulnerability database: update skipped: the volume has %d bytes left, and %d are kept for the uploads",
+			kept, kept)))
+		g.Expect(s.Engine.FakeDatabase().Downloads()).To(BeEmpty())
+
+		// One byte of room is room: the engine stops at it.
+		available.Store(kept + 1)
+		g.Expect(s.Server().UpdateDatabases(ctx)).To(MatchError(ContainSubstring("the volume has room for 1")))
+		g.Expect(s.Engine.FakeDatabase().Rooms()).To(Equal([]int64{1}))
+		g.Expect(filepath.Join(s.Dir, "fake", "db", "next")).ToNot(BeADirectory())
+
+		available.Store(10 << 30)
+		s.Update()
+		g.Expect(databaseBuild(g, s)).To(Equal("db-1"))
+	})
+}
+
 // Volume full: the scanner refuses new SBOMs and skips the database
 // update. It keeps serving what it has.
 func TestServer_VolumeFull(t *testing.T) {
@@ -455,12 +530,16 @@ func TestServer_VolumeFull(t *testing.T) {
 	g.Expect(result.Findings).To(HaveLen(3))
 
 	// A database update needs room for a second build, which is taken to
-	// be a quarter larger than the one in use.
+	// be a quarter larger than the one in use, next to the room that is
+	// kept for an upload.
 	size, err := os.Stat(filepath.Join(s.Dir, "fake", "db", "db-1", "database.json"))
 	g.Expect(err).ToNot(HaveOccurred())
-	setUsage(store.Usage{Capacity: 30 << 30, Available: size.Size() + size.Size()/4 - 1}, nil)
+	need := size.Size() + size.Size()/4
+	setUsage(store.Usage{Capacity: 30 << 30, Available: server.DefaultMaxUploadSize + need - 1}, nil)
 	g.Expect(s.Engine.PublishDatabase("db-2", s.Clock.Now())).To(Succeed())
-	g.Expect(s.Server().UpdateDatabases(ctx)).To(MatchError(ContainSubstring("update skipped: the volume has")))
+	g.Expect(s.Server().UpdateDatabases(ctx)).To(MatchError(fmt.Sprintf(
+		"vulnerability database: update skipped: the volume has %d bytes left, %d are kept for the uploads and a second build needs %d",
+		server.DefaultMaxUploadSize+need-1, int64(server.DefaultMaxUploadSize), need)))
 	status, err = s.Client.Status(ctx)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(status.Database.Build).To(Equal(fake.DefaultDatabaseBuild))
@@ -1544,6 +1623,15 @@ func TestServer_ListenAndServe(t *testing.T) {
 		_, err = c.Status(ctx)
 		g.Expect(err).To(HaveOccurred(), "the API is closed")
 	})
+}
+
+// The default limits of an upload are the ones that the comment of the
+// package states.
+func TestDefaultLimits(t *testing.T) {
+	g := NewWithT(t)
+
+	g.Expect(server.DefaultMaxUploadSize).To(Equal(64 << 20))
+	g.Expect(server.DefaultMaxSBOMSize).To(Equal(128 << 20))
 }
 
 func TestNew(t *testing.T) {

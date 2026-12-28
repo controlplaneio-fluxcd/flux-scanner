@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -464,7 +465,7 @@ func download(t *testing.T, e *Engine) string {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.Download(ctx, build, dir); err != nil {
+	if err := database.Download(ctx, build, dir, math.MaxInt64); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = database.Close(dir) })
