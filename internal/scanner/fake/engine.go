@@ -213,8 +213,8 @@ type Engine struct {
 	unsupportedOS string
 }
 
-// NewEngine returns an engine named fake, at version 1.0.0 and SBOM
-// revision 1, that downloads its databases from sourceDir. A build is
+// NewEngine returns an engine named fake, at version 1.0.0 with SBOM and
+// scan revisions of 1, that downloads its databases from sourceDir. A build is
 // published there with PublishDatabase and PublishJavaIndex.
 func NewEngine(sourceDir string) *Engine {
 	return &Engine{
@@ -224,6 +224,7 @@ func NewEngine(sourceDir string) *Engine {
 			Name:           "fake",
 			Version:        "1.0.0",
 			SBOMRevision:   1,
+			ScanRevision:   1,
 			KnownExploited: true,
 		},
 	}

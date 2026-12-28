@@ -29,6 +29,7 @@ func TestEngine_Info(t *testing.T) {
 	// The version of Trivy in go.mod, read from the build information.
 	g.Expect(info.Version).To(MatchRegexp(`^0\.\d+\.\d+$`))
 	g.Expect(info.SBOMRevision).To(Equal(2))
+	g.Expect(info.ScanRevision).To(Equal(2))
 	g.Expect(info.KnownExploited).To(BeFalse())
 	g.Expect(engine.Database()).ToNot(BeNil())
 	g.Expect(engine.JavaIndex()).ToNot(BeNil())

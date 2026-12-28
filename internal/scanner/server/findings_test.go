@@ -598,6 +598,7 @@ func TestServer_UnsupportedOS(t *testing.T) {
 		Engine:        "fake",
 		EngineVersion: "1.0.0",
 		SBOMRevision:  1,
+		ScanRevision:  1,
 		Database:      fake.DefaultDatabaseBuild,
 		Findings:      fake.Findings(imageA, linuxArm64, fake.DefaultAdvisories()),
 		UnsupportedOS: "gentoo 2.17",

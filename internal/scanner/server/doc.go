@@ -74,11 +74,11 @@
 // statements of any namespace.
 //
 //	200  A ScanResult: the findings, the build of the vulnerability
-//	     database they were made with, the SBOM revision and the name and
-//	     version of the engine. Its unsupportedOS names the distribution
-//	     of the image, as its family and its release, when the image has
-//	     packages of a distribution that the engine has no advisories
-//	     for. They were not matched against distribution advisories;
+//	     database they were made with, the SBOM and scan revisions, and
+//	     the name and version of the engine. Its unsupportedOS names the
+//	     distribution of the image, as its family and its release, when the
+//	     image has packages of a distribution that the engine has no
+//	     advisories for. They were not matched against distribution advisories;
 //	     Grype can still find NVD records for apk packages by CPE.
 //	     The field is left out otherwise.
 //	     An image whose distribution is past its end of life has one
@@ -97,9 +97,9 @@
 //
 // Findings are served only next to the SBOM they were made from, and for
 // as long as that SBOM is stored, also when the database has become too
-// old to scan with. A client compares the database build and the SBOM
-// revision of the answer with the status to tell whether a rescan or a
-// new SBOM is due.
+// old to scan with. A client can compare the engine version, scan revision
+// and database build with the status to tell whether a rescan is due.
+// The SBOM revision tells it whether the image needs a new SBOM.
 //
 // # PUT /v1/images
 //
@@ -121,8 +121,8 @@
 //
 // # GET /v1/status
 //
-//	200  A Status: the name, the version and the SBOM revision of the
-//	     engine, the build and the age of each database, whether each is
+//	200  A Status: the engine's name, version, SBOM revision and scan
+//	     revision, the build and the age of each database, whether each is
 //	     downloaded, whether the vulnerability database is too old, why
 //	     the last update failed, and the usage of the volume.
 //
@@ -184,9 +184,10 @@
 //
 // Every stored SBOM is scanned again after a switch to a new database
 // build. At start, the findings that have no SBOM are removed, and the
-// SBOMs whose findings are missing or name another database build,
-// another engine version or another SBOM revision are scanned: that
-// covers a kill, a restart during a rescan and an upgrade of the engine.
+// SBOMs whose findings are missing or name a different database build,
+// engine version, SBOM revision or scan revision are scanned. Findings
+// without a scan revision have revision zero. A change of scan revision
+// alone reuses the stored SBOM.
 //
 // A file that does not decompress or parse is treated as missing. A
 // damaged findings file is written again by the next scan of its SBOM. A

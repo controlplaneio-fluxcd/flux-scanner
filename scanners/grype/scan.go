@@ -145,12 +145,16 @@ type scanProvider interface {
 // the package for the matcher that searched, and logs it as a warning for
 // some matchers and at the debug level, which this program drops, for the
 // others (Grype 0.124.0, MatchPackageByEcosystemAndCPEs). Its reader
-// observes the distribution lookups for this scan alone.
+// observes the distribution lookups for this scan alone, including whether
+// the exact release has a record for Grype's end-of-life check. A type
+// taken from ID_LIKE supplies no major-release fallback for that check.
 type skippedLookups struct {
 	scanProvider
 
 	// distribution observes the OS records used by this scan's provider.
 	distribution *distributionReader
+
+	typeFromIDLike bool
 
 	// failures counts the statements on the build that failed.
 	failures *readFailures
@@ -170,6 +174,18 @@ func (l *skippedLookups) FindVulnerabilities(criteria ...vulnerability.Criteria)
 			Warn("search returned error, the matcher skips the package")
 	}
 	return found, err
+}
+
+// GetOperatingSystemEOL keeps Grype's exact record, even one without a date.
+// If a point release has no record and SUPPORT_END has not passed, try the
+// major release with the same codename, unless ID_LIKE supplied the type.
+func (l *skippedLookups) GetOperatingSystemEOL(d *distro.Distro) (*time.Time, *time.Time, error) {
+	eol, eoas, err := l.scanProvider.GetOperatingSystemEOL(d)
+	if err != nil || d == nil || d.MinorVersion() == "" || l.distribution.osRecordFound || l.typeFromIDLike ||
+		(d.SupportEnd != nil && d.SupportEnd.Before(time.Now())) {
+		return eol, eoas, err
+	}
+	return l.scanProvider.GetOperatingSystemEOL(distro.New(d.Type, d.MajorVersion(), d.Codename))
 }
 
 // Close does nothing: a scan does not close the build that it reads.
@@ -237,10 +253,10 @@ func (r *sbomReader) Seek(offset int64, whence int) (int64, error) {
 // Scan matches the packages of the SBOM in the file sbomPath against the
 // database build in databaseDir, as the grype program does with its
 // default settings, and returns one finding per match, with the end-of-life
-// finding first when Grype reports it. Grype reads the clock itself; the
-// time cannot be set. A distribution with packages is named alongside the
-// findings if Grype cannot identify it or a lookup found no matching OS
-// record. A package error alone does not establish that. The first scan opens
+// finding first when an image with packages is past end of life. The check
+// uses the machine's clock. A distribution with packages is named
+// alongside the findings if Grype cannot identify it or a lookup found no
+// matching OS record. A package error alone does not establish that. The first scan opens
 // the database in its directory, and the database stays open until
 // Database.Close is called for it. Several scans can run at once, on one
 // build and on two, but the scans of one build are no faster together
@@ -283,6 +299,7 @@ func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanne
 	}
 	lookups := build.providers.Get().(*skippedLookups)
 	lookups.started = failed
+	lookups.typeFromIDLike = pkgContext.typeFromIDLike
 	lookups.distribution.queried, lookups.distribution.present = false, false
 	findings, err := findMatches(ctx, lookups, packages, pkgContext)
 	if err != nil {
@@ -313,6 +330,17 @@ type databaseReader interface {
 type distributionReader struct {
 	databaseReader
 	queried, present bool
+
+	// GetOperatingSystemEOL returns nil dates both for a missing record
+	// and for a release with no dates. Only a missing record permits fallback.
+	osRecordFound bool
+}
+
+// GetOperatingSystems records whether the provider's lookup found a release.
+func (r *distributionReader) GetOperatingSystems(spec v6.OSSpecifier) ([]v6.OperatingSystem, error) {
+	rows, err := r.databaseReader.GetOperatingSystems(spec)
+	r.osRecordFound = len(rows) > 0
+	return rows, err
 }
 
 // GetAffectedPackages observes the OS lookup for affected packages.
@@ -390,14 +418,16 @@ func isDistributionPackage(t syftpkg.Type) bool {
 }
 
 // sbomContext keeps the image's own family and release alongside the
-// distribution that Grype uses for its lookups.
+// distribution that Grype uses for its lookups and whether its type came
+// from ID_LIKE.
 type sbomContext struct {
 	grypepkg.Context
 	family, release string
+	typeFromIDLike  bool
 }
 
 // loadSBOM reads the packages as Grype matches them and the distribution
-// name, keeping the image's own ID when only its parent is known to Grype.
+// name, keeping the image's own ID and recording when ID_LIKE supplied the type.
 // A file that can be read but not decoded returns scanner.ErrInvalidSBOM.
 // If ctx ends during decoding, the reading stops and the error is the one of ctx.
 func loadSBOM(ctx context.Context, sbomPath string) ([]grypepkg.Package, sbomContext, error) {
@@ -424,8 +454,9 @@ func loadSBOM(ctx context.Context, sbomPath string) ([]grypepkg.Package, sbomCon
 	if r := sbom.Artifacts.LinuxDistribution; r != nil {
 		// A recognized ID (including an alias) keeps Grype's name. If
 		// only ID_LIKE identified the type, the parent is a search key.
-		if image.Distro == nil || (distro.TypeFromRelease(linux.Release{ID: r.ID}) == "" &&
-			distro.TypeFromRelease(linux.Release{IDLike: r.IDLike}) == image.Distro.Type) {
+		image.typeFromIDLike = image.Distro != nil && distro.TypeFromRelease(linux.Release{ID: r.ID}) == "" &&
+			distro.TypeFromRelease(linux.Release{IDLike: r.IDLike}) == image.Distro.Type
+		if image.Distro == nil || image.typeFromIDLike {
 			image.family = cmp.Or(r.ID, r.Name)
 			image.release = cmp.Or(r.VersionID, r.Version, r.VersionCodename)
 		}
@@ -435,7 +466,10 @@ func loadSBOM(ctx context.Context, sbomPath string) ([]grypepkg.Package, sbomCon
 
 // findMatches matches packages against a database build through its
 // provider and returns one finding per match, in the order of their IDs,
-// after the end-of-life finding for the image's own release, if any.
+// after the end-of-life finding for the image's own release, if any. An
+// image with packages gets a point-release lookup even when none of its
+// packages carried that release through Grype's checker. An empty image
+// gets no end-of-life finding.
 func findMatches(ctx context.Context, provider scanProvider, packages []grypepkg.Package, pkgContext sbomContext) ([]scanner.Finding, error) {
 	ignoreRules := slices.Clone(ignoreLinuxKernelHeaders)
 	vexProcessor, err := vex.NewProcessor(vex.ProcessorOptions{IgnoreRules: ignoreRules})
@@ -467,12 +501,21 @@ func findMatches(ctx context.Context, provider scanProvider, packages []grypepkg
 	}
 	eolPackages := vulnerabilityMatcher.EOLDistroPackages()
 	findings := make([]scanner.Finding, 0, len(sorted)+min(1, len(eolPackages)))
-	if d := pkgContext.Distro; d != nil {
-		for _, p := range eolPackages {
-			if p.Distro.Type == d.Type && p.Distro.Version == d.Version && p.Distro.Codename == d.Codename {
-				findings = append(findings, scanner.EndOfLifeFinding(pkgContext.family, pkgContext.release))
-				break
+	if d := pkgContext.Distro; d != nil && len(packages) > 0 {
+		imageRelease := func(p grypepkg.Package) bool {
+			return p.Distro != nil && p.Distro.Type == d.Type && p.Distro.Version == d.Version && p.Distro.Codename == d.Codename
+		}
+		eol := slices.ContainsFunc(eolPackages, imageRelease)
+		if !eol && d.MinorVersion() != "" && !slices.ContainsFunc(packages, imageRelease) {
+			date, _, err := provider.GetOperatingSystemEOL(d)
+			if err != nil {
+				return nil, fmt.Errorf("failed to read the end of life of %s: %w", d, err)
 			}
+			date = cmp.Or(date, d.SupportEnd)
+			eol = date != nil && date.Before(time.Now())
+		}
+		if eol {
+			findings = append(findings, scanner.EndOfLifeFinding(pkgContext.family, pkgContext.release))
 		}
 	}
 	for _, m := range sorted {

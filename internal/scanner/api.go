@@ -102,6 +102,10 @@ type ScanResult struct {
 	// SBOMRevision is the revision of the SBOM that was scanned.
 	SBOMRevision int `json:"sbomRevision"`
 
+	// ScanRevision is the engine's scan revision when it made these findings.
+	// Findings stored before the revision was recorded have revision zero.
+	ScanRevision int `json:"scanRevision"`
+
 	// Database is the build of the vulnerability database
 	// that the SBOM was scanned against.
 	Database string `json:"database"`
@@ -166,6 +170,9 @@ type Status struct {
 
 	// SBOMRevision is the revision of the SBOMs the scanner takes.
 	SBOMRevision int `json:"sbomRevision"`
+
+	// ScanRevision is the revision the engine uses to scan stored SBOMs.
+	ScanRevision int `json:"scanRevision"`
 
 	// KnownExploited says that the engine has a known-exploited list.
 	KnownExploited bool `json:"knownExploited"`

@@ -21,6 +21,10 @@ const (
 	// gets a new SBOM.
 	sbomRevision = 1
 
+	// scanRevision is our revision of Grype scans. Revision 2 checks the
+	// major release for end of life when a point release has no record.
+	scanRevision = 2
+
 	// grypeModule is the path of the Go module of Grype.
 	grypeModule = "github.com/anchore/grype"
 
@@ -71,6 +75,7 @@ func NewEngine(opts Options) (*Engine, error) {
 			Name:           engineName,
 			Version:        grypeVersion(),
 			SBOMRevision:   sbomRevision,
+			ScanRevision:   scanRevision,
 			KnownExploited: true,
 		},
 		version:  opts.Version,

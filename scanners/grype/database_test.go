@@ -68,7 +68,7 @@ func TestDatabase_Latest(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred(), url)
 		g.Expect(build).To(Equal("20261227T013122Z"), url)
 	}
-	g.Expect(p.agents()).To(HaveEach("flux-scanner-grype/1.2.3"))
+	g.Expect(p.agents()).To(HaveEach("fluxcd-scanner/1.2.3"))
 	g.Expect(p.asked()).To(Equal([]string{
 		"/v6/latest.json", "/v6/latest.json", "/v6/latest.json", "/v6/latest.json?token=abc.json",
 	}))

@@ -247,7 +247,7 @@ func archiveWith(t *testing.T, name string, content []byte) []byte {
 //	CVE-2099-0007        debian  zlib     none        no fix information
 //
 // The options can add a record, leave the EPSS scores out and give the
-// database the schema version of an older Grype or an EOL date for Debian.
+// database the schema version of an older Grype or release records for EOL checks.
 func writeTestDatabase(t *testing.T, dir string, built time.Time, opts databaseOptions) {
 	t.Helper()
 	// The default cache size asks SQLite for 1 GiB.
@@ -348,6 +348,14 @@ func writeTestDatabase(t *testing.T, dir string, built time.Time, opts databaseO
 			t.Fatal(err)
 		}
 	}
+	// Grype's writer creates OS records from the packages that name them.
+	for i := range opts.releases {
+		p := deb(v1, "fixture-package", "", nil)
+		p.OperatingSystem = &opts.releases[i]
+		if err := w.AddAffectedPackages(p); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	if !opts.withoutEPSS {
 		if err := w.AddEpss(
@@ -394,6 +402,9 @@ func writeTestDatabase(t *testing.T, dir string, built time.Time, opts databaseO
 type databaseOptions struct {
 	// eol is the end of life of the Debian release.
 	eol *time.Time
+
+	// releases adds OS records for a package outside the test SBOM.
+	releases []v6.OperatingSystem
 
 	// extraRecord adds a record that the test SBOM matches:
 	//

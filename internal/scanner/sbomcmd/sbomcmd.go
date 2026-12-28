@@ -111,17 +111,21 @@ const (
 )
 
 // Run runs the sbom command with the engine of a scanner program and
-// returns its exit code, a scanner.ExitCode. The args are the arguments
-// after the name of the command. The main function of the program exits
-// with the code.
-func Run(ctx context.Context, engine scanner.Engine, args []string) int {
-	return int(newCommand(engine).run(ctx, args))
+// returns its exit code, a scanner.ExitCode. The version is the one of the
+// program, which the command gives a registry in its User-Agent. The args
+// are the arguments after the name of the command. The main function of the
+// program exits with the code.
+func Run(ctx context.Context, engine scanner.Engine, version string, args []string) int {
+	return int(newCommand(engine, version).run(ctx, args))
 }
 
 // command is the sbom command with what it needs from its process, which
 // a test replaces.
 type command struct {
 	engine scanner.Engine
+
+	// userAgent is what the command calls itself to a registry.
+	userAgent string
 
 	// getenv reads an environment variable.
 	getenv func(string) string
@@ -153,10 +157,12 @@ type command struct {
 	secrets []string
 }
 
-// newCommand returns the command as a scanner program runs it.
-func newCommand(engine scanner.Engine) *command {
+// newCommand returns the command as a scanner program of the version runs
+// it.
+func newCommand(engine scanner.Engine, version string) *command {
 	return &command{
 		engine:           engine,
+		userAgent:        scanner.UserAgentFor(version),
 		getenv:           os.Getenv,
 		stderr:           os.Stderr,
 		cloudCredentials: cloudCredentials,

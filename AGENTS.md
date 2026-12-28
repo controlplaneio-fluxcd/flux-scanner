@@ -42,8 +42,9 @@ The controller and the scanner work together as follows:
 - The controller reads how a Job ended from the Job and its pod, deletes the
   Job, and starts the next Job of a failed image after a delay, or at once
   when the VulnerabilityScan asks with `reconcile.fluxcd.io/requestedAt`.
-- The controller sends the scanner the list of the images in use every hour,
-  for the retention of the SBOMs.
+- Once its caches are filled and the scanner first answers a status read,
+  the controller sends the list of the images in use, then sends it every
+  hour for the retention of the SBOMs. The first list needs no usable database.
 - The controller serves the `artifacts/` sub-path of the claim. Only the
   scanner mounts `scanner/`. The CSV files are staged on the manager's
   `emptyDir`, outside the served directory.
@@ -208,6 +209,13 @@ so that the scratch code in it stays out of the main module.
 - Every call of the controller to the scanner has a time limit
   (`scannerTimeout`, `imagesInUseTimeout`, and the deadlines of the upload
   endpoint).
+- The monitor reads the scanner status every second until it is ready, then
+  every 30 seconds. Before the first answer, it logs a failed read at info
+  once and at error if the scanner still does not answer after the startup
+  probe's 150 seconds. Losing a scanner that answered is an error at once.
+  The read error is for the monitor log only. A database that is not open
+  yet is reported as not ready: the status cannot distinguish a missing
+  build from one still being checked on the volume.
 - A failed pull is a failure of the repository that was pulled from
   (`registryFailure`), and any other failure one of the image. `SBOMJobs`
   keeps the references under which an image runs, so that the next Job pulls
@@ -290,16 +298,30 @@ so that the scratch code in it stays out of the main module.
   that `PlatformImages` returns. The SBOM names the requested reference
   and repository digest, and the manifest of the selected platform image.
   `TestCreateSBOM_Platform` checks both the source and the packages.
+- Every request of a scanner program to a registry or a database server
+  has the User-Agent of `scanner.UserAgentFor`, `fluxcd-scanner/<version>`
+  with the `VERSION` of the program, which `main.go` also gives
+  `sbomcmd.Run`.
+  stereoscope sends `os.Args[0]` and has no option for it, so the Grype
+  engine sets that for the time of a pull (`setProgramName` in
+  `scanners/grype/sbom.go`).
 - The Grype engine matches with the defaults of the `grype` program, which
   are copied from unexported code of Grype (`scanners/grype/scan.go` and
   `sbom.go`). An upgrade of Grype or Syft compares the findings with the ones
   of the `grype` program of the same version on the same SBOMs, and raises
   `sbomRevision` when what an SBOM holds changes.
+  An upgrade or a change to the scan that can give a different result for
+  the same SBOM and database build raises `scanRevision`.
 - Grype reports the end of life of the image's release from its matcher's
   `EOLDistroPackages`. Grype uses the database date, then `SUPPORT_END`
-  from the image, and reads the machine's clock. `TestScan_EndOfLife`
-  checks both sources and their order; `TestScan_EndOfLifeReadFails`
-  checks that a failed EOL statement fails the scan.
+  from the image, and reads the machine's clock. If a point release has
+  no exact record and is not already past `SUPPORT_END`, the provider
+  tries the same distribution's major release with an empty minor, keeping
+  the image's codename and disabling aliases. It skips this lookup when
+  `ID_LIKE` supplied the type. An image with no packages gets no end-of-life
+  finding. The finding names the image's own release. `TestScan_EndOfLife`
+  and `TestScan_EndOfLifeMajorRelease` check the sources and their order;
+  `TestScan_EndOfLifeReadFails` checks that a failed EOL statement fails the scan.
 - A Grype scan names a known distribution without advisories only when
   a package lookup queried the operating system and found no record. If no
   matcher queried it, the scan tries the distribution packages in turn.
@@ -343,7 +365,9 @@ so that the scratch code in it stays out of the main module.
   Trivy's analyzers of the config of an image is on. An upgrade of Trivy
   compares the SBOMs and the findings with the ones of the `trivy` program
   of the same version, and raises `sbomRevision` when what an SBOM holds
-  changes. The revision is 2. `TestDisabledAnalyzers` names every analyzer
+  changes. The SBOM revision is 2. An upgrade or a change to the scan that
+  can give a different result for the same SBOM and database build raises
+  `scanRevision`. `TestDisabledAnalyzers` names every analyzer
   that is off: an upgrade compares its list with `disabledAnalyzers` in
   `pkg/commands/artifact/run.go` of Trivy.
 - An SBOM of the Trivy engine is the CycloneDX that Trivy writes, with one
@@ -371,15 +395,24 @@ so that the scratch code in it stays out of the main module.
   CBL-Mariner, Debian, Ubuntu, Rocky Linux, Oracle Linux, Photon OS, SUSE
   Linux Enterprise, SLE Micro, openSUSE Leap and Tumbleweed, Wolfi,
   Chainguard, Echo, MinimOS and Bottlerocket, and CoreOS is always named,
-  as Trivy's detector for it matches nothing. It is not done for Red Hat
-  and CentOS, which Trivy matches by the repositories of Red Hat, for Ubuntu
-  with extended security maintenance, and for an image whose packages Trivy
-  matches with the advisories of a supplier (`suppliedBy`). A release that
-  Trivy has no end-of-life date for is supported when the database has its
-  advisories. `TestScan_Advisories` scans a package of every family with an
-  advisory in the bucket, and fails when an upgrade of Trivy or trivy-db
-  reads another one. An upgrade of Trivy also compares the detectors and
-  the suppliers of `pkg/detector/ospkg/detect.go` with the two functions.
+  as Trivy's detector for it matches nothing. Red Hat is checked by product
+  instead: `check-database` writes the sorted CPE indices used by Red Hat
+  advisories into `index/redhat-advisory-cpes.json` in the build directory.
+  Reopening that build reuses its index. The Red Hat driver in
+  `scanners/trivy/redhat.go` looks up the repositories and NVRs of the
+  packages Trivy passes it, with the detector's default content sets for
+  packages without build information. Any index in common means
+  the database has advisories for the image's products, even when none of
+  its packages is affected. `TestScan_RedHatAdvisories` checks the mappings
+  against Trivy's detector, including its defaults and repository suffixes.
+  No coverage check is made for CentOS, for Ubuntu with extended security
+  maintenance, or for packages matched by a supplier (`suppliedBy`). A
+  release that Trivy has no end-of-life date for is supported when the
+  database has its advisories. For each family checked by bucket,
+  `TestScan_Advisories` scans a package with an advisory in that bucket and
+  fails if Trivy reads another one. An upgrade of Trivy also compares the
+  detectors and suppliers in `pkg/detector/ospkg/detect.go` with
+  `advisoryBucket` and `suppliedBy`.
 - An SBOM with more than one operating system component is not an SBOM of
   the Trivy engine, and its scan fails as the scan of an invalid SBOM
   (`readDistribution`): Trivy would scan it with whichever its map gives
@@ -461,13 +494,20 @@ so that the scratch code in it stays out of the main module.
   the volume through `os.Root`.
 - One scanner at a time has the directory of an engine: `store.Open` takes
   an exclusive lock (flock) on `<engine>.lock` in the data directory, waits
-  up to two minutes for it, and holds it until `Close`. A test that needs
+  up to two minutes for it, and holds it until `Close`. After taking the
+  lock it checks that the name still refers to the locked file: cleanup
+  may have unlinked it since it was opened. On startup it
+  removes the directory and lock file of each other known engine (`grype`
+  or `trivy`) under that engine's lock, without waiting. A held lock or
+  a cleanup error is logged and does not stop startup. A test that needs
   the store of a running scanner uses `Scanner.Store()`, and does not open
   the directory again.
 - The store serves no findings of an SBOM other than the stored one: an
   upload removes the findings of the SBOM it replaces before it replaces it,
   and a scan writes its findings only if no SBOM was uploaded since it read
-  its own.
+  its own. At startup the scanner reuses findings only when the engine,
+  its version, the SBOM and scan revisions and the database build match;
+  a change of scan revision alone rescans the stored SBOM.
 - The API of the scanner is not a user-facing API and has no page under
   `docs/`. It is documented in the package comment of
   `internal/scanner/server` (`doc.go`): a change to a route, a body, a

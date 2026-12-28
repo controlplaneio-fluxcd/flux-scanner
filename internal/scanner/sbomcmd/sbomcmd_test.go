@@ -133,7 +133,7 @@ func newJob(t *testing.T, opts ...fake.Option) *job {
 		j.requests = append(j.requests, req)
 		return nil
 	})
-	j.cmd = newCommand(j.engine)
+	j.cmd = newCommand(j.engine, "1.2.3")
 	j.cmd.getenv = func(key string) string { return j.env[key] }
 	j.cmd.stderr = &j.stderr
 	j.cmd.cloudCredentials = func(context.Context, string, string) (authn.Authenticator, error) {
@@ -294,11 +294,22 @@ func TestRun_Uploads(t *testing.T) {
 	j := newJob(t)
 	image, layers := j.pushImage("valkey/valkey")
 
+	// What the registry is told of who asks.
+	var agents []string
+	j.intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		agents = append(agents, r.UserAgent())
+		return false
+	}
+
 	code, message := j.run(image, "--memory-limit", "2Gi", "--temp-limit", "12Gi")
 	g.Expect(code).To(Equal(scanner.ExitOK), message.Message)
 	g.Expect(message.Reason).To(Equal("Uploaded"))
 	g.Expect(message.Message).To(MatchRegexp(`^the SBOM of %s for linux/arm64 is uploaded, \d+ bytes compressed$`, image))
 	g.Expect(layers).To(BeNumerically(">", 4096))
+	g.Expect(agents).ToNot(BeEmpty())
+	g.Expect(agents).To(HaveEach(HavePrefix("fluxcd-scanner/1.2.3 ")))
 
 	// What the engine got.
 	req := j.lastRequest()
@@ -1343,18 +1354,18 @@ func TestRun(t *testing.T) {
 	messagePath := filepath.Join(dir, "termination-log")
 	engine := fake.NewEngine(dir)
 
-	code := Run(ctx, engine, []string{"--termination-message-path", messagePath})
+	code := Run(ctx, engine, "1.2.3", []string{"--termination-message-path", messagePath})
 	g.Expect(code).To(Equal(10))
 	g.Expect(os.ReadFile(messagePath)).To(MatchJSON(`{"code":10,"reason":"Usage","message":"--image is required"}`))
 
 	// A termination message that cannot be written does not change the
 	// exit code.
-	code = Run(ctx, engine, []string{"--termination-message-path", filepath.Join(dir, "missing", "log")})
+	code = Run(ctx, engine, "1.2.3", []string{"--termination-message-path", filepath.Join(dir, "missing", "log")})
 	g.Expect(code).To(Equal(10))
 
 	// The deadline of the command as it is in a Job: a time, which has
 	// passed here before the registry is asked.
-	code = Run(ctx, engine, []string{
+	code = Run(ctx, engine, "1.2.3", []string{
 		"--image", "127.0.0.1:1/valkey/valkey@sha256:" + strings.Repeat("0", 64),
 		"--platform", "linux/arm64",
 		"--upload-url", "http://127.0.0.1:1",
@@ -1368,7 +1379,7 @@ func TestRun(t *testing.T) {
 
 	// The memory limit is the one of the Go runtime. This value is its
 	// default, no limit.
-	newCommand(engine).setMemoryLimit(math.MaxInt64)
+	newCommand(engine, "1.2.3").setMemoryLimit(math.MaxInt64)
 }
 
 func TestExitCode(t *testing.T) {

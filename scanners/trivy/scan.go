@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"github.com/aquasecurity/trivy/pkg/clock"
 	"github.com/aquasecurity/trivy/pkg/db"
 	ospkgdetector "github.com/aquasecurity/trivy/pkg/detector/ospkg"
+	"github.com/aquasecurity/trivy/pkg/detector/ospkg/redhat"
 	"github.com/aquasecurity/trivy/pkg/fanal/applier"
 	"github.com/aquasecurity/trivy/pkg/fanal/artifact"
 	artifactsbom "github.com/aquasecurity/trivy/pkg/fanal/artifact/sbom"
@@ -245,7 +247,8 @@ func (s *osPackageScanner) Scan(ctx context.Context, target types.ScanTarget, op
 //     has no detector for, and for the packages of a distribution that it
 //     could not name. It skips them, and the scan names the distribution.
 //     It names it too when Trivy has a detector and the database holds no
-//     advisories for the distribution and its release.
+//     advisories for the distribution and its release. For Red Hat, the
+//     detector checks the products of the packages against the build's index.
 //
 // An SBOM with more than one operating system is not scanned: the error
 // wraps errUnreadableSBOM.
@@ -269,7 +272,11 @@ func scanSBOM(ctx context.Context, sbomPath, databaseDir string) (scanResult, er
 		return scanResult{}, err
 	}
 	layers := repositoryApplier{Applier: applier.NewApplier(memoryCache), repository: system.repository}
-	packages := &osPackageScanner{Scanner: ospkg.NewScanner(), listed: system.packages}
+	rhel := &redHatScanner{Scanner: redhat.NewScanner(), dir: databaseDir}
+	packages := &osPackageScanner{
+		Scanner: ospkg.NewScanner(ospkgdetector.WithDriver(ftypes.RedHat, rhel)),
+		listed:  system.packages,
+	}
 	backend := local.NewService(layers, packages, langpkg.NewScanner(), vulnerability.NewClient(trivydb.Config{}))
 
 	// What "trivy sbom --scanners vuln" passes.
@@ -301,7 +308,7 @@ func scanSBOM(ctx context.Context, sbomPath, databaseDir string) (scanResult, er
 		eol := scanner.EndOfLifeFinding(string(distribution.Family), distribution.Name)
 		scanned.Findings = append([]scanner.Finding{eol}, scanned.Findings...)
 	}
-	scanned.UnsupportedOS = packages.unsupported
+	scanned.UnsupportedOS = cmp.Or(rhel.unsupported, packages.unsupported)
 	return scanned, nil
 }
 

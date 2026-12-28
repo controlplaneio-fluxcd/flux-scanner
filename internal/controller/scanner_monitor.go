@@ -20,8 +20,16 @@ import (
 
 const (
 	// DefaultScannerPollInterval is the default time
-	// between two reads of the status of the scanner.
+	// between two reads of the status of a ready scanner.
 	DefaultScannerPollInterval = 30 * time.Second
+
+	// scannerRetryInterval is the delay before asking a scanner that
+	// cannot scan or did not answer for its status again.
+	scannerRetryInterval = time.Second
+
+	// scannerStartupPeriod matches the scanner's startup probe: 30 tries
+	// five seconds apart, allowing it to wait for the data directory lock.
+	scannerStartupPeriod = 150 * time.Second
 
 	// scannerTimeout is the time one read of the status of the scanner or
 	// of the findings of an image can take. The scanner is on the loopback
@@ -31,7 +39,7 @@ const (
 	scannerTimeout = 30 * time.Second
 )
 
-// ScannerMonitor reads the status of the scanner at an interval and
+// ScannerMonitor reads the status of the scanner, more often until ready, and
 // remembers it: the engine, its SBOM revision, whether it can scan and the
 // builds of its databases. The reconciler reads the status from it, and
 // every VulnerabilityScan is reconciled when what it remembers changes in
@@ -44,18 +52,24 @@ type ScannerMonitor struct {
 	// Scanner is the client of the API of the scanner.
 	Scanner *scannerclient.Client
 
-	// Interval is the time between two reads of the status.
+	// Interval is the time between two reads while the scanner is ready.
 	// Zero means DefaultScannerPollInterval.
 	Interval time.Duration
 
-	// Ticks replaces the ticker of the interval when it is set: Start
-	// reads the status once and then once per value. It is for tests.
-	Ticks <-chan time.Time
+	now   func() time.Time
+	after func(time.Duration) <-chan time.Time
 
 	mu     sync.RWMutex
 	status *scanner.Status
 	err    error
 	state  scannerState
+
+	// firstAnswer is closed when the scanner first answers, even if it
+	// cannot scan yet. Under mu, startupDeadline is cleared at that point;
+	// waiting says the last read failed within the initial startup period.
+	firstAnswer     chan struct{}
+	startupDeadline time.Time
+	waiting         bool
 
 	// changes gets an event when the state changes. It holds one event:
 	// an event that is not read yet stands for every change since.
@@ -78,35 +92,37 @@ type scannerState struct {
 }
 
 // NewScannerMonitor returns a monitor of the scanner behind the client.
-// It knows nothing of the scanner until its first Poll.
+// The startup period begins here. It knows nothing of the scanner until its first Poll.
 func NewScannerMonitor(scannerClient *scannerclient.Client, interval time.Duration) *ScannerMonitor {
 	return &ScannerMonitor{
-		Scanner:  scannerClient,
-		Interval: interval,
-		changes:  make(chan event.TypedGenericEvent[struct{}], 1),
+		Scanner:         scannerClient,
+		Interval:        interval,
+		now:             time.Now,
+		after:           time.After,
+		firstAnswer:     make(chan struct{}),
+		startupDeadline: time.Now().Add(scannerStartupPeriod),
+		changes:         make(chan event.TypedGenericEvent[struct{}], 1),
 	}
 }
 
-// Start reads the status of the scanner now and then at every interval,
-// until the context is done.
+// Start reads the status now, then at the normal interval while ready and
+// at the retry interval otherwise, until the context is done.
 func (m *ScannerMonitor) Start(ctx context.Context) error {
-	ticks := m.Ticks
-	if ticks == nil {
-		interval := m.Interval
-		if interval <= 0 {
-			interval = DefaultScannerPollInterval
-		}
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		ticks = ticker.C
+	interval := m.Interval
+	if interval <= 0 {
+		interval = DefaultScannerPollInterval
 	}
 
 	for {
 		m.Poll(ctx)
+		delay := interval
+		if !m.Ready() {
+			delay = min(delay, scannerRetryInterval)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-ticks:
+		case <-m.after(delay):
 		}
 	}
 }
@@ -119,7 +135,8 @@ func (m *ScannerMonitor) NeedLeaderElection() bool {
 // Poll reads the status of the scanner once and remembers it. A scanner
 // that does not answer is remembered as such, with the error. When the
 // state of the scanner changed since the last read, an event is put on
-// the channel of Changes.
+// the channel of Changes. A missing first answer is logged at info until
+// the startup period ends, then once at error even if the state is unchanged.
 func (m *ScannerMonitor) Poll(ctx context.Context) {
 	log := ctrl.LoggerFrom(ctx).WithName("scanner-monitor")
 
@@ -145,15 +162,25 @@ func (m *ScannerMonitor) Poll(ctx context.Context) {
 
 	m.mu.Lock()
 	changed := state != m.state
+	if err == nil && !m.startupDeadline.IsZero() {
+		close(m.firstAnswer)
+		m.startupDeadline = time.Time{}
+	}
+	waiting := err != nil && m.now().Before(m.startupDeadline)
+	report := changed || waiting != m.waiting
+	m.waiting = waiting
 	m.status, m.err, m.state = status, err, state
 	m.mu.Unlock()
 
-	if !changed {
+	if !report {
 		return
 	}
-	if err != nil {
+	switch {
+	case waiting:
+		log.Info("Waiting for the scanner to answer", "error", err)
+	case err != nil:
 		log.Error(err, "The scanner does not answer")
-	} else {
+	default:
 		log.Info("The state of the scanner changed",
 			"engine", state.engine,
 			"engineVersion", state.version,
@@ -161,6 +188,9 @@ func (m *ScannerMonitor) Poll(ctx context.Context) {
 			"ready", state.ready,
 			"database", state.database,
 			"javaIndex", state.javaIndex)
+	}
+	if !changed {
+		return
 	}
 	select {
 	case m.changes <- event.TypedGenericEvent[struct{}]{}:

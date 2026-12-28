@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -114,10 +115,20 @@ func TestDatabase_Download(t *testing.T) {
 	source := t.TempDir()
 	writeDatabase(t, source, metadataTime)
 	first := registry.pushArtifact(t, "trivy-db:2", databaseMediaType, archiveOf(t, source))
+	var mu sync.Mutex
+	var agents []string
+	registry.watch(func(req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		agents = append(agents, req.UserAgent())
+	})
 	g.Expect(database.Latest(ctx)).To(Equal(first))
 	dir := filepath.Join(t.TempDir(), "next")
 	g.Expect(os.Mkdir(dir, 0o700)).To(Succeed())
 	g.Expect(database.Download(ctx, first, dir, math.MaxInt64)).To(Succeed())
+	registry.watch(nil)
+	g.Expect(agents).ToNot(BeEmpty())
+	g.Expect(agents).To(HaveEach(HavePrefix("fluxcd-scanner/" + VERSION + " ")))
 	entries, err := os.ReadDir(dir)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(entries).To(HaveLen(2))

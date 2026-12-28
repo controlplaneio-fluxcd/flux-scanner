@@ -147,14 +147,18 @@ func (o options) findingRow(f scanner.Finding, workloads string) findingRow {
 	return row
 }
 
-// compareFindings orders the lines of the file of an image. Findings with
-// a risk score come first, the highest score first. Findings without one,
-// which is all of them with Trivy, follow from critical down to unknown.
+// compareFindings orders the lines of the file of an image. The end-of-life
+// finding comes first, then findings with a risk score, highest first.
+// Findings without a score follow from critical down to unknown.
 // Within a score or a severity the order is by ID, package and version,
 // then by severity and by the other cells from left to right, so that two
 // lines that differ always have the same order.
 func compareFindings(a, b findingRow) int {
 	switch {
+	case a.cells[colID] == scanner.EndOfLifeID && b.cells[colID] != scanner.EndOfLifeID:
+		return -1
+	case b.cells[colID] == scanner.EndOfLifeID && a.cells[colID] != scanner.EndOfLifeID:
+		return 1
 	case a.hasRisk != b.hasRisk:
 		if a.hasRisk {
 			return -1

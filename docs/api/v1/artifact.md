@@ -313,9 +313,9 @@ Of two images that would get the same file, only the one that comes first in the
 index has it. This happens with two digests of one repository that start with the
 same 12 characters.
 
-The file has one line per finding, the highest risk first: findings are ordered by
-risk, then by ID, package and version. With Trivy, which has no risk score, findings
-are ordered by severity first.
+The file has one line per finding. `END-OF-LIFE`, when present, comes first.
+The remaining findings are ordered by risk (highest first), then by ID, package
+and version. With Trivy, which has no risk score, they are ordered by severity first.
 
 - The risk that counts is the number written in the file. Two findings whose
   scores are written the same are ordered by ID.
@@ -368,7 +368,8 @@ image has one finding with ID `END-OF-LIFE`, severity `critical` and state
 `wont-fix`. The `package` and `version` are the distribution and its release,
 for example `debian` and `10`. There is no fix, advisory alias, package type,
 location or risk data. A VEX statement naming `END-OF-LIFE` with the image
-as its product moves this line to `suppressed.csv`. A `.spec.severities`
+as its product moves this line to `suppressed.csv`, where it comes first among
+the suppressed findings of that image. A `.spec.severities`
 that leaves out `critical` excludes it from both files and all counts.
 
 ### suppressed.csv

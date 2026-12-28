@@ -28,9 +28,6 @@ import (
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
 
-// userAgent is what the command calls itself to a registry.
-const userAgent = "flux-scanner"
-
 // candidate is one credential that may open the registry of the image.
 type candidate struct {
 	// source says where the credential comes from, for an error.
@@ -168,7 +165,7 @@ func (c *command) readManifest(ctx context.Context, opts options, candidates []c
 		c.keepSecret(*config)
 		options := append([]remote.Option{
 			remote.WithContext(ctx),
-			remote.WithUserAgent(userAgent),
+			remote.WithUserAgent(c.userAgent),
 			remote.WithAuth(authn.FromConfig(*config)),
 		}, c.remoteOptions...)
 

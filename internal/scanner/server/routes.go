@@ -349,12 +349,13 @@ func (s *Server) readJSON(w http.ResponseWriter, r *http.Request, limit int64, v
 	return false
 }
 
-// getStatus returns the state of the scanner.
+// getStatus returns the engine's current revisions and the state of the scanner.
 func (s *Server) getStatus(w http.ResponseWriter, _ *http.Request) {
 	status := scanner.Status{
 		Engine:         s.info.Name,
 		EngineVersion:  s.info.Version,
 		SBOMRevision:   s.info.SBOMRevision,
+		ScanRevision:   s.info.ScanRevision,
 		KnownExploited: s.info.KnownExploited,
 		Database:       s.vulnDB.status(s.opts.Now(), s.opts.DatabaseMaxAge),
 	}
