@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	trivydb "github.com/aquasecurity/trivy-db/pkg/db"
 	dbtypes "github.com/aquasecurity/trivy-db/pkg/types"
@@ -23,6 +22,7 @@ import (
 	. "github.com/onsi/gomega"
 	bolt "go.etcd.io/bbolt"
 
+	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
 
@@ -570,42 +570,7 @@ func TestReadDistribution(t *testing.T) {
 	})
 }
 
-func TestCutName(t *testing.T) {
-	tests := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{name: "empty"},
-		{name: "a short name", in: "debian", want: "debian"},
-		{
-			name: "a name of the limit",
-			in:   strings.Repeat("a", maxDistributionField),
-			want: strings.Repeat("a", maxDistributionField),
-		},
-		{
-			name: "a long name",
-			in:   strings.Repeat("a", 3*maxDistributionField),
-			want: strings.Repeat("a", maxDistributionField),
-		},
-		{
-			// The character of two bytes that the cut splits is left out.
-			name: "a long name with a character at the limit",
-			in:   strings.Repeat("a", maxDistributionField-1) + "é" + strings.Repeat("b", 10),
-			want: strings.Repeat("a", maxDistributionField-1),
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-
-			got := cutName(tt.in)
-
-			g.Expect(got).To(Equal(tt.want))
-			g.Expect(utf8.ValidString(got)).To(BeTrue())
-		})
-	}
-}
+const maxDistributionField = 64
 
 func TestDistributionName(t *testing.T) {
 	long := strings.Repeat("x", 3*maxDistributionField)
@@ -650,9 +615,10 @@ func TestScan_LongDistribution(t *testing.T) {
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(scanned.UnsupportedOS).To(BeEmpty())
 		g.Expect(scanned.Findings).To(HaveLen(1))
-		g.Expect(scanned.Findings[0].ID).To(Equal(scanner.EndOfLifeID))
-		g.Expect(scanned.Findings[0].Package).To(Equal("alpine"))
-		g.Expect(scanned.Findings[0].Version).To(Equal(release[:maxDistributionField]))
+		g.Expect(scanned.Findings[0]).To(Equal(scanner.Finding{
+			ID: scanner.EndOfLifeID, Severity: fluxcdv1.SeverityCritical, State: scanner.FixStateWontFix,
+			Package: "alpine", Version: release[:maxDistributionField],
+		}))
 	})
 
 	t.Run("the name of a distribution without advisories", func(t *testing.T) {

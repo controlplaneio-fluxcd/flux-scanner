@@ -37,6 +37,37 @@ const (
 // the distribution, such as debian, and its version is the release.
 const EndOfLifeID = "END-OF-LIFE"
 
+// EndOfLifeFinding returns the first finding of a scan of a distribution
+// past its end of life.
+func EndOfLifeFinding(family, release string) Finding {
+	return Finding{
+		ID:       EndOfLifeID,
+		Severity: fluxcdv1.SeverityCritical,
+		State:    FixStateWontFix,
+		Package:  cutName(family),
+		Version:  cutName(release),
+	}
+}
+
+// DistributionName names a distribution without advisories, or returns
+// "unknown" when the SBOM does not name the family.
+func DistributionName(family, release string) string {
+	if family == "" {
+		return "unknown"
+	}
+	return strings.TrimSpace(cutName(family) + " " + cutName(release))
+}
+
+// cutName keeps at most 64 bytes of an image's family or release,
+// leaving out a character that the cut splits.
+func cutName(name string) string {
+	const limit = 64
+	if len(name) <= limit {
+		return name
+	}
+	return strings.ToValidUTF8(name[:limit], "")
+}
+
 // Finding is one vulnerability in one package of an image, in the format
 // that both engines are mapped to. What an engine does not know is left
 // out, it is not set to zero.

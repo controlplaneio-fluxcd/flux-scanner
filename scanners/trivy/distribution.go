@@ -17,21 +17,13 @@ import (
 	"github.com/aquasecurity/trivy/pkg/sbom/core"
 	"github.com/aquasecurity/trivy/pkg/types"
 	bolt "go.etcd.io/bbolt"
+
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
 
-const (
-	// unknownFamily is the family that Trivy gives the packages of a
-	// distribution that it could not name.
-	unknownFamily = "none"
-
-	// maxDistributionField is how much of the family and of the release
-	// of a distribution is kept where a scan names them, in bytes: in
-	// the finding of a distribution past its end of life and in the name
-	// of a distribution without advisories. Both are what the image says
-	// of itself, and the longest of the distributions that Trivy knows
-	// have under 20 bytes.
-	maxDistributionField = 64
-)
+// unknownFamily is the family that Trivy gives the packages of a
+// distribution that it could not name.
+const unknownFamily = "none"
 
 // distribution is what the SBOM of an image says of its operating system
 // that Trivy's decoder does not keep.
@@ -89,27 +81,14 @@ func readDistribution(decoded types.SBOM) (distribution, error) {
 	return found, nil
 }
 
-// cutName returns the family or the release of a distribution, and the
-// start of one that is longer than maxDistributionField. A name is cut
-// and its SBOM is not refused: the family and the release are labels of
-// the scan, and an image with a long one has findings as any other, for
-// its language packages at least.
-func cutName(name string) string {
-	if len(name) <= maxDistributionField {
-		return name
-	}
-	// A character that the cut splits is left out.
-	return strings.ToValidUTF8(name[:maxDistributionField], "")
-}
-
 // distributionName returns the name of a distribution as its family and
 // its release, such as "fedora 40", and "unknown" for packages whose
-// distribution Trivy could not name.
+// distribution Trivy could not name. Both engines use the same field limits.
 func distributionName(family ftypes.OSType, release string) string {
-	if family == unknownFamily || family == "" {
-		return "unknown"
+	if family == unknownFamily {
+		family = ""
 	}
-	return strings.TrimSpace(cutName(string(family)) + " " + cutName(release))
+	return scanner.DistributionName(string(family), release)
 }
 
 // suppliedBy says whether Trivy matches the packages of an image with

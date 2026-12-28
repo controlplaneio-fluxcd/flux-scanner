@@ -26,9 +26,11 @@ import (
 	grypepkg "github.com/anchore/grype/grype/pkg"
 	"github.com/anchore/grype/grype/search"
 	"github.com/anchore/grype/grype/vulnerability"
+	"github.com/anchore/syft/syft/artifact"
 	"github.com/anchore/syft/syft/cpe"
 	"github.com/anchore/syft/syft/file"
 	"github.com/anchore/syft/syft/format/syftjson"
+	"github.com/anchore/syft/syft/linux"
 	syftpkg "github.com/anchore/syft/syft/pkg"
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
@@ -187,6 +189,182 @@ func TestScan(t *testing.T) {
 	scanned, err := engine.Scan(ctx, sbomPath, dir)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(scanned).To(Equal(scanner.EngineScan{Findings: findings}))
+}
+
+// scan returns just the findings for tests of the package matchers.
+func (e *Engine) scan(ctx context.Context, sbomPath, dir string) ([]scanner.Finding, error) {
+	result, err := e.Scan(ctx, sbomPath, dir)
+	return result.Findings, err
+}
+
+func TestScan_EndOfLife(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		date       *time.Time
+		supportEnd string
+		family     string
+		eol        bool
+	}{
+		{"past", new(time.Date(1990, 1, 1, 0, 0, 0, 0, time.UTC)), "", "debian", true},
+		{"future overrides os-release", new(time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC)), "1990-01-01", "debian", false},
+		{"os-release only", nil, "1990-01-01", "debian", true},
+		{"derivative with SUPPORT_END", nil, "1990-01-01", "derived", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			p := newPublisher(t)
+			p.publishDatabase(built, databaseOptions{eol: tt.date})
+			engine := newTestEngine(p)
+			s := testSBOM()
+			if tt.family != "debian" {
+				s.Artifacts.LinuxDistribution = &linux.Release{ID: tt.family, IDLike: []string{"debian"}, VersionID: "13"}
+			}
+			s.Artifacts.LinuxDistribution.SupportEnd = tt.supportEnd
+			path := filepath.Join(t.TempDir(), "sbom.json")
+			g.Expect(writeSBOM(path, &s)).To(Succeed())
+			got, err := engine.Scan(ctx, path, download(t, engine))
+			g.Expect(err).NotTo(HaveOccurred())
+			want := testFindings()
+			if tt.eol {
+				want = slices.Insert(want, 0, scanner.Finding{
+					ID: scanner.EndOfLifeID, Severity: fluxcdv1.SeverityCritical, State: scanner.FixStateWontFix,
+					Package: tt.family, Version: "13",
+				})
+			}
+			g.Expect(rounded(got.Findings)).To(Equal(want))
+			g.Expect(got.UnsupportedOS).To(BeEmpty())
+		})
+	}
+}
+
+func TestScan_Distribution(t *testing.T) {
+	p := newPublisher(t)
+	p.publish(built)
+	engine := newTestEngine(p)
+	dir := download(t, engine)
+	long := strings.Repeat("x", 64)
+	for _, tt := range []struct {
+		name         string
+		release      *linux.Release
+		languageOnly bool
+		unsupported  string
+		osMatches    bool
+	}{
+		{"supported", &linux.Release{ID: "debian", VersionID: "13"}, false, "", true},
+		{"aliased and major fallback", &linux.Release{ID: "raspbian", VersionID: "13.2"}, false, "", true},
+		{"database ID_LIKE fallback", &linux.Release{ID: "ubuntu", IDLike: []string{"debian"}, VersionID: "13"}, false, "", true},
+		{"type from ID_LIKE", &linux.Release{ID: "derived", IDLike: []string{"debian"}, VersionID: "13"}, false, "", true},
+		{"missing parent release", &linux.Release{ID: "kali", IDLike: []string{"debian"}, VersionID: "2026.1"}, false, "kali 2026.1", false},
+		{"missing release", &linux.Release{ID: "debian", VersionID: "18"}, false, "debian 18", false},
+		{"unrecognized ID", &linux.Release{ID: long + "xxx", VersionID: long + "yyy"}, false, long + " " + long, false},
+		{"no distribution", nil, false, "unknown", false},
+		{"scratch", nil, true, "", false},
+		{"named without OS packages", &linux.Release{ID: "fedora", VersionID: "40"}, true, "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			s := testSBOM()
+			s.Artifacts.LinuxDistribution = tt.release
+			if tt.languageOnly {
+				s.Artifacts.Packages = syftpkg.NewCollection(s.Artifacts.Packages.Sorted(syftpkg.GoModulePkg)...)
+			}
+			path := filepath.Join(t.TempDir(), "sbom.json")
+			g.Expect(writeSBOM(path, &s)).To(Succeed())
+			result, err := engine.Scan(ctx, path, dir)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result.UnsupportedOS).To(Equal(tt.unsupported))
+			want := testFindings()
+			if !tt.osMatches {
+				want = want[len(want)-1:] // The finding of the Go module survives.
+			}
+			g.Expect(rounded(result.Findings)).To(Equal(want))
+		})
+	}
+	t.Run("supported release with no affected package", func(t *testing.T) {
+		g := NewWithT(t)
+		s := testSBOM()
+		p := syftpkg.Package{Name: "no-advisory", Type: syftpkg.DebPkg, Version: "1.0"}
+		p.SetID()
+		s.Artifacts.Packages = syftpkg.NewCollection(p)
+		path := filepath.Join(t.TempDir(), "sbom.json")
+		g.Expect(writeSBOM(path, &s)).To(Succeed())
+		result, err := engine.Scan(ctx, path, dir)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result).To(Equal(scanner.EngineScan{Findings: []scanner.Finding{}}))
+	})
+}
+
+func TestScan_ApkByCPE(t *testing.T) {
+	p := newPublisher(t)
+	p.publish(built)
+	engine := newTestEngine(p)
+	dir := download(t, engine)
+	for _, release := range []linux.Release{{ID: "alpine", VersionID: "3.99.0"}, {ID: "foolinux", VersionID: "1"}} {
+		t.Run(release.ID, func(t *testing.T) {
+			g := NewWithT(t)
+			s := testSBOM()
+			s.Artifacts.LinuxDistribution = &release
+			widget := syftpkg.Package{
+				Name: "widget", Version: "1.0", Type: syftpkg.ApkPkg,
+				CPEs: []cpe.CPE{cpe.Must("cpe:2.3:a:acme:widget:1.0:*:*:*:*:*:*:*", cpe.DeclaredSource)},
+			}
+			widget.SetID()
+			s.Artifacts.Packages = syftpkg.NewCollection(widget)
+			path := filepath.Join(t.TempDir(), "sbom.json")
+			g.Expect(writeSBOM(path, &s)).To(Succeed())
+
+			got, err := engine.Scan(ctx, path, dir)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(got.UnsupportedOS).To(Equal(release.ID + " " + release.VersionID))
+			g.Expect(got.Findings).To(HaveLen(1))
+			g.Expect(got.Findings[0].ID).To(Equal("CVE-2099-0003"))
+			g.Expect(got.Findings[0].Package).To(Equal("widget"))
+		})
+	}
+}
+
+// Grype retains an ownership-by-file-overlap edge onto a language
+// package and drops it for an OS package. Exercise its unexported
+// isOSPackage through FromPackages for every type Syft can write.
+func TestDistributionPackage_AsGrype(t *testing.T) {
+	owner := syftpkg.Package{Name: "owner", Type: syftpkg.DebPkg, Version: "1"}
+	owner.SetID()
+	for _, typ := range syftpkg.AllPkgs {
+		t.Run(string(typ), func(t *testing.T) {
+			g := NewWithT(t)
+			child := syftpkg.Package{Name: "child", Type: typ, Version: "1"}
+			child.SetID()
+			overlap := artifact.OwnershipByFileOverlapRelationship
+			ps := grypepkg.FromPackages([]syftpkg.Package{child, owner}, []artifact.Relationship{{
+				From: owner, To: child, Type: overlap,
+			}}, grypepkg.SynthesisConfig{})
+			g.Expect(ps).To(HaveLen(2))
+			g.Expect(ps[0].Name).To(Equal("child"))
+			g.Expect(isDistributionPackage(typ)).To(Equal(len(ps[0].RelatedPackages[overlap]) == 0))
+		})
+	}
+}
+
+func TestScan_EndOfLifeReadFails(t *testing.T) {
+	g := NewWithT(t)
+	p := newPublisher(t)
+	p.publish(built)
+	engine := newTestEngine(p)
+	dir := download(t, engine)
+	// Only the EOL lookup needs the OS table for this Go package.
+	s := testSBOM()
+	s.Artifacts.Packages = syftpkg.NewCollection(s.Artifacts.Packages.Sorted(syftpkg.GoModulePkg)...)
+	path := filepath.Join(t.TempDir(), "sbom.json")
+	g.Expect(writeSBOM(path, &s)).To(Succeed())
+	db, err := sql.Open("sqlite", curatorConfig(dir).DBFilePath())
+	g.Expect(err).NotTo(HaveOccurred())
+	_, err = db.Exec("DROP TABLE operating_systems")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(db.Close()).To(Succeed())
+
+	result, err := engine.Scan(ctx, path, dir)
+	g.Expect(err).To(MatchError(ContainSubstring("no such table: operating_systems")))
+	g.Expect(result).To(Equal(scanner.EngineScan{}))
 }
 
 func TestScan_NoFindings(t *testing.T) {
@@ -393,12 +571,16 @@ func TestScan_Concurrent(t *testing.T) {
 	p.publishDatabase(time.Now().Add(-time.Hour), databaseOptions{extraRecord: true})
 	second := download(t, engine)
 	sbomPath := writeTestSBOM(t)
+	s := testSBOM()
+	s.Artifacts.LinuxDistribution = &linux.Release{ID: "debian", VersionID: "18"}
+	unsupported := filepath.Join(t.TempDir(), "sbom.json")
+	g.Expect(writeSBOM(unsupported, &s)).To(Succeed())
 
 	// The scans start together on two builds that nothing has opened
 	// yet. With the race detector, this is the test of what the reader
 	// of Grype keeps between lookups.
 	const scans = 16
-	results := make([][]scanner.Finding, scans)
+	results := make([]scanner.EngineScan, scans)
 	errs := make([]error, scans)
 	var wg sync.WaitGroup
 	for i := range scans {
@@ -407,7 +589,11 @@ func TestScan_Concurrent(t *testing.T) {
 			if i%2 == 1 {
 				dir = second
 			}
-			results[i], errs[i] = engine.scan(ctx, sbomPath, dir)
+			path := sbomPath
+			if i%4 >= 2 {
+				path = unsupported
+			}
+			results[i], errs[i] = engine.Scan(ctx, path, dir)
 		})
 	}
 	wg.Wait()
@@ -417,7 +603,13 @@ func TestScan_Concurrent(t *testing.T) {
 		if i%2 == 1 {
 			want = testFindingsWithExtra()
 		}
-		g.Expect(rounded(results[i])).To(Equal(want))
+		if i%4 >= 2 {
+			want = want[len(want)-1:]
+			g.Expect(results[i].UnsupportedOS).To(Equal("debian 18"))
+		} else {
+			g.Expect(results[i].UnsupportedOS).To(BeEmpty())
+		}
+		g.Expect(rounded(results[i].Findings)).To(Equal(want))
 	}
 
 	// A build that is closed is opened again by the next scan.
@@ -558,7 +750,8 @@ func TestScan_ContextEndsWhileMatching(t *testing.T) {
 	packages, pkgContext, err := loadSBOM(ctx, writeTestSBOM(t))
 	g.Expect(err).NotTo(HaveOccurred())
 
-	findings, err := findMatches(ctx, build.provider, packages, pkgContext)
+	provider := build.providers.Get().(*skippedLookups)
+	findings, err := findMatches(ctx, provider, packages, pkgContext)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(rounded(findings)).To(Equal(testFindings()))
 
@@ -567,9 +760,10 @@ func TestScan_ContextEndsWhileMatching(t *testing.T) {
 	scanCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	lookups := 0
-	findings, err = findMatches(scanCtx, &lookupHook{scanProvider: build.provider, onLookup: func() {
+	findings, err = findMatches(scanCtx, &lookupHook{scanProvider: provider, onLookup: func() error {
 		lookups++
 		cancel()
+		return nil
 	}}, packages, pkgContext)
 	g.Expect(err).To(MatchError(context.Canceled))
 	g.Expect(findings).To(BeNil())
@@ -581,14 +775,96 @@ func TestScan_ContextEndsWhileMatching(t *testing.T) {
 type lookupHook struct {
 	scanProvider
 
-	// onLookup is called at the start of a search for records.
-	onLookup func()
+	// onLookup can fail a search before it reaches the database.
+	onLookup func() error
 }
 
-// FindVulnerabilities calls the hook and then searches the build.
+// FindVulnerabilities searches the build unless the hook returns an error.
 func (h *lookupHook) FindVulnerabilities(criteria ...vulnerability.Criteria) ([]vulnerability.Vulnerability, error) {
-	h.onLookup()
+	if err := h.onLookup(); err != nil {
+		return nil, err
+	}
 	return h.scanProvider.FindVulnerabilities(criteria...)
+}
+
+func TestUnsupportedOS_SkipsPackage(t *testing.T) {
+	g := NewWithT(t)
+	dir := t.TempDir()
+	dbDir := curatorConfig(dir).DBDirectoryPath()
+	g.Expect(os.MkdirAll(dbDir, 0o755)).To(Succeed())
+	writeTestDatabase(t, dbDir, built, databaseOptions{})
+	engine := mustEngine(Options{})
+	build, err := engine.database.openBuild(dir)
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Cleanup(func() { _ = engine.Database().Close(dir) })
+	_, image, err := loadSBOM(ctx, writeTestSBOM(t))
+	g.Expect(err).NotTo(HaveOccurred())
+	packages := []grypepkg.Package{
+		{Name: "broken", Type: syftpkg.DebPkg, Version: "1"},
+		{Name: "openssl", Type: syftpkg.DebPkg, Version: "1"},
+	}
+	for _, tt := range []struct {
+		name    string
+		skipped int
+	}{
+		{"second lookup finds Debian 13", 1},
+		{"neither lookup reaches the database", 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			var logs bytes.Buffer
+			libraryLog.use(slog.New(slog.NewJSONHandler(&logs, nil)))
+			t.Cleanup(func() { libraryLog.use(nil) })
+
+			lookups := build.providers.Get().(*skippedLookups)
+			calls := 0
+			lookups.scanProvider = &lookupHook{scanProvider: lookups.scanProvider, onLookup: func() error {
+				calls++
+				if calls <= tt.skipped {
+					return errors.New("invalid package record")
+				}
+				return nil
+			}}
+			got, err := lookups.unsupportedOS(ctx, packages, image)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(got).To(BeEmpty())
+			g.Expect(calls).To(Equal(len(packages)))
+			g.Expect(lookups.distribution.queried).To(Equal(tt.skipped < len(packages)))
+			g.Expect(build.failures.since(lookups.started)).To(Succeed())
+
+			decoder := json.NewDecoder(&logs)
+			for _, p := range packages[:tt.skipped] {
+				var warning map[string]any
+				g.Expect(decoder.Decode(&warning)).To(Succeed())
+				g.Expect(warning).To(HaveKeyWithValue("level", "WARN"))
+				g.Expect(warning).To(HaveKeyWithValue("error", "invalid package record"))
+				g.Expect(warning).To(HaveKeyWithValue("package", p.Name+"@1 (type=deb)"))
+			}
+			g.Expect(decoder.Decode(new(json.RawMessage))).To(MatchError(io.EOF))
+		})
+	}
+}
+
+func TestUnsupportedOS_ContextEnds(t *testing.T) {
+	g := NewWithT(t)
+	packages, image, err := loadSBOM(ctx, writeTestSBOM(t))
+	g.Expect(err).NotTo(HaveOccurred())
+	scanCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	calls := 0
+	lookups := &skippedLookups{
+		scanProvider: &lookupHook{onLookup: func() error {
+			calls++
+			cancel()
+			return errors.New("invalid package record")
+		}},
+		distribution: &distributionReader{},
+		failures:     &readFailures{},
+	}
+	got, err := lookups.unsupportedOS(scanCtx, packages, image)
+	g.Expect(err).To(MatchError(context.Canceled))
+	g.Expect(got).To(BeEmpty())
+	g.Expect(calls).To(Equal(1))
 }
 
 func TestScan_DatabaseFails(t *testing.T) {
@@ -649,8 +925,8 @@ func TestSkippedLookups(t *testing.T) {
 
 	// The provider of a scan has every method of the provider of Grype:
 	// a matcher that looks for one of them finds it.
-	lookups := &skippedLookups{scanProvider: build.provider, failures: build.failures}
-	wrapped, wrapper := reflect.TypeOf(build.provider), reflect.TypeOf(lookups)
+	lookups := build.providers.Get().(*skippedLookups)
+	wrapped, wrapper := reflect.TypeOf(lookups.scanProvider), reflect.TypeOf(lookups)
 	g.Expect(wrapped.NumMethod()).To(BeNumerically(">", 0))
 	for method := range wrapped.Methods() {
 		_, found := wrapper.MethodByName(method.Name)
@@ -717,7 +993,7 @@ func TestSkippedLookups(t *testing.T) {
 			libraryLog.use(slog.New(slog.NewJSONHandler(&logs, nil)))
 			t.Cleanup(func() { libraryLog.use(nil) })
 
-			lookups := &skippedLookups{scanProvider: build.provider, failures: build.failures, started: build.failures.count()}
+			lookups.started = build.failures.count()
 			if tt.broken {
 				build.failures.record(errors.New("disk I/O error"))
 			}

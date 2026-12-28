@@ -32,7 +32,6 @@ import (
 	"github.com/aquasecurity/trivy/pkg/types"
 	"github.com/aquasecurity/trivy/pkg/vulnerability"
 
-	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
 
@@ -227,18 +226,6 @@ func (s *osPackageScanner) Scan(ctx context.Context, target types.ScanTarget, op
 	return found, endOfLife, err
 }
 
-// endOfLifeFinding returns the finding of an image whose distribution is
-// past its end of life.
-func endOfLifeFinding(distribution ftypes.OS) scanner.Finding {
-	return scanner.Finding{
-		ID:       scanner.EndOfLifeID,
-		Severity: fluxcdv1.SeverityCritical,
-		State:    scanner.FixStateWontFix,
-		Package:  cutName(string(distribution.Family)),
-		Version:  cutName(distribution.Name),
-	}
-}
-
 // scanSBOM is the scan command: it opens the vulnerability database in
 // databaseDir, in the one handle that trivy-db has for the process, scans
 // the SBOM in sbomPath as the trivy program does, and returns the
@@ -253,8 +240,7 @@ func endOfLifeFinding(distribution ftypes.OS) scanner.Finding {
 //     updates and no advisories. Trivy says so in its report, from the
 //     end-of-life dates that are compiled into it and the time of ctx,
 //     which is the time of the clock unless the --now flag sets it. The
-//     scan then has one more finding, scanner.EndOfLifeID, before the
-//     others.
+//     scan puts scanner.EndOfLifeFinding before its package findings.
 //   - Trivy has no advisories for the packages of a distribution that it
 //     has no detector for, and for the packages of a distribution that it
 //     could not name. It skips them, and the scan names the distribution.
@@ -312,7 +298,8 @@ func scanSBOM(ctx context.Context, sbomPath, databaseDir string) (scanResult, er
 	// The fact that the trivy program warns about, and exits on with
 	// --exit-on-eol.
 	if distribution := report.Metadata.OS; distribution != nil && distribution.Eosl {
-		scanned.Findings = append([]scanner.Finding{endOfLifeFinding(*distribution)}, scanned.Findings...)
+		eol := scanner.EndOfLifeFinding(string(distribution.Family), distribution.Name)
+		scanned.Findings = append([]scanner.Finding{eol}, scanned.Findings...)
 	}
 	scanned.UnsupportedOS = packages.unsupported
 	return scanned, nil

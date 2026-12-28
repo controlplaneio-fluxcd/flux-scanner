@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 
 	gosync "github.com/anchore/go-sync"
 	"github.com/anchore/grype/grype/distro"
-	"github.com/anchore/stereoscope"
+	stereofile "github.com/anchore/stereoscope/pkg/file"
 	"github.com/anchore/stereoscope/pkg/image"
+	"github.com/anchore/stereoscope/pkg/image/oci"
 	"github.com/anchore/syft/syft"
 	"github.com/anchore/syft/syft/artifact"
 	"github.com/anchore/syft/syft/cataloging"
@@ -22,9 +24,13 @@ import (
 	"github.com/anchore/syft/syft/pkg"
 	"github.com/anchore/syft/syft/sbom"
 	"github.com/anchore/syft/syft/source"
+	"github.com/anchore/syft/syft/source/stereoscopesource"
 	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/sbomcmd"
 )
 
 const (
@@ -37,8 +43,8 @@ const (
 )
 
 // CreateSBOM pulls the image of the request for its platform from the
-// registry, with stereoscope's registry provider, and writes its SBOM as
-// Syft JSON to the file of the request.
+// registry, resolving nested indexes as the size check does, and writes
+// its SBOM as Syft JSON to the file of the request.
 //
 // The SBOM holds every package with the function symbols of the Go
 // binaries, which Grype needs to tell whether a binary has the code of a
@@ -73,7 +79,9 @@ func (e *Engine) CreateSBOM(ctx context.Context, req scanner.SBOMRequest) error 
 	return writeSBOM(req.Output, result)
 }
 
-// catalogImage pulls the image of the request and returns its SBOM as
+// catalogImage pulls the first manifest of the platform from the index
+// (or the image itself for an image digest) and names the requested
+// reference as the source. It returns the SBOM as
 // Syft makes it with the settings of sbomConfig, with the files that mark
 // a distribution and without the relationships of the files. The image
 // is removed from the temp directory of the request before it returns.
@@ -91,24 +99,39 @@ func (e *Engine) catalogImage(ctx context.Context, req scanner.SBOMRequest) (*sb
 	defer restore()
 	// What the registry is sent is in no line that the libraries log.
 	libraryLog.hide(req.Auth.Password, req.Auth.IdentityToken, req.Auth.RegistryToken)
-	// Closing the source of an image removes what its pull unpacked.
-	// A pull that fails has no source, and leaves its directory.
-	defer stereoscope.Cleanup() //nolint:staticcheck // the one way to remove the directory of a failed pull
 
 	parallelism := max(req.Parallelism, 1)
 	// stereoscope reads the layers it has fetched with one worker per CPU
 	// of the node, unless it is told how many to use.
 	pullCtx := gosync.SetContextExecutor(ctx, image.LayerIndexExecutor, gosync.NewExecutor(parallelism))
 
-	src, err := syft.GetSource(pullCtx, req.Image, syft.DefaultGetSourceConfig().
-		// The registry and nothing else: not a Docker daemon, not a file.
-		WithSources(image.OciRegistrySource).
-		WithRegistryOptions(registryOptions(req.Auth)).
-		WithPlatform(&image.Platform{OS: req.Platform.OS, Architecture: req.Platform.Arch}))
+	ref, err := name.NewDigest(req.Image)
+	if err != nil {
+		return nil, fmt.Errorf("failed to pull the image: %w", err)
+	}
+	auth := authenticator(req.Auth)
+	images, err := sbomcmd.PlatformImages(ref, req.Platform, remote.WithAuth(auth), remote.WithContext(ctx))
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("failed to pull the image: %w", err), ctx.Err())
 	}
-	// Closing the source removes the unpacked image.
+	leaf := ref.Context().Digest(images[0].Digest.String())
+	temp := stereofile.NewTempDirGenerator("stereoscope")
+	defer temp.Cleanup() // A failed pull has no source to close.
+	provider := oci.NewRegistryProvider(temp, image.RegistryOptions{
+		Credentials: []image.RegistryCredentials{{Authenticator: auth}},
+	}, leaf.Name(), &image.Platform{OS: req.Platform.OS, Architecture: req.Platform.Arch})
+	img, err := provider.Provide(image.WithLazyLayerSquashes(pullCtx))
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("failed to pull the image: %w", err), ctx.Err())
+	}
+	// The registry provider reports its effective repository (which can be
+	// redirected) and the digest it was asked for. Keep that repository
+	// but name the requested digest, as when pulling the index directly.
+	for i, digest := range img.Metadata.RepoDigests {
+		repo, _, _ := strings.Cut(digest, "@")
+		img.Metadata.RepoDigests[i] = repo + "@" + ref.DigestStr()
+	}
+	src := stereoscopesource.New(img, stereoscopesource.ImageConfig{Reference: req.Image})
 	defer src.Close()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -150,23 +173,18 @@ func setTempDir(dir string) (restore func(), err error) {
 	}, nil
 }
 
-// registryOptions returns the options of stereoscope's registry provider
-// for the credentials of a request. They are given as the one way to log
-// in to every registry, also when there are none: left to itself,
-// stereoscope reads the Docker config file of the user.
-func registryOptions(auth scanner.RegistryAuth) *image.RegistryOptions {
-	authenticator := authn.Anonymous
-	if auth != (scanner.RegistryAuth{}) {
-		authenticator = authn.FromConfig(authn.AuthConfig{
-			Username:      auth.Username,
-			Password:      auth.Password,
-			IdentityToken: auth.IdentityToken,
-			RegistryToken: auth.RegistryToken,
-		})
+// authenticator supplies only the credentials of the request for both
+// the index lookup and stereoscope's pull, also when there are none.
+func authenticator(auth scanner.RegistryAuth) authn.Authenticator {
+	if auth == (scanner.RegistryAuth{}) {
+		return authn.Anonymous
 	}
-	return &image.RegistryOptions{
-		Credentials: []image.RegistryCredentials{{Authenticator: authenticator}},
-	}
+	return authn.FromConfig(authn.AuthConfig{
+		Username:      auth.Username,
+		Password:      auth.Password,
+		IdentityToken: auth.IdentityToken,
+		RegistryToken: auth.RegistryToken,
+	})
 }
 
 // sbomConfig returns the settings Syft makes an SBOM with. They are the

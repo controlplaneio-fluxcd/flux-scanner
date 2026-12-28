@@ -181,8 +181,9 @@ type openBuild struct {
 	// reader is the open SQLite file.
 	reader v6.Reader
 
-	// provider answers the lookups of the scans from the reader.
-	provider scanProvider
+	// providers hold the rules of the build. Each concurrent scan gets
+	// its own provider to observe which OS queries found a release.
+	providers sync.Pool
 
 	// failures counts the statements on the file that failed.
 	failures *readFailures
@@ -784,7 +785,7 @@ func checkImport(databaseDir string, schema schemaVersion) error {
 	return nil
 }
 
-// Close closes the build in dir when it is open.
+// Close closes the reader shared by the providers of the build in dir.
 // The scanner calls it once no scan reads the build.
 func (d *Database) Close(dir string) error {
 	dir = filepath.Clean(dir)
@@ -795,11 +796,11 @@ func (d *Database) Close(dir string) error {
 	if build == nil {
 		return nil
 	}
-	return build.provider.Close()
+	return build.reader.Close()
 }
 
-// openBuild returns the open build in dir, and opens it first when it is
-// not open. Opening takes milliseconds: it checks nothing, Check does.
+// openBuild returns the open build in dir, opening its reader and its
+// first scan provider when needed. Check verifies the imported build.
 func (d *Database) openBuild(dir string) (*openBuild, error) {
 	dir = filepath.Clean(dir)
 	d.mu.Lock()
@@ -821,7 +822,7 @@ func (d *Database) openBuild(dir string) (*openBuild, error) {
 	// The handle of gorm is behind a method that is not in the interface
 	// of a reader, which Grype itself reaches the same way. The
 	// statements are counted from here on, before anything reads.
-	handle, ok := reader.(interface{ GetDB() *gorm.DB })
+	handle, ok := reader.(databaseReader)
 	if !ok {
 		return nil, errors.Join(fmt.Errorf("the reader of Grype %s does not give out its database handle", grypeVersion()), reader.Close())
 	}
@@ -839,10 +840,17 @@ func (d *Database) openBuild(dir string) (*openBuild, error) {
 	if _, err := reader.GetEpss(epssProbe); err != nil {
 		return nil, errors.Join(fmt.Errorf("failed to read the EPSS scores of the database in %s: %w", dir, err), reader.Close())
 	}
-	provider, ok := v6.NewVulnerabilityProvider(reader).(scanProvider)
-	if !ok {
+	build := &openBuild{reader: reader, failures: failures}
+	build.providers.New = func() any {
+		r := &distributionReader{databaseReader: handle}
+		provider, _ := v6.NewVulnerabilityProvider(r).(scanProvider)
+		return &skippedLookups{scanProvider: provider, distribution: r, failures: failures}
+	}
+	lookups := build.providers.Get().(*skippedLookups)
+	if lookups.scanProvider == nil {
 		return nil, errors.Join(fmt.Errorf("the provider of Grype %s lacks a method that this program was written for", grypeVersion()), reader.Close())
 	}
+	build.providers.Put(lookups)
 	// The provider reads the aliases of the architectures and the
 	// search rules of the build when it is made, and keeps them. When
 	// one of the two reads fails it takes the ones that are built into
@@ -853,7 +861,6 @@ func (d *Database) openBuild(dir string) (*openBuild, error) {
 	if err := failures.since(0); err != nil {
 		return nil, errors.Join(fmt.Errorf("failed to read the database in %s while opening it: %w", dir, err), reader.Close())
 	}
-	build := &openBuild{reader: reader, provider: provider, failures: failures}
 	d.open[dir] = build
 	return build, nil
 }
