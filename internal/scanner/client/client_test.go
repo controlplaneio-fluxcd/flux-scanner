@@ -94,6 +94,16 @@ func TestClient_Scanner(t *testing.T) {
 	result, err := s.Client.Findings(ctx, key)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.Findings).To(Equal(fake.Findings(image, linuxArm64, fake.DefaultAdvisories())))
+	g.Expect(result.UnsupportedOS).To(BeEmpty())
+
+	// An image of a distribution that the engine has no advisories for.
+	s.Engine.SetUnsupportedOS("gentoo 2.17")
+	g.Expect(s.Client.PutSBOM(ctx, upload, bytes.NewReader(sbom))).To(Succeed())
+	s.Wait()
+	result, err = s.Client.Findings(ctx, key)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(result.UnsupportedOS).To(Equal("gentoo 2.17"))
+	g.Expect(result.Findings).To(HaveLen(3))
 
 	answers, err := s.Client.LookupJava(ctx, []scanner.JavaQuery{{SHA1: fake.JarSHA1(image)}})
 	g.Expect(err).ToNot(HaveOccurred())

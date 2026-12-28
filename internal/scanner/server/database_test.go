@@ -6,6 +6,7 @@ package server_test
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -155,7 +156,7 @@ func TestServer_SwitchFailsAfterTheLinkMoved(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	next, err := builds.Next()
 	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(s.Engine.Database().Download(ctx, "db-2", next)).To(Succeed())
+	g.Expect(s.Engine.Database().Download(ctx, "db-2", next, math.MaxInt64)).To(Succeed())
 	g.Expect(builds.Switch("db-2")).To(Succeed())
 	g.Expect(databaseBuild(g, s)).To(Equal("db-1"))
 
@@ -297,6 +298,62 @@ func TestServer_DatabaseOlderThanTheOneInUse(t *testing.T) {
 	g.Expect(s.Engine.PublishDatabase("db-1b", s.Clock.Now().Add(-time.Hour))).To(Succeed())
 	s.Update()
 	g.Expect(databaseBuild(g, s)).To(Equal("db-1b"))
+}
+
+// A build that says it was built in the future has a time that cannot be
+// true. Put in use, it would never be too old, and every later build
+// would be refused as older than it: it fails its check.
+func TestServer_DatabaseBuiltInTheFuture(t *testing.T) {
+	t.Run("at an update", func(t *testing.T) {
+		g := NewWithT(t)
+		s := fake.Start(t)
+		db := filepath.Join(s.Dir, "fake", "db")
+		built := s.Clock.Now().Add(24*time.Hour + time.Second)
+		g.Expect(s.Engine.PublishDatabase("db-2", built, fake.DefaultAdvisories()...)).To(Succeed())
+
+		err := s.Server().UpdateDatabases(ctx)
+
+		g.Expect(err).To(MatchError(ContainSubstring("build db-2 failed its check: it says it was built at " +
+			built.UTC().Format(time.RFC3339) + ", which is more than 24h0m0s after now, " +
+			s.Clock.Now().UTC().Format(time.RFC3339))))
+		g.Expect(databaseBuild(g, s)).To(Equal("db-1"))
+		g.Expect(os.Readlink(filepath.Join(db, "current"))).To(Equal("db-1"))
+		g.Expect(filepath.Join(db, "db-2")).ToNot(BeADirectory())
+		g.Expect(filepath.Join(db, "next")).ToNot(BeADirectory())
+
+		// The clocks of a publisher and of a node differ: a day is let through.
+		g.Expect(s.Engine.PublishDatabase("db-3", s.Clock.Now().Add(24*time.Hour))).To(Succeed())
+		s.Update()
+		g.Expect(databaseBuild(g, s)).To(Equal("db-3"))
+
+		// A build is as far ahead as the clock says: the same build passes
+		// once its time is no more than a day away.
+		g.Expect(s.Engine.PublishDatabase("db-4", s.Clock.Now().Add(48*time.Hour))).To(Succeed())
+		g.Expect(s.Server().UpdateDatabases(ctx)).To(MatchError(ContainSubstring("build db-4 failed its check")))
+		s.Clock.Advance(24 * time.Hour)
+		s.Update()
+		g.Expect(databaseBuild(g, s)).To(Equal("db-4"))
+	})
+
+	t.Run("on the volume at start", func(t *testing.T) {
+		g := NewWithT(t)
+		s := fake.Start(t)
+		file := filepath.Join(s.Dir, "fake", "db", "db-1", "database.json")
+		built := s.Clock.Now().Add(25 * time.Hour)
+		data, err := json.Marshal(map[string]any{"built": built})
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(os.WriteFile(file, data, 0o644)).To(Succeed())
+
+		s.Restart()
+
+		status, err := s.Client.Status(ctx)
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(status.Ready).To(BeFalse())
+		g.Expect(status.Database.Downloaded).To(BeFalse())
+		g.Expect(status.Database.Error).To(ContainSubstring(
+			"build db-1 failed its check and was removed: it says it was built at " + built.UTC().Format(time.RFC3339)))
+		g.Expect(filepath.Join(s.Dir, "fake", "db", "db-1")).ToNot(BeADirectory())
+	})
 }
 
 // A publisher can name a build again that the scanner has left, and that

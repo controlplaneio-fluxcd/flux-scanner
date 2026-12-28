@@ -6,8 +6,10 @@ package fake_test
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,20 +105,33 @@ func TestEngine(t *testing.T) {
 	g.Expect(os.Mkdir(dbDir, 0o755)).To(Succeed())
 	_, err = database.Check(ctx, dbDir)
 	g.Expect(err).To(HaveOccurred(), "an empty directory is not a database")
-	g.Expect(database.Download(ctx, "db-0", dbDir)).ToNot(Succeed())
-	g.Expect(database.Download(ctx, "db-1", dbDir)).To(Succeed())
+	g.Expect(database.Download(ctx, "db-0", dbDir, math.MaxInt64)).ToNot(Succeed())
+	// A build that is larger than the room for it is not written.
+	g.Expect(database.Download(ctx, "db-1", dbDir, 16)).To(MatchError(MatchRegexp(
+		`^the build has \d+ bytes and the volume has room for 16$`)))
+	g.Expect(os.ReadDir(dbDir)).To(BeEmpty())
+	g.Expect(database.Download(ctx, "db-1", dbDir, math.MaxInt64)).To(Succeed())
 	g.Expect(database.Check(ctx, dbDir)).To(BeTemporally("==", built))
 	g.Expect(database.Close(dbDir)).To(Succeed())
-	g.Expect(engine.FakeDatabase().Downloads()).To(Equal([]string{"db-0", "db-1"}))
+	g.Expect(engine.FakeDatabase().Downloads()).To(Equal([]string{"db-0", "db-1", "db-1"}))
+	g.Expect(engine.FakeDatabase().Rooms()).To(Equal([]int64{math.MaxInt64, 16, math.MaxInt64}))
 	g.Expect(engine.FakeDatabase().Closed()).To(Equal([]string{dbDir}))
 
 	// The SBOM and the scan.
 	sbomPath := filepath.Join(dir, "sbom.json")
 	req := scanner.SBOMRequest{Image: valkey, Platform: linuxArm64, TempDir: dir, Output: sbomPath}
 	g.Expect(engine.CreateSBOM(ctx, req)).To(Succeed())
-	findings, err := engine.Scan(ctx, sbomPath, dbDir)
+	scanned, err := engine.Scan(ctx, sbomPath, dbDir)
 	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(findings).To(Equal(fake.Findings(valkey, linuxArm64, fake.DefaultAdvisories())))
+	g.Expect(scanned).To(Equal(scanner.EngineScan{Findings: fake.Findings(valkey, linuxArm64, fake.DefaultAdvisories())}))
+
+	// A distribution that the engine has no advisories for.
+	engine.SetUnsupportedOS("gentoo 2.17")
+	scanned, err = engine.Scan(ctx, sbomPath, dbDir)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(scanned.UnsupportedOS).To(Equal("gentoo 2.17"))
+	g.Expect(scanned.Findings).To(HaveLen(3))
+	engine.SetUnsupportedOS("")
 
 	// What a test can make fail.
 	failed := errors.New("failed")
@@ -149,7 +164,7 @@ func TestEngine(t *testing.T) {
 	g.Expect(err).To(MatchError(failed))
 	engine.FakeDatabase().FailCheck(nil)
 	engine.FakeDatabase().FailDownload(failed)
-	g.Expect(database.Download(ctx, "db-1", dbDir)).To(MatchError(failed))
+	g.Expect(database.Download(ctx, "db-1", dbDir, math.MaxInt64)).To(MatchError(failed))
 	_, err = database.Check(ctx, dbDir)
 	g.Expect(err).To(MatchError(ContainSubstring("is damaged")), "a download that breaks off leaves half a build")
 	g.Expect(os.WriteFile(filepath.Join(dbDir, "database.json"), []byte(`{}`), 0o644)).To(Succeed())
@@ -178,7 +193,7 @@ func TestJavaEngine(t *testing.T) {
 	g.Expect(os.Mkdir(indexDir, 0o755)).To(Succeed())
 	_, err := indexer.LookupJava(ctx, indexDir, nil)
 	g.Expect(err).To(MatchError(os.ErrNotExist))
-	g.Expect(index.Download(ctx, "java-1", indexDir)).To(Succeed())
+	g.Expect(index.Download(ctx, "java-1", indexDir, math.MaxInt64)).To(Succeed())
 	g.Expect(engine.FakeJavaIndex().Downloads()).To(Equal([]string{"java-1"}))
 
 	found := jackson
@@ -305,9 +320,16 @@ func TestStart_Options(t *testing.T) {
 
 	t.Run("with server options", func(t *testing.T) {
 		g := NewWithT(t)
+		// The volume fills once the scanner has its database: there is
+		// no download without room for it.
+		var available atomic.Int64
+		available.Store(1 << 30)
 		s := fake.Start(t, fake.WithServerOptions(func(o *server.Options) {
-			o.VolumeUsage = func() (store.Usage, error) { return store.Usage{Capacity: 100, Available: 1}, nil }
+			o.VolumeUsage = func() (store.Usage, error) {
+				return store.Usage{Capacity: 1 << 30, Available: available.Load()}, nil
+			}
 		}))
+		available.Store(1)
 		status, err := s.Client.Status(ctx)
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(status.Volume.Full).To(BeTrue())

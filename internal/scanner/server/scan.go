@@ -182,9 +182,10 @@ func (s *Server) scanStored(ctx context.Context, key scanner.ImageKey) error {
 	// The limit cancels the context and nothing else: findings that the
 	// engine returns after it are valid and are kept, and an error that
 	// it returns after it is reported as a scan that took too long.
-	scanCtx, cancel := context.WithTimeout(ctx, s.opts.ScanTimeout)
+	scanCtx, cancel := context.WithTimeout(scanner.WithImageKey(ctx, key), s.opts.ScanTimeout)
 	defer cancel()
-	want.Findings, err = s.engine.Scan(scanCtx, sbom.Path(), db.dir)
+	scanned, err := s.engine.Scan(scanCtx, sbom.Path(), db.dir)
+	want.Findings, want.UnsupportedOS = scanned.Findings, scanned.UnsupportedOS
 	switch {
 	case errors.Is(err, scanner.ErrInvalidSBOM):
 		// Only the SBOM that was read goes, and only if it is still the

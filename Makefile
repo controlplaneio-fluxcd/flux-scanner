@@ -34,8 +34,7 @@ SHELL = /usr/bin/env bash -o pipefail
 # The repository holds a Go module per scanner next to the root module. The
 # targets above the scanner sections are for the root module alone. The
 # targets of a scanner are in a section of their own below and run tidy,
-# fmt and vet for their module. Only 'all' runs both.
-# TODO(scanners): the Trivy scanner under scanners/trivy is added the same way.
+# fmt and vet for their module. Only 'all' runs all three.
 
 .PHONY: all
 all: test lint build ## Run all build and test targets.
@@ -147,8 +146,52 @@ grype-build: grype-fmt grype-vet ## Build the flux-scanner-grype binary.
 grype-docker-build: ## Build the flux-scanner-grype docker image.
 	$(CONTAINER_TOOL) build -t ${GRYPE_IMG} --build-arg VERSION=$(FLUX_SCANNER_DEV_VERSION) -f $(GRYPE_DIR)/Dockerfile .
 
-# TODO(scanners): the Trivy scanner targets are added with scanners/trivy:
-# trivy-test, trivy-build, trivy-docker-build.
+##@ Trivy scanner
+
+# The Trivy scanner is a Go module of its own, built with the packages of
+# the root module. The targets of the root module do not touch it, so the
+# CI job of the controller does not download or vet what Trivy depends on.
+TRIVY_DIR = scanners/trivy
+TRIVY_IMG ?= ghcr.io/controlplaneio-fluxcd/flux-scanner-trivy:latest
+
+all: trivy-test trivy-lint trivy-build
+
+.PHONY: trivy-tidy
+trivy-tidy: ## Run go mod tidy in the Trivy scanner module.
+	cd $(TRIVY_DIR) && go mod tidy
+
+.PHONY: trivy-fmt
+trivy-fmt: ## Run go fmt against the Trivy scanner.
+	cd $(TRIVY_DIR) && go fmt ./...
+
+.PHONY: trivy-vet
+trivy-vet: ## Run go vet against the Trivy scanner.
+	cd $(TRIVY_DIR) && go vet ./...
+
+.PHONY: trivy-fix
+trivy-fix: ## Run go fix against the Trivy scanner until it makes no changes.
+	@while :; do \
+		before=$$(git diff --no-ext-diff --no-color HEAD -- '$(TRIVY_DIR)/*.go' | cksum); \
+		(cd $(TRIVY_DIR) && go fix ./...); \
+		after=$$(git diff --no-ext-diff --no-color HEAD -- '$(TRIVY_DIR)/*.go' | cksum); \
+		if [ "$$before" = "$$after" ]; then break; fi; \
+	done
+
+.PHONY: trivy-test
+trivy-test: trivy-tidy trivy-fmt trivy-vet ## Run the tests of the Trivy scanner.
+	cd $(TRIVY_DIR) && go test ./... -race $(GO_TEST_ARGS) -coverprofile cover.out
+
+.PHONY: trivy-lint
+trivy-lint: golangci-lint ## Run golangci linters against the Trivy scanner.
+	cd $(TRIVY_DIR) && $(GOLANGCI_LINT) run --config $(CURDIR)/.golangci.yml
+
+.PHONY: trivy-build
+trivy-build: trivy-fmt trivy-vet ## Build the flux-scanner-trivy binary.
+	cd $(TRIVY_DIR) && CGO_ENABLED=0 GOFIPS140=latest go build -ldflags="-s -w -X main.VERSION=$(FLUX_SCANNER_DEV_VERSION)" -o $(CURDIR)/bin/flux-scanner-trivy .
+
+.PHONY: trivy-docker-build
+trivy-docker-build: ## Build the flux-scanner-trivy docker image.
+	$(CONTAINER_TOOL) build -t ${TRIVY_IMG} --build-arg VERSION=$(FLUX_SCANNER_DEV_VERSION) -f $(TRIVY_DIR)/Dockerfile .
 
 ##@ Deployment
 

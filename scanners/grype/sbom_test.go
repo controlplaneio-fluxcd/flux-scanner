@@ -506,7 +506,7 @@ func TestCreateSBOM(t *testing.T) {
 
 	// The scan reads the SBOM and finds what the database has on the
 	// two Debian packages.
-	findings, err := engine.Scan(ctx, path, download(t, engine))
+	findings, err := engine.scan(ctx, path, download(t, engine))
 	g.Expect(err).NotTo(HaveOccurred())
 	ids := make([]string, 0, len(findings))
 	for _, finding := range findings {
@@ -924,9 +924,9 @@ PLATFORM_ID="platform:el9"
 			}
 			g.Expect(matched(path)).To(Equal(tt.matched))
 			g.Expect(matched(withListsPath)).To(Equal(tt.matched))
-			findings, err := engine.Scan(ctx, path, database)
+			findings, err := engine.scan(ctx, path, database)
 			g.Expect(err).NotTo(HaveOccurred())
-			findingsWithLists, err := engine.Scan(ctx, withListsPath, database)
+			findingsWithLists, err := engine.scan(ctx, withListsPath, database)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(findings).To(Equal(findingsWithLists))
 		})

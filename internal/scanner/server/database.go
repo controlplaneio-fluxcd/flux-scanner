@@ -25,6 +25,13 @@ var (
 	errDatabaseTooOld = errors.New("the vulnerability database is too old to scan with")
 )
 
+// maxBuildAhead is how far after now the time of a build can be. The
+// clocks of a publisher and of a node differ by minutes, not by a day. A
+// build that says it was made later than that has a time that cannot be
+// true: its age would be negative, so it would never be too old to scan
+// with, and every later build would be refused as older than it.
+const maxBuildAhead = 24 * time.Hour
+
 // database is one database of the engine with its builds on the volume.
 type database struct {
 	// title names the database in logs and errors.
@@ -227,6 +234,21 @@ func (d *database) status(now time.Time, maxAge time.Duration) scanner.DatabaseS
 	return status
 }
 
+// check has the engine check the build in dir and returns the time the
+// publisher built it. A build that passes the check of the engine and
+// says it was built more than maxBuildAhead after now fails the check.
+func (s *Server) check(ctx context.Context, d *database, dir string) (time.Time, error) {
+	built, err := d.source.Check(ctx, dir)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if now := s.opts.Now(); built.Sub(now) > maxBuildAhead {
+		return time.Time{}, fmt.Errorf("it says it was built at %s, which is more than %s after now, %s",
+			built.UTC().Format(time.RFC3339), maxBuildAhead, now.UTC().Format(time.RFC3339))
+	}
+	return built, nil
+}
+
 // open puts the build that the link on the volume points at in use, once
 // it passes the engine's check. A build that fails the check is removed:
 // the database is then missing and the next update downloads it. A check
@@ -246,7 +268,7 @@ func (s *Server) open(ctx context.Context, d *database) error {
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, s.opts.DatabaseDownloadTimeout)
 	defer cancel()
-	built, err := d.source.Check(checkCtx, dir)
+	built, err := s.check(checkCtx, d, dir)
 	if err != nil && checkCtx.Err() != nil {
 		s.log.Error("the check of the build on the volume was cut short",
 			"database", d.title, "build", build, "error", err)
@@ -332,7 +354,8 @@ func (s *Server) switchToLatest(ctx context.Context, d *database) error {
 	if latest == refused {
 		return errors.New(refusedWhy)
 	}
-	if err := s.roomFor(d); err != nil {
+	room, err := s.roomFor(d)
+	if err != nil {
 		return err
 	}
 
@@ -343,14 +366,14 @@ func (s *Server) switchToLatest(ctx context.Context, d *database) error {
 	s.log.Info("downloading a database build", "database", d.title, "build", latest)
 	downloadCtx, cancel := context.WithTimeout(ctx, s.opts.DatabaseDownloadTimeout)
 	defer cancel()
-	if err := d.source.Download(downloadCtx, latest, next); err != nil {
+	if err := d.source.Download(downloadCtx, latest, next, room); err != nil {
 		return errors.Join(fmt.Errorf("failed to download build %s: %w", latest, err), d.builds.DiscardNext())
 	}
 	// The check reads the whole build, which on a slow volume takes as
 	// long as its download: it gets the same time.
 	checkCtx, cancel := context.WithTimeout(ctx, s.opts.DatabaseDownloadTimeout)
 	defer cancel()
-	built, err := d.source.Check(checkCtx, next)
+	built, err := s.check(checkCtx, d, next)
 	// The engine may have opened the build to check it, under a path
 	// that the switch renames.
 	if err := errors.Join(err, d.source.Close(next)); err != nil {
@@ -442,24 +465,35 @@ func (s *Server) finishSwitch(ctx context.Context, d *database) error {
 	return errors.Join(errs...)
 }
 
-// roomFor says whether the volume has room for a second build of a
-// database, next to the one in use. A new build is taken to need the size
-// of the build in use and a quarter more, for its growth and for the
-// archive it is unpacked from. The first build is always tried.
-func (s *Server) roomFor(d *database) error {
+// roomFor returns the number of bytes that the download of a build of a
+// database can write to the volume: what the volume has left, less the
+// size of the largest upload, which is the room that an SBOM needs to be
+// taken (volumeFull). The engine stops a download there. Its own limit
+// for a build is of many gigabytes, and without the room a publisher or
+// a mirror that serves such a build would fill the volume, and the SBOMs
+// would be refused until the download is discarded.
+//
+// The update is skipped, with an error, when the volume has no such room,
+// and when it has less than a second build is taken to need next to the
+// one in use: the size of the build in use and a quarter more, for its
+// growth and for the archive it is unpacked from. The size of a first
+// build is not known, so it is tried with the room there is.
+func (s *Server) roomFor(d *database) (int64, error) {
 	d.mu.Lock()
 	need := d.size + d.size/4
 	d.mu.Unlock()
-	if need == 0 {
-		return nil
-	}
 	usage, err := s.opts.VolumeUsage()
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if usage.Available < need {
-		return fmt.Errorf("update skipped: the volume has %d bytes left and a second build needs %d",
-			usage.Available, need)
+	room := usage.Available - s.opts.MaxUploadSize
+	switch {
+	case room <= 0:
+		return 0, fmt.Errorf("update skipped: the volume has %d bytes left, and %d are kept for the uploads",
+			usage.Available, s.opts.MaxUploadSize)
+	case room < need:
+		return 0, fmt.Errorf("update skipped: the volume has %d bytes left, %d are kept for the uploads and a second build needs %d",
+			usage.Available, s.opts.MaxUploadSize, need)
 	}
-	return nil
+	return room, nil
 }

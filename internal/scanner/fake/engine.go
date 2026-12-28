@@ -207,6 +207,10 @@ type Engine struct {
 	info       scanner.EngineInfo
 	createSBOM func(ctx context.Context, req scanner.SBOMRequest) error
 	scan       func(ctx context.Context, sbomPath, databaseDir string) error
+
+	// unsupportedOS is the distribution that a scan says it has no
+	// advisories for.
+	unsupportedOS string
 }
 
 // NewEngine returns an engine named fake, at version 1.0.0 and SBOM
@@ -257,6 +261,15 @@ func (e *Engine) OnScan(fn func(ctx context.Context, sbomPath, databaseDir strin
 	e.scan = fn
 }
 
+// SetUnsupportedOS has every scan say that the image has packages of a
+// distribution that the engine has no advisories for, with the given
+// name. Empty, which it is at first, has a scan say nothing of the kind.
+func (e *Engine) SetUnsupportedOS(name string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.unsupportedOS = name
+}
+
 // CreateSBOM writes the made-up SBOM of the image of the request. It
 // reaches no registry. With a Java lookup, it asks about the one Java
 // archive of the image, and adds the archive as a package when the index
@@ -297,30 +310,31 @@ func (e *Engine) CreateSBOM(ctx context.Context, req scanner.SBOMRequest) error 
 
 // Scan reports the advisories of the database build in databaseDir for
 // the packages of the SBOM in sbomPath. A file that is not a made-up SBOM
-// gets scanner.ErrInvalidSBOM.
-func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) ([]scanner.Finding, error) {
+// gets scanner.ErrInvalidSBOM. The scan names the distribution that
+// SetUnsupportedOS was given.
+func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanner.EngineScan, error) {
 	e.mu.Lock()
-	hook := e.scan
+	hook, unsupportedOS := e.scan, e.unsupportedOS
 	e.mu.Unlock()
 	if hook != nil {
 		if err := hook(ctx, sbomPath, databaseDir); err != nil {
-			return nil, err
+			return scanner.EngineScan{}, err
 		}
 	}
 
 	data, err := os.ReadFile(sbomPath)
 	if err != nil {
-		return nil, err
+		return scanner.EngineScan{}, err
 	}
 	var sbom SBOM
 	if err := json.Unmarshal(data, &sbom); err != nil || sbom.Image == "" {
-		return nil, fmt.Errorf("%w: it is not an SBOM of the fake engine", scanner.ErrInvalidSBOM)
+		return scanner.EngineScan{}, fmt.Errorf("%w: it is not an SBOM of the fake engine", scanner.ErrInvalidSBOM)
 	}
 	build, err := readBuild(databaseDir)
 	if err != nil {
-		return nil, err
+		return scanner.EngineScan{}, err
 	}
-	return match(sbom.Packages, build.Advisories), nil
+	return scanner.EngineScan{Findings: match(sbom.Packages, build.Advisories), UnsupportedOS: unsupportedOS}, nil
 }
 
 // Database returns the vulnerability database of the engine.
@@ -443,6 +457,7 @@ type Database struct {
 	downloadErr error
 	checkErr    error
 	downloads   []string
+	rooms       []int64
 	closed      []string
 }
 
@@ -497,6 +512,14 @@ func (d *Database) Downloads() []string {
 	return append([]string(nil), d.downloads...)
 }
 
+// Rooms returns the room on the volume that each download was given, in
+// bytes, in the order of Downloads.
+func (d *Database) Rooms() []int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]int64(nil), d.rooms...)
+}
+
 // Closed returns the directories that Close was called for, in the order
 // of the calls.
 func (d *Database) Closed() []string {
@@ -518,16 +541,21 @@ func (d *Database) Latest(context.Context) (string, error) {
 	return d.latest, nil
 }
 
-// Download copies a published build into dir.
-func (d *Database) Download(_ context.Context, build, dir string) error {
+// Download copies a published build into dir. A build that is larger
+// than maxBytes is not copied.
+func (d *Database) Download(_ context.Context, build, dir string, maxBytes int64) error {
 	d.mu.Lock()
 	downloadErr := d.downloadErr
 	d.downloads = append(d.downloads, build)
+	d.rooms = append(d.rooms, maxBytes)
 	d.mu.Unlock()
 
 	data, err := os.ReadFile(filepath.Join(d.source, build, buildFileName))
 	if err != nil {
 		return err
+	}
+	if int64(len(data)) > maxBytes {
+		return fmt.Errorf("the build has %d bytes and the volume has room for %d", len(data), maxBytes)
 	}
 	if downloadErr != nil {
 		// What a download that breaks off leaves behind.

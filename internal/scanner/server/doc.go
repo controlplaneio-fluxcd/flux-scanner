@@ -49,7 +49,7 @@
 //	409  EngineMismatch: the engine or the revision is not the scanner's
 //	     own. The SBOM was made by a Job from before an upgrade.
 //	413  TooLarge: the body is over 64 MiB, or it decompresses to more
-//	     than 512 MiB. Both limits are settings, and both cut the upload
+//	     than 128 MiB. Both limits are settings, and both cut the upload
 //	     off while it is read.
 //	507  VolumeFull: the volume has less room left than the largest
 //	     upload takes, or a write found it full.
@@ -75,7 +75,13 @@
 //
 //	200  A ScanResult: the findings, the build of the vulnerability
 //	     database they were made with, the SBOM revision and the name and
-//	     version of the engine.
+//	     version of the engine. Its unsupportedOS names the distribution
+//	     of the image, as its family and its release, when the image has
+//	     packages of a distribution that the engine has no advisories
+//	     for: those packages have no findings. It is left out otherwise.
+//	     An image whose distribution is past its end of life has one
+//	     finding with the ID END-OF-LIFE (scanner.EndOfLifeID), next to
+//	     the findings of its packages.
 //	404  SBOMNotFound: the scanner has no SBOM of the image that its
 //	     engine can scan. The image needs an SBOM Job.
 //	409  ScanPending: the SBOM is stored and has no findings yet. Its scan
@@ -196,7 +202,10 @@
 // directory. Names that differ only in the case of their letters are two
 // builds: the volume is a Linux file system. A build that the engine
 // finds to be older than the one in use is not put in use, whatever its
-// name: the status says so, and the build is not downloaded again.
+// name: the status says so, and the build is not downloaded again. A
+// build that says it was built more than 24 hours after now fails its
+// check, whatever the engine finds: its time cannot be true, and every
+// later build would be refused as older than it.
 //
 // The engine has two minutes to name the newest build. It has an hour,
 // unless set, to download a build, and that time again to check one: a
@@ -208,8 +217,11 @@
 // replaced by a build of the same name: the removal and the switch wait
 // until nothing reads it.
 //
-// An update is skipped while the volume has no room for a second build
-// next to the one in use. Nothing is scanned with a vulnerability
+// A download can write what the volume has left, less the size of the
+// largest upload: the engine stops there, so a build of any size leaves
+// room for an SBOM. An update is skipped while the volume has no such
+// room, and while it has less than the size of the build in use and a
+// quarter more. Nothing is scanned with a vulnerability
 // database that was built more than the maximum age ago, five days unless
 // set. Until a newer build arrives, the status says so and the stored
 // findings are still served.

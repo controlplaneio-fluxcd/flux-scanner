@@ -27,15 +27,49 @@ type Engine interface {
 	CreateSBOM(ctx context.Context, req SBOMRequest) error
 
 	// Scan matches the SBOM in the file sbomPath against the build of the
-	// vulnerability database in databaseDir and returns what it found, in
-	// any order. The error wraps ErrInvalidSBOM when the SBOM is at fault.
+	// vulnerability database in databaseDir and returns what it found.
+	// The error wraps ErrInvalidSBOM when the SBOM is at fault.
 	// Several scans can run at once, also on two builds. Scan returns
 	// when ctx is done: the scanner stops a scan that takes too long by
 	// its context, and counts on that to free the scan's slot and build.
-	Scan(ctx context.Context, sbomPath, databaseDir string) ([]Finding, error)
+	// The context says which image the SBOM is of (ImageKeyFrom), for
+	// what the engine logs about the scan.
+	Scan(ctx context.Context, sbomPath, databaseDir string) (EngineScan, error)
 
 	// Database returns the vulnerability database of the engine.
 	Database() Database
+}
+
+// EngineScan is what the scan of an SBOM by an engine gives.
+type EngineScan struct {
+	// Findings holds what the scan found, in any order.
+	Findings []Finding
+
+	// UnsupportedOS names the distribution of the image, as its family
+	// and its release such as "gentoo 2.17", when the image has packages
+	// of a distribution that the engine has no advisories for, in its
+	// code or in the database of the scan. Those packages have no
+	// findings, whatever is wrong with them. It is empty
+	// when the engine knows the distribution, and when the image has no
+	// packages of a distribution, as a static binary on scratch.
+	UnsupportedOS string
+}
+
+// imageKeyContext is the key of the image of a scan in a context.
+type imageKeyContext struct{}
+
+// WithImageKey returns a context that says which image a scan is of. The
+// scanner gives it to the Scan of an engine, which has the path of an
+// SBOM and nothing that names the image.
+func WithImageKey(ctx context.Context, key ImageKey) context.Context {
+	return context.WithValue(ctx, imageKeyContext{}, key)
+}
+
+// ImageKeyFrom returns the image that a scan is of, and false when the
+// context does not say.
+func ImageKeyFrom(ctx context.Context) (ImageKey, bool) {
+	key, ok := ctx.Value(imageKeyContext{}).(ImageKey)
+	return key, ok
 }
 
 // EngineInfo says what an engine is.
@@ -127,7 +161,13 @@ type Database interface {
 	// Download downloads the build and unpacks it into dir, which is
 	// empty. The engine can remove and create dir again, and it leaves
 	// nothing outside of dir but in the temp directory of the process.
-	Download(ctx context.Context, build, dir string) error
+	//
+	// maxBytes is the room that the volume of dir has for the download.
+	// The engine has a size limit of its own for a build, and stops at
+	// the lower of the two while it writes: the archive and the files
+	// that are unpacked from it count together while both are in dir. A
+	// download that needs more fails, and leaves nothing in dir.
+	Download(ctx context.Context, build, dir string, maxBytes int64) error
 
 	// Check verifies the build in dir, such as its checksum, opens it and
 	// reads from it. It returns the time the publisher built it, which is

@@ -395,7 +395,15 @@ func (d *Database) listing(ctx context.Context) (*distribution.Archive, *url.URL
 // whose ctx ends during the import returns the error of ctx after it.
 // Grype unpacks the archive with no limit on what comes out of it, so
 // the size of its files is checked before: see unpackedSize.
-func (d *Database) Download(ctx context.Context, build, dir string) error {
+//
+// maxBytes is the room that the volume has for the download. The archive
+// can have that, or the limit of an archive when it is lower, and the
+// files that are unpacked from it can have what the archive leaves of the
+// room, or their own limit: the archive is in dir until the import is
+// done. The indexes that the import adds to the database are not
+// counted, as their size is not known before they are made: about 1.2 GB
+// for the database of Anchore, which unpacks to 3 GB.
+func (d *Database) Download(ctx context.Context, build, dir string, maxBytes int64) error {
 	archive, listingURL, err := d.listing(ctx)
 	if err != nil {
 		return err
@@ -405,12 +413,24 @@ func (d *Database) Download(ctx context.Context, build, dir string) error {
 	}
 
 	archivePath := filepath.Join(dir, path.Base(archive.Path))
-	if err := d.fetch(ctx, archiveURL(listingURL, archive), archivePath, archive.Checksum); err != nil {
+	archiveLimit := min(d.maxArchiveSize, maxBytes)
+	if err := d.fetch(ctx, archiveURL(listingURL, archive), archivePath, archive.Checksum, archiveLimit); err != nil {
+		if archiveLimit < d.maxArchiveSize {
+			err = overRoom(err, "which is the room that the volume has for the build")
+		}
 		return errors.Join(fmt.Errorf("failed to download the database archive: %w", err), removeFile(archivePath))
+	}
+	archiveInfo, err := os.Stat(archivePath)
+	if err != nil {
+		return errors.Join(err, removeFile(archivePath))
 	}
 
 	// Grype's import unpacks whatever the archive holds.
-	if _, err := unpackedSize(ctx, archivePath, d.maxUnpackedSize); err != nil {
+	unpackedLimit := min(d.maxUnpackedSize, maxBytes-archiveInfo.Size())
+	if _, err := unpackedSize(ctx, archivePath, unpackedLimit); err != nil {
+		if unpackedLimit < d.maxUnpackedSize {
+			err = overRoom(err, "which is the room that the volume has for the build next to its archive")
+		}
 		return errors.Join(fmt.Errorf("failed to read the database archive: %w", err), removeFile(archivePath))
 	}
 
@@ -453,6 +473,27 @@ func (d *Database) Download(ctx context.Context, build, dir string) error {
 	return ctx.Err()
 }
 
+// sizeError is the error of an archive that is over a size limit, or
+// whose files are.
+type sizeError struct {
+	text string
+}
+
+// Error returns the text of the error.
+func (e *sizeError) Error() string {
+	return e.text
+}
+
+// overRoom adds what the limit was to the error of an archive that is
+// over a size limit, and returns any other error as it is.
+func overRoom(err error, limit string) error {
+	var tooLarge *sizeError
+	if errors.As(err, &tooLarge) {
+		return fmt.Errorf("%w, %s", err, limit)
+	}
+	return err
+}
+
 // archiveURL returns the URL of an archive of the listing, which names
 // it relative to itself: to the URL that served the listing. The query of
 // that URL is sent with the request for the archive too.
@@ -492,7 +533,7 @@ func unpackedSize(ctx context.Context, archivePath string, limit int64) (int64, 
 		}
 		size += file.Size()
 		if size > limit {
-			return fmt.Errorf("the archive unpacks to more than the limit of %d bytes", limit)
+			return &sizeError{text: fmt.Sprintf("the archive unpacks to more than the limit of %d bytes", limit)}
 		}
 		return nil
 	})
@@ -500,16 +541,17 @@ func unpackedSize(ctx context.Context, archivePath string, limit int64) (int64, 
 }
 
 // fetch downloads a URL to a file and checks the file against a sha256
-// checksum, written as sha256:<hex>. It fails when the file is over the
-// size limit of an archive, without writing more than the limit.
-func (d *Database) fetch(ctx context.Context, u *url.URL, dst, checksum string) error {
+// checksum, written as sha256:<hex>. It fails with a sizeError when the
+// file is over the limit, without writing more than the limit and one
+// byte, which is how it knows.
+func (d *Database) fetch(ctx context.Context, u *url.URL, dst, checksum string, limit int64) error {
 	resp, err := d.get(ctx, u)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	tooLarge := fmt.Errorf("the archive is over the limit of %d bytes", d.maxArchiveSize)
-	if resp.ContentLength > d.maxArchiveSize {
+	tooLarge := &sizeError{text: fmt.Sprintf("the archive is over the limit of %d bytes", limit)}
+	if resp.ContentLength > limit {
 		return tooLarge
 	}
 
@@ -518,11 +560,11 @@ func (d *Database) fetch(ctx context.Context, u *url.URL, dst, checksum string) 
 		return err
 	}
 	hash := sha256.New()
-	size, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(resp.Body, d.maxArchiveSize+1))
+	size, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(resp.Body, limit+1))
 	if err := errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	if size > d.maxArchiveSize {
+	if size > limit {
 		return tooLarge
 	}
 	if got := checksumPrefix + hex.EncodeToString(hash.Sum(nil)); got != checksum {

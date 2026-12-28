@@ -170,7 +170,7 @@ func TestScan(t *testing.T) {
 	sbomPath := writeTestSBOM(t)
 
 	// The database is opened by the scan, with no check before it.
-	findings, err := engine.Scan(ctx, sbomPath, dir)
+	findings, err := engine.scan(ctx, sbomPath, dir)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(rounded(findings)).To(Equal(testFindings()))
 	for _, finding := range findings {
@@ -178,9 +178,15 @@ func TestScan(t *testing.T) {
 	}
 
 	// The same SBOM gets the same findings in the same order.
-	again, err := engine.Scan(ctx, sbomPath, dir)
+	again, err := engine.scan(ctx, sbomPath, dir)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(again).To(Equal(findings))
+
+	// What the scanner gets: the findings, and no name of a distribution
+	// without advisories.
+	scanned, err := engine.Scan(ctx, sbomPath, dir)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(scanned).To(Equal(scanner.EngineScan{Findings: findings}))
 }
 
 func TestScan_NoFindings(t *testing.T) {
@@ -201,7 +207,7 @@ func TestScan_NoFindings(t *testing.T) {
 		"schema": {"version": "16.1.3", "url": "https://raw.githubusercontent.com/anchore/syft/main/schema/json/schema-16.1.3.json"}
 	}`), 0o644)).To(Succeed())
 
-	findings, err := engine.Scan(ctx, sbomPath, dir)
+	findings, err := engine.scan(ctx, sbomPath, dir)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(findings).NotTo(BeNil())
 	g.Expect(findings).To(BeEmpty())
@@ -228,7 +234,7 @@ func TestScan_InvalidSBOM(t *testing.T) {
 			sbomPath := filepath.Join(t.TempDir(), "sbom.json")
 			g.Expect(os.WriteFile(sbomPath, []byte(tt.content), 0o644)).To(Succeed())
 
-			findings, err := engine.Scan(ctx, sbomPath, dir)
+			findings, err := engine.scan(ctx, sbomPath, dir)
 			g.Expect(err).To(MatchError(scanner.ErrInvalidSBOM))
 			g.Expect(findings).To(BeNil())
 		})
@@ -245,26 +251,26 @@ func TestScan_Errors(t *testing.T) {
 
 	// A file that is missing is not an SBOM that is not valid: the
 	// scanner removes an SBOM that is not valid.
-	_, err := engine.Scan(ctx, filepath.Join(t.TempDir(), "missing.json"), dir)
+	_, err := engine.scan(ctx, filepath.Join(t.TempDir(), "missing.json"), dir)
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(errors.Is(err, scanner.ErrInvalidSBOM)).To(BeFalse())
 	g.Expect(errors.Is(err, os.ErrNotExist)).To(BeTrue())
 
 	// A file that cannot be read is not an SBOM that is not valid
 	// either: a directory can be opened, and not read.
-	_, err = engine.Scan(ctx, t.TempDir(), dir)
+	_, err = engine.scan(ctx, t.TempDir(), dir)
 	g.Expect(err).To(MatchError(ContainSubstring("failed to read the SBOM")))
 	g.Expect(errors.Is(err, scanner.ErrInvalidSBOM)).To(BeFalse())
 
 	// A directory without a database.
-	_, err = engine.Scan(ctx, sbomPath, t.TempDir())
+	_, err = engine.scan(ctx, sbomPath, t.TempDir())
 	g.Expect(err).To(MatchError(ContainSubstring("no database in")))
 	g.Expect(errors.Is(err, scanner.ErrInvalidSBOM)).To(BeFalse())
 
 	// A context that is done.
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	_, err = engine.Scan(cancelled, sbomPath, dir)
+	_, err = engine.scan(cancelled, sbomPath, dir)
 	g.Expect(err).To(MatchError(context.Canceled))
 }
 
@@ -363,14 +369,14 @@ func TestScan_DatabaseFailsWhileLoading(t *testing.T) {
 			g.Expect(handle.GetDB().Exec("SELECT id FROM nowhere").Error).To(HaveOccurred())
 		}
 	}}
-	findings, err := engine.Scan(loading, sbomPath, dir)
+	findings, err := engine.scan(loading, sbomPath, dir)
 	g.Expect(err).To(MatchError(ContainSubstring("failed to read the database: ")))
 	g.Expect(err).To(MatchError(ContainSubstring("no such table: nowhere")))
 	g.Expect(findings).To(BeNil())
 	g.Expect(loading.calls).To(BeNumerically(">", 3))
 
 	// The scan that follows is not failed by it.
-	findings, err = engine.Scan(ctx, sbomPath, dir)
+	findings, err = engine.scan(ctx, sbomPath, dir)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(findings).To(HaveLen(len(testFindings())))
 }
@@ -401,7 +407,7 @@ func TestScan_Concurrent(t *testing.T) {
 			if i%2 == 1 {
 				dir = second
 			}
-			results[i], errs[i] = engine.Scan(ctx, sbomPath, dir)
+			results[i], errs[i] = engine.scan(ctx, sbomPath, dir)
 		})
 	}
 	wg.Wait()
@@ -417,7 +423,7 @@ func TestScan_Concurrent(t *testing.T) {
 	// A build that is closed is opened again by the next scan.
 	g.Expect(engine.Database().Close(first)).To(Succeed())
 	g.Expect(engine.Database().Close(first)).To(Succeed())
-	findings, err := engine.Scan(ctx, sbomPath, first)
+	findings, err := engine.scan(ctx, sbomPath, first)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(findings).To(HaveLen(len(testFindings())))
 }
@@ -596,7 +602,7 @@ func TestScan_DatabaseFails(t *testing.T) {
 	libraryLog.use(slog.New(slog.NewJSONHandler(&logs, nil)))
 	t.Cleanup(func() { libraryLog.use(nil) })
 
-	findings, err := engine.Scan(ctx, sbomPath, dir)
+	findings, err := engine.scan(ctx, sbomPath, dir)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(findings).To(HaveLen(len(testFindings())))
 	g.Expect(logs.String()).NotTo(ContainSubstring("matcher returned error"))
@@ -605,7 +611,7 @@ func TestScan_DatabaseFails(t *testing.T) {
 	// every lookup of the scans that follow fails. Grype logs a warning
 	// for each package and returns no findings and no error.
 	g.Expect(engine.database.open[dir].reader.Close()).To(Succeed())
-	findings, err = engine.Scan(ctx, sbomPath, dir)
+	findings, err = engine.scan(ctx, sbomPath, dir)
 	g.Expect(err).To(MatchError(ContainSubstring("failed to read the database: ")))
 	g.Expect(err).To(MatchError(ContainSubstring("database is closed")))
 	g.Expect(errors.Is(err, scanner.ErrInvalidSBOM)).To(BeFalse())
@@ -628,7 +634,7 @@ func TestScan_DatabaseFails(t *testing.T) {
 	// The build is opened again by the scan that follows its close, and
 	// the failures of before are not held against that scan.
 	g.Expect(engine.Database().Close(dir)).To(Succeed())
-	findings, err = engine.Scan(ctx, sbomPath, dir)
+	findings, err = engine.scan(ctx, sbomPath, dir)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(findings).To(HaveLen(len(testFindings())))
 }
@@ -757,7 +763,7 @@ func TestScan_DatabaseFailsQuietly(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(build.Close()).To(Succeed())
 
-	findings, err := engine.Scan(ctx, sbomPath, dir)
+	findings, err := engine.scan(ctx, sbomPath, dir)
 	g.Expect(err).To(MatchError(ContainSubstring("failed to read the database: ")))
 	g.Expect(err).To(MatchError(ContainSubstring("no such table: known_exploited_vulnerability_handles")))
 	g.Expect(findings).To(BeNil())
@@ -813,7 +819,7 @@ func TestScan_PackageSkipped(t *testing.T) {
 			g.Expect(handle.GetDB().Exec("SELECT id FROM nowhere").Error).To(HaveOccurred())
 			g.Expect(build.failures.count()).To(Equal(1))
 
-			findings, err := engine.Scan(ctx, sbomPath, dir)
+			findings, err := engine.scan(ctx, sbomPath, dir)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(rounded(findings)).To(Equal(testFindings()))
 			g.Expect(build.failures.count()).To(Equal(1))

@@ -25,3 +25,11 @@ updates:
           - "*"
     schedule:
       interval: "weekly"
+  - package-ecosystem: "docker"
+    directory: "/scanners/trivy"
+    groups:
+      images:
+        patterns:
+          - "*"
+    schedule:
+      interval: "weekly"

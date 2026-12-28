@@ -227,6 +227,15 @@ func (r *sbomReader) Seek(offset int64, whence int) (int64, error) {
 }
 
 // Scan matches the packages of the SBOM in the file sbomPath against the
+// database build in databaseDir and returns what it found: see scan. It
+// names no distribution that Grype has no advisories for, which this
+// engine does not detect yet.
+func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanner.EngineScan, error) {
+	findings, err := e.scan(ctx, sbomPath, databaseDir)
+	return scanner.EngineScan{Findings: findings}, err
+}
+
+// scan matches the packages of the SBOM in the file sbomPath against the
 // database build in databaseDir, as the grype program does with its
 // default settings, and returns one finding per match. The database is
 // opened by the first scan that names its directory and stays open until
@@ -254,7 +263,7 @@ func (r *sbomReader) Seek(offset int64, whence int) (int64, error) {
 // skips the package for the matcher that searched, and so does the scan,
 // which logs a warning with the package and the error: see
 // skippedLookups.
-func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) ([]scanner.Finding, error) {
+func (e *Engine) scan(ctx context.Context, sbomPath, databaseDir string) ([]scanner.Finding, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
