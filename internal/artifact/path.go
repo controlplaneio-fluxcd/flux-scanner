@@ -23,16 +23,11 @@ const (
 	digestFileLength = 12
 )
 
-var (
-	// digestRegexp matches a digest of the two algorithms that get a file.
-	digestRegexp = regexp.MustCompile(`^(?:sha256:[a-f0-9]{64}|sha512:[a-f0-9]{128})$`)
-
-	// platformRegexp matches an operating system, an architecture or the
-	// variant of an architecture. It has no dash, so the name of a file
-	// splits into digest, os, arch and variant, and it is short, so the
-	// name of a file stays under the limit of Linux.
-	platformRegexp = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
-)
+// platformRegexp matches an operating system, an architecture or the
+// variant of an architecture. It has no dash, so the name of a file
+// splits into digest, os, arch and variant, and it is short, so the
+// name of a file stays under the limit of Linux.
+var platformRegexp = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
 
 // The reasons why a scanned image gets no file. They are written to the
 // error column of the index and never repeat the reference, which is in
@@ -71,8 +66,8 @@ func (n imageName) String() string {
 // Team/app, gets no name.
 //
 // On top of that, the reference must have a digest of one of the two
-// algorithms that get a file, and its registry and its repository must each
-// fit a file name.
+// algorithms scanner.ValidateDigest accepts, and its registry and its
+// repository must each fit a file name.
 //
 // The reference comes from a pod and is not trusted. What the grammar of
 // the reference package (v0.6.0, regexp.go) guarantees about a name it
@@ -98,7 +93,7 @@ func parseImageName(ref string) (imageName, error) {
 	case errors.Is(err, scanner.ErrImageName):
 		return imageName{}, errBadName
 	case err != nil:
-		if _, digest, found := strings.Cut(ref, "@"); found && !digestRegexp.MatchString(digest) {
+		if _, digest, found := strings.Cut(ref, "@"); found && scanner.ValidateDigest(digest) != nil {
 			return imageName{}, errBadDigest
 		}
 		return imageName{}, errBadReference
@@ -106,7 +101,7 @@ func parseImageName(ref string) (imageName, error) {
 	if parsed.Digest == "" {
 		return imageName{}, errNoDigest
 	}
-	if !digestRegexp.MatchString(parsed.Digest) {
+	if scanner.ValidateDigest(parsed.Digest) != nil {
 		return imageName{}, errBadDigest
 	}
 

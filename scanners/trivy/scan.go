@@ -44,18 +44,6 @@ const (
 	exitInvalidSBOM = 3
 )
 
-// scanResult is what the scan command writes to its standard output.
-type scanResult struct {
-	// Findings holds what the scan found, in the order Trivy reports it,
-	// after the finding of a distribution that is past its end of life.
-	Findings []scanner.Finding `json:"findings"`
-
-	// UnsupportedOS names the distribution of the image when Trivy or
-	// the vulnerability database has no advisories for the packages of
-	// that distribution.
-	UnsupportedOS string `json:"unsupportedOS,omitempty"`
-}
-
 // Scan matches the SBOM in the file sbomPath against the build of the
 // vulnerability database in databaseDir. The scan runs in a process of
 // its own, this program started again with the scan command: trivy-db
@@ -66,9 +54,9 @@ type scanResult struct {
 //
 // The process is killed when ctx ends and when it writes more than the
 // limit of the engine. The error wraps scanner.ErrInvalidSBOM when the
-// process says that it cannot make sense of the SBOM. What Trivy warns
-// about in the process is logged as one warning, with the image that ctx
-// names.
+// process says that it cannot make sense of the SBOM. A successful process
+// returns its EngineScan as JSON. What Trivy warns about in the process
+// is logged as one warning, with the image that ctx names.
 func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanner.EngineScan, error) {
 	args := []string{commandScan, "--" + flagDatabaseDir, databaseDir, "--" + flagSBOM, sbomPath}
 	if e.now != nil {
@@ -87,14 +75,14 @@ func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanne
 		}
 		return scanner.EngineScan{}, fmt.Errorf("the scan failed: %w", err)
 	}
-	var scanned scanResult
+	var scanned scanner.EngineScan
 	if err := json.Unmarshal(output, &scanned); err != nil {
 		return scanner.EngineScan{}, fmt.Errorf("the scan wrote no findings: %w", err)
 	}
 	if scanned.Findings == nil {
 		scanned.Findings = []scanner.Finding{}
 	}
-	return scanner.EngineScan{Findings: scanned.Findings, UnsupportedOS: scanned.UnsupportedOS}, nil
+	return scanned, nil
 }
 
 // errUnreadableSBOM is the error of the scan command for an SBOM it
@@ -231,8 +219,8 @@ func (s *osPackageScanner) Scan(ctx context.Context, target types.ScanTarget, op
 // scanSBOM is the scan command: it opens the vulnerability database in
 // databaseDir, in the one handle that trivy-db has for the process, scans
 // the SBOM in sbomPath as the trivy program does, and returns the
-// findings. It needs nothing but the two paths: no cache directory, no
-// temp directory and no network.
+// findings and any unsupported distribution. It needs only the two paths:
+// no cache directory, no temp directory and no network.
 //
 // Two things that the trivy program only warns about are part of what is
 // returned, since a scan that says nothing of them looks like the scan of
@@ -252,24 +240,24 @@ func (s *osPackageScanner) Scan(ctx context.Context, target types.ScanTarget, op
 //
 // An SBOM with more than one operating system is not scanned: the error
 // wraps errUnreadableSBOM.
-func scanSBOM(ctx context.Context, sbomPath, databaseDir string) (scanResult, error) {
+func scanSBOM(ctx context.Context, sbomPath, databaseDir string) (scanner.EngineScan, error) {
 	decoded, err := readSBOM(ctx, sbomPath)
 	if err != nil {
-		return scanResult{}, err
+		return scanner.EngineScan{}, err
 	}
 	system, err := readDistribution(decoded)
 	if err != nil {
-		return scanResult{}, err
+		return scanner.EngineScan{}, err
 	}
 	if _, err := openDatabase(databaseDir); err != nil {
-		return scanResult{}, err
+		return scanner.EngineScan{}, err
 	}
 	defer db.Close()
 
 	memoryCache := cache.NewMemoryCache()
 	sbomArtifact, err := artifactsbom.NewArtifact(sbomPath, memoryCache, artifact.Option{})
 	if err != nil {
-		return scanResult{}, err
+		return scanner.EngineScan{}, err
 	}
 	layers := repositoryApplier{Applier: applier.NewApplier(memoryCache), repository: system.repository}
 	rhel := &redHatScanner{Scanner: redhat.NewScanner(), dir: databaseDir}
@@ -287,7 +275,7 @@ func scanSBOM(ctx context.Context, sbomPath, databaseDir string) (scanResult, er
 		VulnSeveritySources: []dbtypes.SourceID{"auto"},
 	})
 	if err != nil {
-		return scanResult{}, fmt.Errorf("failed to scan the SBOM: %w", err)
+		return scanner.EngineScan{}, fmt.Errorf("failed to scan the SBOM: %w", err)
 	}
 	// The trivy program filters every report, which is what removes the
 	// duplicates. Every severity is kept, and no ignore file is read.
@@ -298,10 +286,10 @@ func scanSBOM(ctx context.Context, sbomPath, databaseDir string) (scanResult, er
 		},
 	})
 	if err != nil {
-		return scanResult{}, fmt.Errorf("failed to filter the findings: %w", err)
+		return scanner.EngineScan{}, fmt.Errorf("failed to filter the findings: %w", err)
 	}
 
-	scanned := scanResult{Findings: mapReport(report)}
+	scanned := scanner.EngineScan{Findings: mapReport(report)}
 	// The fact that the trivy program warns about, and exits on with
 	// --exit-on-eol.
 	if distribution := report.Metadata.OS; distribution != nil && distribution.Eosl {

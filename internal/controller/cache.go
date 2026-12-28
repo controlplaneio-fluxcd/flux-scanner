@@ -10,9 +10,9 @@ import (
 )
 
 // NewPodTransform returns the transform of the pods of the cache, for a
-// controller that runs its SBOM Jobs in the given namespace. It trims a pod
-// as TransformPod does, and keeps more of the pods of the SBOM Jobs: see
-// keepJobPodStatus. No other pod of the cluster keeps anything more.
+// controller that runs its SBOM Jobs in the given namespace. Only pods of
+// those Jobs keep the status that says how they ended. Objects other than
+// pods pass through unchanged.
 func NewPodTransform(jobNamespace string) toolscache.TransformFunc {
 	return func(obj any) (any, error) {
 		pod, ok := obj.(*corev1.Pod)
@@ -75,7 +75,7 @@ func keepJobPodStatus(trimmed, pod *corev1.Pod) {
 	}
 }
 
-// TransformPod trims a pod to what the controller reads, before the pod is
+// trimPod trims a pod to what the controller reads, before the pod is
 // committed to the cache. The pods of the whole cluster are cached, so what
 // is kept decides the memory the controller needs.
 //
@@ -89,19 +89,7 @@ func keepJobPodStatus(trimmed, pod *corev1.Pod) {
 // version are kept for the cache itself.
 //
 // Code that reads another field of a pod from the cache gets it empty: the
-// field has to be added here first. What is not a pod is returned as it is.
-//
-// The program uses NewPodTransform, which keeps more of the pods of the SBOM
-// Jobs of the controller.
-func TransformPod(obj any) (any, error) {
-	pod, ok := obj.(*corev1.Pod)
-	if !ok {
-		return obj, nil
-	}
-	return trimPod(pod), nil
-}
-
-// trimPod returns a pod with what TransformPod keeps of it.
+// field has to be added here first, or in keepJobPodStatus for Job pods.
 func trimPod(pod *corev1.Pod) *corev1.Pod {
 	trimmed := &corev1.Pod{
 		TypeMeta: pod.TypeMeta,

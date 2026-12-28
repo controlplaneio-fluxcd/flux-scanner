@@ -1429,18 +1429,49 @@ func TestServer_SwitchDuringScan(t *testing.T) {
 	}
 }
 
+// publishedEngine returns a fake engine with one build ready to download.
+func publishedEngine(t *testing.T, dir string, advisories ...fake.Advisory) *fake.Engine {
+	t.Helper()
+	engine := fake.NewEngine(filepath.Join(dir, "source"))
+	NewWithT(t).Expect(engine.PublishDatabase("db-1", time.Now(), advisories...)).To(Succeed())
+	return engine
+}
+
+// newServer opens the test volume and constructs a server without starting it.
+func newServer(t *testing.T, dir string, opts server.Options) (*server.Server, *store.Store) {
+	t.Helper()
+	g := NewWithT(t)
+	st, err := store.Open(filepath.Join(dir, "volume"), opts.Engine.Info().Name)
+	g.Expect(err).ToNot(HaveOccurred())
+	t.Cleanup(func() { _ = st.Close() })
+	opts.Store = st
+	srv, err := server.New(opts)
+	g.Expect(err).ToNot(HaveOccurred())
+	return srv, st
+}
+
+// readyClient waits until the scanner on addr answers with a ready status.
+func readyClient(t *testing.T, addr net.Addr) *client.Client {
+	t.Helper()
+	g := NewWithT(t)
+	c, err := client.New("http://"+addr.String(), nil)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Eventually(func() (bool, error) {
+		status, err := c.Status(ctx)
+		if err != nil {
+			return false, err
+		}
+		return status.Ready, nil
+	}).Should(BeTrue())
+	return c
+}
+
 // Run checks for a newer build at once and then at every interval.
 func TestServer_Run(t *testing.T) {
 	g := NewWithT(t)
 	dir := t.TempDir()
-	engine := fake.NewEngine(filepath.Join(dir, "source"))
-	g.Expect(engine.PublishDatabase("db-1", time.Now())).To(Succeed())
-	st, err := store.Open(filepath.Join(dir, "volume"), "fake")
-	g.Expect(err).ToNot(HaveOccurred())
-	defer st.Close()
-
-	srv, err := server.New(server.Options{Engine: engine, Store: st, DatabaseCheckInterval: time.Hour})
-	g.Expect(err).ToNot(HaveOccurred())
+	engine := publishedEngine(t, dir)
+	srv, st := newServer(t, dir, server.Options{Engine: engine, DatabaseCheckInterval: time.Hour})
 	ticks := make(chan time.Time)
 	var interval time.Duration
 	stopped := false
@@ -1480,22 +1511,11 @@ func TestServer_Run(t *testing.T) {
 }
 
 func TestServer_ListenAndServe(t *testing.T) {
-	newServer := func(t *testing.T) *server.Server {
+	withDatabase := func(t *testing.T) *server.Server {
 		t.Helper()
 		dir := t.TempDir()
-		engine := fake.NewEngine(filepath.Join(dir, "source"))
-		if err := engine.PublishDatabase("db-1", time.Now(), fake.DefaultAdvisories()...); err != nil {
-			t.Fatal(err)
-		}
-		st, err := store.Open(filepath.Join(dir, "volume"), "fake")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = st.Close() })
-		srv, err := server.New(server.Options{Engine: engine, Store: st})
-		if err != nil {
-			t.Fatal(err)
-		}
+		engine := publishedEngine(t, dir, fake.DefaultAdvisories()...)
+		srv, _ := newServer(t, dir, server.Options{Engine: engine})
 		return srv
 	}
 
@@ -1503,20 +1523,20 @@ func TestServer_ListenAndServe(t *testing.T) {
 	for _, addr := range []string{":9090", "0.0.0.0:9090", "10.0.0.1:9090", "[::]:9090", "localhost:9090", "flux-scanner:9090"} {
 		t.Run("refuses to listen on "+addr, func(t *testing.T) {
 			g := NewWithT(t)
-			srv := newServer(t)
+			srv := withDatabase(t)
 			g.Expect(srv.ListenAndServe(ctx, addr)).To(MatchError(ContainSubstring("is not a loopback address")))
 		})
 	}
 
 	t.Run("refuses an address that is not one", func(t *testing.T) {
 		g := NewWithT(t)
-		srv := newServer(t)
+		srv := withDatabase(t)
 		g.Expect(srv.ListenAndServe(ctx, "127.0.0.1")).To(MatchError(ContainSubstring("is not valid")))
 	})
 
 	t.Run("reports a port that is taken", func(t *testing.T) {
 		g := NewWithT(t)
-		srv := newServer(t)
+		srv := withDatabase(t)
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		g.Expect(err).ToNot(HaveOccurred())
 		defer listener.Close()
@@ -1525,7 +1545,7 @@ func TestServer_ListenAndServe(t *testing.T) {
 
 	t.Run("serves the API and keeps the database up to date", func(t *testing.T) {
 		g := NewWithT(t)
-		srv := newServer(t)
+		srv := withDatabase(t)
 		listener, err := net.Listen("tcp", "[::1]:0")
 		if err != nil {
 			listener, err = net.Listen("tcp", "127.0.0.1:0")
@@ -1535,15 +1555,7 @@ func TestServer_ListenAndServe(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- srv.Serve(runCtx, listener) }()
 
-		c, err := client.New("http://"+listener.Addr().String(), nil)
-		g.Expect(err).ToNot(HaveOccurred())
-		g.Eventually(func() (bool, error) {
-			status, err := c.Status(ctx)
-			if err != nil {
-				return false, err
-			}
-			return status.Ready, nil
-		}).Should(BeTrue())
+		c := readyClient(t, listener.Addr())
 
 		sbom, err := fake.CompressedSBOM(imageA, linuxArm64)
 		g.Expect(err).ToNot(HaveOccurred())

@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +20,7 @@ import (
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/fake"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/server"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/store"
 )
@@ -64,17 +64,8 @@ func startScanner(t *testing.T) *testScanner {
 		JavaIndexRepositories: []string{registry.host + "/" + javaIndexRepository},
 		Now:                   at(now),
 	})
-	st, err := store.Open(t.TempDir(), engineName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.server, err = server.New(server.Options{Engine: s.engine, Store: st, Now: at(now)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.server.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	srv, st := fake.StartServer(t, t.TempDir(), s.engine, at(now))
+	s.server = srv
 	httpServer := httptest.NewServer(s.server.Handler())
 	t.Cleanup(func() {
 		httpServer.Close()
@@ -82,6 +73,7 @@ func startScanner(t *testing.T) *testScanner {
 		_ = st.Close()
 	})
 	s.url = httpServer.URL
+	var err error
 	if s.api, err = client.New(s.url, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -98,23 +90,7 @@ func (s *testScanner) upload(t *testing.T, key scanner.ImageKey, path string) er
 	if err != nil {
 		t.Fatal(err)
 	}
-	var compressed bytes.Buffer
-	if err := store.Compress(&compressed, bytes.NewReader(content)); err != nil {
-		t.Fatal(err)
-	}
-	info := s.engine.Info()
-	return s.api.PutSBOM(ctx, client.Upload{
-		Image:    key,
-		Engine:   info.Name,
-		Revision: info.SBOMRevision,
-		Size:     int64(compressed.Len()),
-	}, &compressed)
-}
-
-// keyOf returns the key of an image written as repository@digest.
-func keyOf(image string) scanner.ImageKey {
-	_, digest, _ := strings.Cut(image, "@")
-	return scanner.ImageKey{Digest: digest, Platform: linuxAMD64}
+	return fake.UploadSBOM(s.api, key, s.engine.Info(), content)
 }
 
 // javaFindings are the findings of the Java image with the test database.
@@ -173,7 +149,7 @@ func TestServer(t *testing.T) {
 	// The engine makes the SBOM of the Java image with lookups that go
 	// through the API, as the lookups of a Job do.
 	image := s.registry.push(t, "java", javaImage(t))
-	key := keyOf(image)
+	key := fake.Key(image, linuxAMD64)
 	req := newRequest(t, image, linuxAMD64)
 	req.JavaLookup = s.api.LookupJava
 	g.Expect(s.engine.CreateSBOM(ctx, req)).To(Succeed())
@@ -266,7 +242,7 @@ func TestSBOMCommand(t *testing.T) {
 	g.Expect(filepath.Base(trivyDirs[0])).ToNot(HavePrefix(cachePattern))
 
 	g.Expect(s.server.Wait(ctx)).To(Succeed())
-	result, err := s.api.Findings(ctx, keyOf(image))
+	result, err := s.api.Findings(ctx, fake.Key(image, linuxAMD64))
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.Findings).To(ConsistOf(javaFindings()))
 }

@@ -955,26 +955,12 @@ func (s *SBOMJobs) podRuns(ctx context.Context, name string) (bool, error) {
 }
 
 // findings asks the scanner for the findings of an image, within the time
-// that a call to the scanner has.
+// that a call to the scanner has. Both a scan round and a completed Job
+// use this deadline.
 func (s *SBOMJobs) findings(ctx context.Context, key scanner.ImageKey) (*scanner.ScanResult, error) {
-	return scannerFindings(ctx, s.Scanner, key, s.scannerTimeout)
-}
-
-// scannerFindings asks the scanner for the findings of an image, within
-// the given time, which is scannerTimeout when it is zero.
-func scannerFindings(ctx context.Context,
-	c *scannerclient.Client,
-	key scanner.ImageKey,
-	timeout time.Duration) (*scanner.ScanResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, cmp.Or(timeout, scannerTimeout))
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(s.scannerTimeout, scannerTimeout))
 	defer cancel()
-	return c.Findings(ctx, key)
-}
-
-// sbomStart is a Job that is to be created, with the place it holds.
-type sbomStart struct {
-	key scanner.ImageKey
-	job *sbomJob
+	return s.Scanner.Findings(ctx, key)
 }
 
 // dispatch starts the Jobs of the images of the queue, in their order,
@@ -1020,15 +1006,15 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 	}
 
 	for i, start := range starts {
-		job := newSBOMJob(s.Options, start.key, start.job.reference, image, pullSecrets)
+		job := newSBOMJob(s.Options, start.key, start.reference, image, pullSecrets)
 		err := s.Create(ctx, job)
 		switch {
 		case err == nil:
 			s.mu.Lock()
-			start.job.uid = job.UID
-			start.job.creating = false
+			start.uid = job.UID
+			start.creating = false
 			s.mu.Unlock()
-			log.Info("SBOM job started", "job", job.Name, "image", start.job.reference, "key", start.key.String())
+			log.Info("SBOM job started", "job", job.Name, "image", start.reference, "key", start.key.String())
 		case apierrors.IsAlreadyExists(err):
 			existing, getErr := readSBOMJob(ctx, s.APIReader, s.Options.Namespace, start.key)
 			switch {
@@ -1039,23 +1025,23 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 				// The Job is the one of the image, which the cache does
 				// not show yet: it has the place that was taken for it.
 				s.mu.Lock()
-				start.job.uid = existing.UID
-				start.job.reference = existing.Annotations[ImageAnnotation]
-				start.job.creating = false
+				start.uid = existing.UID
+				start.reference = existing.Annotations[ImageAnnotation]
+				start.creating = false
 				s.mu.Unlock()
-				log.Info("SBOM job runs already", "job", job.Name, "image", start.job.reference, "key", start.key.String())
+				log.Info("SBOM job runs already", "job", job.Name, "image", start.reference, "key", start.key.String())
 			default:
 				// The Job of that name is not the one of the image: it
 				// is being deleted, or something else made it.
 				s.mu.Lock()
-				s.record(ctx, job.Name, start.job, start.key, start.job.reference,
+				s.record(ctx, job.Name, start, start.key, start.reference,
 					newImageFailure(ReasonJobExists, "%s", err.Error()))
 				s.mu.Unlock()
-				s.free(job.Name, start.job)
+				s.free(job.Name, start)
 			}
 		default:
 			s.unreserve(starts[i:])
-			return fmt.Errorf("failed to create the SBOM job of %s: %w", start.job.reference, err)
+			return fmt.Errorf("failed to create the SBOM job of %s: %w", start.reference, err)
 		}
 	}
 	return nil
@@ -1093,17 +1079,17 @@ func (s *SBOMJobs) scannerImage(ctx context.Context) (SBOMJobImage, bool, error)
 }
 
 // reserve takes a place for every image of the queue that can get its Job
-// now, in the order of the queue, and returns the Jobs to create.
+// now, in the order of the queue, and returns their reserved Jobs.
 //
 // An image whose last Job still holds its place, because its pod has not
 // ended, waits in the queue without keeping the images behind it: its next
 // Job has the name of that one.
-func (s *SBOMJobs) reserve() []sbomStart {
+func (s *SBOMJobs) reserve() []*sbomJob {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	now := s.clock()
-	var starts []sbomStart
+	var starts []*sbomJob
 	waiting := s.queue[:0]
 	for i, key := range s.queue {
 		img, ok := s.images[key]
@@ -1130,7 +1116,7 @@ func (s *SBOMJobs) reserve() []sbomStart {
 		s.jobs[name] = job
 		img.queued = false
 		img.job = name
-		starts = append(starts, sbomStart{key: key, job: job})
+		starts = append(starts, job)
 	}
 	s.queue = waiting
 	return starts
@@ -1138,14 +1124,14 @@ func (s *SBOMJobs) reserve() []sbomStart {
 
 // unreserve gives back the places of Jobs that were not created, and puts
 // their images at the head of the queue again, in their order.
-func (s *SBOMJobs) unreserve(starts []sbomStart) {
+func (s *SBOMJobs) unreserve(starts []*sbomJob) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	keys := make([]scanner.ImageKey, 0, len(starts)+len(s.queue))
 	for _, start := range starts {
 		name := sbomJobName(start.key)
-		if s.jobs[name] == start.job {
+		if s.jobs[name] == start {
 			delete(s.jobs, name)
 		}
 		img := s.image(start.key)

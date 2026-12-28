@@ -28,7 +28,6 @@ import (
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/fake"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/server"
-	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/store"
 )
 
 // fullAfter is a writer that takes a number of bytes and then finds the
@@ -263,27 +262,9 @@ func TestServer_StalledClient(t *testing.T) {
 func TestServer_Serve_Fails(t *testing.T) {
 	g := NewWithT(t)
 	dir := t.TempDir()
-	engine := fake.NewEngine(filepath.Join(dir, "source"))
-	g.Expect(engine.PublishDatabase("db-1", time.Now())).To(Succeed())
-	st, err := store.Open(filepath.Join(dir, "volume"), "fake")
-	g.Expect(err).ToNot(HaveOccurred())
-	defer st.Close()
-	srv, err := server.New(server.Options{Engine: engine, Store: st})
-	g.Expect(err).ToNot(HaveOccurred())
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	g.Expect(err).ToNot(HaveOccurred())
-
-	done := make(chan error, 1)
-	go func() { done <- srv.Serve(ctx, listener) }()
-	c, err := client.New("http://"+listener.Addr().String(), nil)
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Eventually(func() (bool, error) {
-		status, err := c.Status(ctx)
-		if err != nil {
-			return false, err
-		}
-		return status.Ready, nil
-	}).Should(BeTrue())
+	srv, _ := newServer(t, dir, server.Options{Engine: publishedEngine(t, dir)})
+	listener, _, done := served(t, srv)
+	readyClient(t, listener.Addr())
 
 	// The listener fails under the server.
 	g.Expect(listener.Close()).To(Succeed())
@@ -296,18 +277,8 @@ func TestServer_Serve_Fails(t *testing.T) {
 func TestServer_Serve_LargeHeaders(t *testing.T) {
 	g := NewWithT(t)
 	dir := t.TempDir()
-	engine := fake.NewEngine(filepath.Join(dir, "source"))
-	g.Expect(engine.PublishDatabase("db-1", time.Now())).To(Succeed())
-	st, err := store.Open(filepath.Join(dir, "volume"), "fake")
-	g.Expect(err).ToNot(HaveOccurred())
-	defer st.Close()
-	srv, err := server.New(server.Options{Engine: engine, Store: st})
-	g.Expect(err).ToNot(HaveOccurred())
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	g.Expect(err).ToNot(HaveOccurred())
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- srv.Serve(runCtx, listener) }()
+	srv, _ := newServer(t, dir, server.Options{Engine: publishedEngine(t, dir)})
+	listener, cancel, done := served(t, srv)
 
 	get := func(header string) int {
 		req, err := http.NewRequest(http.MethodGet, "http://"+listener.Addr().String()+"/v1/status", nil)
@@ -362,8 +333,7 @@ func (d *hangingDatabase) Latest(ctx context.Context) (string, error) {
 func TestServer_Run_StopsTheScansAtOnce(t *testing.T) {
 	g := NewWithT(t)
 	dir := t.TempDir()
-	engine := fake.NewEngine(filepath.Join(dir, "source"))
-	g.Expect(engine.PublishDatabase("db-1", time.Now(), fake.DefaultAdvisories()...)).To(Succeed())
+	engine := publishedEngine(t, dir, fake.DefaultAdvisories()...)
 	database := &hangingDatabase{
 		Database: engine.Database(),
 		entered:  make(chan struct{}, 1),
@@ -371,11 +341,7 @@ func TestServer_Run_StopsTheScansAtOnce(t *testing.T) {
 	}
 	release := sync.OnceFunc(func() { close(database.release) })
 	t.Cleanup(release)
-	st, err := store.Open(filepath.Join(dir, "volume"), "fake")
-	g.Expect(err).ToNot(HaveOccurred())
-	defer st.Close()
-	srv, err := server.New(server.Options{Engine: slowPublisher{Engine: engine, database: database}, Store: st})
-	g.Expect(err).ToNot(HaveOccurred())
+	srv, _ := newServer(t, dir, server.Options{Engine: slowPublisher{Engine: engine, database: database}})
 	ticks := make(chan time.Time)
 	srv.SetTicks(func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} })
 	api := httptest.NewServer(srv.Handler())
@@ -429,37 +395,18 @@ func (e hangingIndexer) LookupJava(ctx context.Context, _ string, _ []scanner.Ja
 	return nil, ctx.Err()
 }
 
-// served starts a scanner on a listener of its own, as a scanner program
-// runs it, once configure has set it up. It returns the address of the
-// scanner, the function that stops it and the channel that gets what
-// Serve returns.
-func served(t *testing.T, engine scanner.Engine, dir string, configure func(*server.Server)) (url string, stop func(), done chan error) {
+// served starts srv on its own listener. The caller can close the listener or
+// cancel the context, and read the error returned by Serve.
+func served(t *testing.T, srv *server.Server) (net.Listener, context.CancelFunc, <-chan error) {
 	t.Helper()
-	g := NewWithT(t)
-	st, err := store.Open(filepath.Join(dir, "volume"), "fake")
-	g.Expect(err).ToNot(HaveOccurred())
-	t.Cleanup(func() { _ = st.Close() })
-	srv, err := server.New(server.Options{Engine: engine, Store: st})
-	g.Expect(err).ToNot(HaveOccurred())
-	configure(srv)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	g.Expect(err).ToNot(HaveOccurred())
+	NewWithT(t).Expect(err).ToNot(HaveOccurred())
 	serveCtx, stop := context.WithCancel(ctx)
 	t.Cleanup(stop)
-	done = make(chan error, 1)
+	done := make(chan error, 1)
 	go func() { done <- srv.Serve(serveCtx, listener) }()
 
-	url = "http://" + listener.Addr().String()
-	c, err := client.New(url, nil)
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Eventually(func() (bool, error) {
-		status, err := c.Status(ctx)
-		if err != nil {
-			return false, err
-		}
-		return status.Ready, nil
-	}).Should(BeTrue())
-	return url, stop, done
+	return listener, stop, done
 }
 
 // A request does not outlive the scanner. The server waits a while for
@@ -469,17 +416,14 @@ func served(t *testing.T, engine scanner.Engine, dir string, configure func(*ser
 func TestServer_Serve_RequestsEndWithTheServer(t *testing.T) {
 	g := NewWithT(t)
 	dir := t.TempDir()
-	fakeEngine := fake.NewEngine(filepath.Join(dir, "source"))
-	g.Expect(fakeEngine.PublishDatabase("db-1", time.Now())).To(Succeed())
+	fakeEngine := publishedEngine(t, dir)
 	g.Expect(fakeEngine.PublishJavaIndex("java-1", time.Now(), nil)).To(Succeed())
 	engine := hangingIndexer{JavaEngine: fake.JavaEngine{Engine: fakeEngine}, entered: make(chan struct{}, 1)}
-	url, stop, done := served(t, engine, dir, func(srv *server.Server) {
-		// Without its context the lookup would run for these minutes.
-		srv.SetTimeouts(5*time.Minute, 5*time.Minute)
-	})
-
-	c, err := client.New(url, nil)
-	g.Expect(err).ToNot(HaveOccurred())
+	srv, _ := newServer(t, dir, server.Options{Engine: engine})
+	// Without its context the lookup would run for these minutes.
+	srv.SetTimeouts(5*time.Minute, 5*time.Minute)
+	listener, stop, done := served(t, srv)
+	c := readyClient(t, listener.Addr())
 	answered := make(chan error, 1)
 	go func() {
 		_, err := c.LookupJava(ctx, []scanner.JavaQuery{{SHA1: fake.JarSHA1(imageA)}})
@@ -498,24 +442,23 @@ func TestServer_Serve_RequestsEndWithTheServer(t *testing.T) {
 func TestServer_Serve_ClosesWhatIsLeft(t *testing.T) {
 	g := NewWithT(t)
 	dir := t.TempDir()
-	engine := fake.NewEngine(filepath.Join(dir, "source"))
-	g.Expect(engine.PublishDatabase("db-1", time.Now())).To(Succeed())
+	srv, _ := newServer(t, dir, server.Options{Engine: publishedEngine(t, dir)})
 	// The upload is under way once a part of it is written.
 	writing := make(chan struct{})
 	started := sync.OnceFunc(func() { close(writing) })
-	url, stop, done := served(t, engine, dir, func(srv *server.Server) {
-		srv.SetTimeouts(5*time.Minute, 50*time.Millisecond)
-		srv.SetUploadFile(func(file io.Writer) io.Writer {
-			return writerFunc(func(p []byte) (int, error) {
-				started()
-				return file.Write(p)
-			})
+	srv.SetTimeouts(5*time.Minute, 50*time.Millisecond)
+	srv.SetUploadFile(func(file io.Writer) io.Writer {
+		return writerFunc(func(p []byte) (int, error) {
+			started()
+			return file.Write(p)
 		})
 	})
+	listener, stop, done := served(t, srv)
+	readyClient(t, listener.Addr())
 
 	sbom, err := fake.CompressedSBOM(imageA, linuxArm64)
 	g.Expect(err).ToNot(HaveOccurred())
-	conn, err := net.Dial("tcp", strings.TrimPrefix(url, "http://"))
+	conn, err := net.Dial("tcp", listener.Addr().String())
 	g.Expect(err).ToNot(HaveOccurred())
 	defer conn.Close()
 	g.Expect(conn.SetDeadline(time.Now().Add(30 * time.Second))).To(Succeed())

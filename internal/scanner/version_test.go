@@ -1,7 +1,7 @@
 // Copyright 2026 Stefan Prodan.
 // SPDX-License-Identifier: AGPL-3.0
 
-package main
+package scanner
 
 import (
 	"runtime/debug"
@@ -10,9 +10,8 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+// TestModuleVersion checks normal, replaced and missing dependencies.
 func TestModuleVersion(t *testing.T) {
-	g := NewWithT(t)
-	g.Expect(mustEngine(Options{}).Info().Version).To(MatchRegexp(`^\d+\.\d+\.\d+$`))
 	info := &debug.BuildInfo{Deps: []*debug.Module{
 		{Path: "github.com/anchore/syft", Version: "v1.58.0"},
 		{Path: "github.com/anchore/grype", Version: "v0.124.0"},

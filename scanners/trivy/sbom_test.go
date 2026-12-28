@@ -21,8 +21,8 @@ import (
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/flag"
 	"github.com/aquasecurity/trivy/pkg/types"
-	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	. "github.com/onsi/gomega"
 
@@ -92,8 +92,9 @@ func newLog(t *testing.T) (*slog.Logger, func() []logRecord) {
 func TestCreateSBOM(t *testing.T) {
 	registry := newRegistry(t)
 	single := registry.push(t, "debian", debianImage(t, linuxAMD64))
-	index := registry.pushIndex(t, "debian", debianImage(t, linuxAMD64), debianImage(t, linuxARM64))
-	nested := registry.pushNestedIndex(t, "debian", debianImage(t, linuxAMD64), debianImage(t, linuxARM64))
+	platforms := imageIndex(t, debianImage(t, linuxAMD64), debianImage(t, linuxARM64))
+	index := registry.pushIndex(t, "debian", platforms)
+	nested := registry.pushIndex(t, "debian", mutate.AppendManifests(empty.Index, mutate.IndexAddendum{Add: platforms}))
 
 	const (
 		zlibAMD64 = "pkg:deb/debian/zlib1g@1.3.dfsg%2Breally1.3.1-1?arch=amd64&distro=debian-13.1&epoch=1"
@@ -697,29 +698,6 @@ func TestCreateSBOM_SkippedFiles(t *testing.T) {
 			// The files are parsed at the same time: which ones are kept
 			// is not told, their number is.
 			g.Expect(files).To(HaveLen(len(tt.wantFiles)))
-		})
-	}
-}
-
-func TestAuthenticator(t *testing.T) {
-	tests := []struct {
-		name string
-		auth scanner.RegistryAuth
-		want authn.AuthConfig
-	}{
-		{name: "none"},
-		{name: "user and password", auth: scanner.RegistryAuth{Username: "u", Password: "p"}, want: authn.AuthConfig{Username: "u", Password: "p"}},
-		{name: "identity token", auth: scanner.RegistryAuth{IdentityToken: "identity"}, want: authn.AuthConfig{IdentityToken: "identity"}},
-		{name: "registry token", auth: scanner.RegistryAuth{RegistryToken: "registry"}, want: authn.AuthConfig{RegistryToken: "registry"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-
-			config, err := authenticator(tt.auth).Authorization()
-
-			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(config).To(HaveValue(Equal(tt.want)))
 		})
 	}
 }

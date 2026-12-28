@@ -27,11 +27,10 @@ import (
 )
 
 // sbomOf pushes an image to a registry of its own and returns the file
-// of the SBOM that the engine makes of it.
-func sbomOf(t *testing.T, engine *Engine, image v1.Image, lookup JavaLookupFunc) string {
+// of the SBOM that the engine makes without Java lookups.
+func sbomOf(t *testing.T, engine *Engine, image v1.Image) string {
 	t.Helper()
 	req := newRequest(t, newRegistry(t).push(t, "image", image), linuxAMD64)
-	req.JavaLookup = lookup
 	if err := engine.CreateSBOM(ctx, req); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +145,7 @@ func TestScan(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			engine := newEngine(t, Options{Now: at(beforeEndOfLife)})
-			sbom := sbomOf(t, engine, tt.image(t), nil)
+			sbom := sbomOf(t, engine, tt.image(t))
 
 			scanned, err := engine.Scan(ctx, sbom, database)
 
@@ -224,7 +223,7 @@ func TestScan_EndOfLife(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			engine := newEngine(t, Options{Now: at(tt.now)})
-			sbom := sbomOf(t, engine, tt.image(t), nil)
+			sbom := sbomOf(t, engine, tt.image(t))
 
 			scanned, err := engine.Scan(ctx, sbom, database)
 
@@ -317,7 +316,7 @@ func TestScan_UnsupportedOS(t *testing.T) {
 			if tt.sbom != nil {
 				sbom = tt.sbom(t)
 			} else {
-				sbom = sbomOf(t, engine, tt.image(t), nil)
+				sbom = sbomOf(t, engine, tt.image(t))
 			}
 
 			scanned, err := engine.Scan(ctx, sbom, database)
@@ -403,7 +402,7 @@ func TestScan_Warnings(t *testing.T) {
 				tt.now = beforeEndOfLife
 			}
 			engine := newEngine(t, Options{Logger: logger, Now: at(tt.now)})
-			sbom := sbomOf(t, engine, tt.image(t), nil)
+			sbom := sbomOf(t, engine, tt.image(t))
 			creation := records()
 			made := make([]string, 0, len(creation))
 			for _, record := range creation {
@@ -435,7 +434,7 @@ func TestScan_Warnings(t *testing.T) {
 func TestScan_TwoDatabases(t *testing.T) {
 	g := NewWithT(t)
 	engine := newEngine(t, Options{})
-	sbom := sbomOf(t, engine, debianImage(t, linuxAMD64), nil)
+	sbom := sbomOf(t, engine, debianImage(t, linuxAMD64))
 	full := newDatabase(t)
 	// A build with no advisory for the packages of the image.
 	other := t.TempDir()
@@ -474,7 +473,7 @@ func TestScan_TwoDatabases(t *testing.T) {
 
 func TestScan_Errors(t *testing.T) {
 	engine := newEngine(t, Options{})
-	sbom := sbomOf(t, engine, debianImage(t, linuxAMD64), nil)
+	sbom := sbomOf(t, engine, debianImage(t, linuxAMD64))
 	database := newDatabase(t)
 	write := func(content string) string {
 		path := filepath.Join(t.TempDir(), "sbom.json")

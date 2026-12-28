@@ -79,18 +79,7 @@ func startScanner(t *testing.T, p *publisher) *testScanner {
 // open opens the store and starts a server on it, with a new engine.
 func (s *testScanner) open() {
 	s.t.Helper()
-	st, err := store.Open(s.dir, engineName)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	srv, err := server.New(server.Options{Engine: newTestEngine(s.publisher), Store: st, Now: s.clock.Now})
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	if err := srv.Start(ctx); err != nil {
-		s.t.Fatal(err)
-	}
-	s.server, s.store = srv, st
+	s.server, s.store = fake.StartServer(s.t, s.dir, newTestEngine(s.publisher), s.clock.Now)
 }
 
 // close stops the server and closes the store.
@@ -118,16 +107,8 @@ func (s *testScanner) update() error {
 func (s *testScanner) upload(digest string, sbom []byte) scanner.ImageKey {
 	s.t.Helper()
 	key := scanner.ImageKey{Digest: digest, Platform: linuxArm64}
-	var compressed bytes.Buffer
-	if err := store.Compress(&compressed, bytes.NewReader(sbom)); err != nil {
-		s.t.Fatal(err)
-	}
-	if err := s.client.PutSBOM(ctx, client.Upload{
-		Image:    key,
-		Engine:   engineName,
-		Revision: sbomRevision,
-		Size:     int64(compressed.Len()),
-	}, &compressed); err != nil {
+	info := scanner.EngineInfo{Name: engineName, SBOMRevision: sbomRevision}
+	if err := fake.UploadSBOM(s.client, key, info, sbom); err != nil {
 		s.t.Fatal(err)
 	}
 	if err := s.server.Wait(ctx); err != nil {
@@ -157,6 +138,7 @@ func TestServer(t *testing.T) {
 	g.Expect(status.Ready).To(BeFalse())
 	g.Expect(status.Engine).To(Equal("grype"))
 	g.Expect(status.EngineVersion).To(Equal(grypeVersion()))
+	g.Expect(status.EngineVersion).To(MatchRegexp(`^\d+\.\d+\.\d+$`))
 	g.Expect(status.SBOMRevision).To(Equal(1))
 	g.Expect(status.ScanRevision).To(Equal(2))
 	g.Expect(status.KnownExploited).To(BeTrue())

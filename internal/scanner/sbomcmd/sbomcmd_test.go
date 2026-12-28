@@ -843,6 +843,28 @@ func TestCloudCredentials(t *testing.T) {
 	}
 }
 
+// TestAuthenticator checks every credential field separately.
+func TestAuthenticator(t *testing.T) {
+	tests := []struct {
+		name string
+		auth scanner.RegistryAuth
+		want authn.AuthConfig
+	}{
+		{name: "none"},
+		{name: "user and password", auth: scanner.RegistryAuth{Username: "u", Password: "p"}, want: authn.AuthConfig{Username: "u", Password: "p"}},
+		{name: "identity token", auth: scanner.RegistryAuth{IdentityToken: "identity"}, want: authn.AuthConfig{IdentityToken: "identity"}},
+		{name: "registry token", auth: scanner.RegistryAuth{RegistryToken: "registry"}, want: authn.AuthConfig{RegistryToken: "registry"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			config, err := Authenticator(tt.auth).Authorization()
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(config).To(HaveValue(Equal(tt.want)))
+		})
+	}
+}
+
 func TestRegistryAuth(t *testing.T) {
 	tests := []struct {
 		name   string

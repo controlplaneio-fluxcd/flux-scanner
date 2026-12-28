@@ -29,7 +29,6 @@ import (
 	"github.com/aquasecurity/trivy/pkg/types"
 	"github.com/aquasecurity/trivy/pkg/vulnerability"
 	xos "github.com/aquasecurity/trivy/pkg/x/os"
-	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
@@ -332,7 +331,7 @@ func openImage(ctx context.Context, req scanner.SBOMRequest) (ftypes.Image, erro
 	images, err := sbomcmd.PlatformImages(ref, req.Platform,
 		remote.WithContext(ctx),
 		remote.WithUserAgent(userAgent()),
-		remote.WithAuth(authenticator(req.Auth)),
+		remote.WithAuth(sbomcmd.Authenticator(req.Auth)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the manifest of %s for %s: %w", req.Image, req.Platform, err)
@@ -348,20 +347,6 @@ func openImage(ctx context.Context, req scanner.SBOMRequest) (ftypes.Image, erro
 		return nil, fmt.Errorf("failed to open %s for %s: %w", req.Image, req.Platform, err)
 	}
 	return remoteImage{Image: img, name: req.Image, repoDigest: repositoryName(ref) + "@" + ref.DigestStr()}, nil
-}
-
-// authenticator returns the credentials of a request as the registry
-// client takes them.
-func authenticator(auth scanner.RegistryAuth) authn.Authenticator {
-	if auth == (scanner.RegistryAuth{}) {
-		return authn.Anonymous
-	}
-	return authn.FromConfig(authn.AuthConfig{
-		Username:      auth.Username,
-		Password:      auth.Password,
-		IdentityToken: auth.IdentityToken,
-		RegistryToken: auth.RegistryToken,
-	})
 }
 
 // repositoryName returns the repository of an image as Trivy writes it in

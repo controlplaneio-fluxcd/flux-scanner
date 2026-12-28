@@ -3,12 +3,7 @@
 
 package main
 
-import (
-	"runtime/debug"
-	"strings"
-
-	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
-)
+import "github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 
 const (
 	// engineName is the name of the engine, and of its directory on the
@@ -27,10 +22,6 @@ const (
 
 	// grypeModule is the path of the Go module of Grype.
 	grypeModule = "github.com/anchore/grype"
-
-	// unknownVersion is the version of the engine when the program has no
-	// build information.
-	unknownVersion = "unknown"
 )
 
 // Options configures the Grype engine.
@@ -95,29 +86,7 @@ func (e *Engine) Database() scanner.Database {
 }
 
 // grypeVersion returns the version of the Grype library that is linked
-// in, such as 0.124.0, read from the build information of the program.
+// in, or unknown when the build information has no version for it.
 func grypeVersion() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return unknownVersion
-	}
-	return moduleVersion(info, grypeModule)
-}
-
-// moduleVersion returns the version of a module in the build information,
-// without the leading v. A module that is replaced has the version of its
-// replacement.
-func moduleVersion(info *debug.BuildInfo, path string) string {
-	for _, dep := range info.Deps {
-		if dep.Path != path {
-			continue
-		}
-		if dep.Replace != nil {
-			dep = dep.Replace
-		}
-		if version := strings.TrimPrefix(dep.Version, "v"); version != "" {
-			return version
-		}
-	}
-	return unknownVersion
+	return scanner.ModuleVersion(grypeModule)
 }

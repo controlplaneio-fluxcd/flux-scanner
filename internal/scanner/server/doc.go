@@ -5,6 +5,8 @@
 // pod. It stores the SBOMs that the SBOM Jobs make, scans them with the
 // engine of the scanner program, keeps the findings, and downloads and
 // replaces the databases of the engine. The controller is its only client.
+// ServeFlags binds the common flags of serve and runs the configured engine
+// on its store until the process stops.
 //
 // # The API
 //
@@ -201,9 +203,10 @@
 //
 // The scanner asks the engine for the newest build of each of its
 // databases at an interval, two hours unless set. A newer build is
-// downloaded into an empty directory, checked by the engine, and then put
-// in use with one rename. Scans that run finish on the old build, which
-// is removed once nothing reads it. A failed update changes nothing, and
+// downloaded into an empty directory and checked by the engine. The store
+// syncs the tree and puts it in use with one rename. Scans that run finish
+// on the old build, which is removed once nothing reads it. A failed
+// update changes nothing, and
 // a kill at any step leaves the build in use as it was. What follows a
 // switch, the rescan and the removal of the old build, is done by the
 // next check when the one that switched was interrupted.

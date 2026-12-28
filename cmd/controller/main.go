@@ -38,6 +38,7 @@ import (
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/controller"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 	scannerclient "github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
 	// +kubebuilder:scaffold:imports
 )
@@ -85,7 +86,7 @@ func main() {
 		"The address the metric endpoint binds to.")
 	flag.StringVar(&healthAddr, "health-addr", ":8081",
 		"The address the health endpoint binds to.")
-	flag.StringVar(&scannerURL, "scanner-url", "http://127.0.0.1:9090",
+	flag.StringVar(&scannerURL, "scanner-url", "http://"+scannerclient.DefaultAddr,
 		"The address of the API of the scanner, which runs in the pod of the controller.")
 	flag.StringVar(&scannerImage, "scanner-image", "",
 		"The image that the SBOM Jobs run. "+
@@ -95,7 +96,7 @@ func main() {
 	flag.StringVar(&uploadAdvAddr, "upload-adv-addr", "",
 		"The address of the upload endpoint as the SBOM Jobs reach it. "+
 			"When not set, it is the flux-scanner service of the namespace of the controller, on the port of --upload-addr.")
-	flag.StringVar(&provider, "provider", "generic",
+	flag.StringVar(&provider, "provider", scanner.ProviderGeneric,
 		"Where the SBOM Jobs get registry credentials besides the image pull secrets: generic, aws, azure or gcp.")
 	flag.IntVar(&sbomJobs, "sbom-jobs", 4,
 		"The number of SBOM Jobs that run at once.")

@@ -1230,7 +1230,6 @@ func TestSBOMJobs_ScannerHangs(t *testing.T) {
 	g.Expect(jobImages(ctx, g, tc.namespace)).To(ConsistOf(images[0].reference, images[1].reference))
 
 	// The scan round has the same limit, and fails at it.
-	tc.Scanner = hanging
 	start = time.Now()
 	status, err := tc.ScannerMonitor.Status()
 	g.Expect(err).ToNot(HaveOccurred())

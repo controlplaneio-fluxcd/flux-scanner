@@ -34,7 +34,6 @@ package main
 
 import (
 	"context"
-	"crypto/fips140"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,7 +43,6 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
-	"time"
 
 	flag "github.com/spf13/pflag"
 
@@ -52,7 +50,6 @@ import (
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/sbomcmd"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/server"
-	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/store"
 )
 
 // VERSION is the version of the program, set when it is built.
@@ -93,7 +90,7 @@ const (
 
 	// tempDirEnv is the variable that names the temp directory of the
 	// process.
-	tempDirEnv = "TMPDIR"
+	tempDirEnv = scanner.TempDirEnv
 )
 
 const usage = `Usage:
@@ -143,40 +140,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// serve runs the scanner until it gets SIGTERM or SIGINT, or until ctx
-// is done. It returns the exit code of the program.
+// serve configures Trivy and runs the scanner with the parsed flags.
 func serve(ctx context.Context, args []string, stderr io.Writer) int {
-	var (
-		listenAddr            string
-		dataDir               string
-		databaseRepositories  []string
-		javaIndexRepositories []string
-		databaseCheckInterval time.Duration
-		databaseMaxAge        time.Duration
-		scanConcurrency       int
-		logLevel              string
-	)
+	var common server.ServeFlags
+	var databaseRepositories, javaIndexRepositories []string
 
 	flags := flag.NewFlagSet(commandServe, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.StringVar(&listenAddr, "listen-addr", client.DefaultAddr,
-		"The address the API binds to. It has to be a loopback address: the API has no authentication.")
-	flags.StringVar(&dataDir, "data-dir", "/data",
-		"The directory of the scanner on the volume. The engine keeps its files in the trivy directory under it.")
+	common.Bind(flags,
+		"The directory of the scanner on the volume. The engine keeps its files in the trivy directory under it.",
+		"The time between two checks for a newer build of the databases.",
+		"The number of scans that run at once, each in a process of its own. Zero means the number of CPUs of the container.")
 	flags.StringSliceVar(&databaseRepositories, "database-repository", nil,
 		"An OCI repository of the vulnerability database, with its tag. Repeat the flag to name several, which are "+
 			"tried in their order. The default is Trivy's: mirror.gcr.io/aquasec/trivy-db:2, then ghcr.io/aquasecurity/trivy-db:2.")
 	flags.StringSliceVar(&javaIndexRepositories, "java-database-repository", nil,
 		"An OCI repository of the index of Java archives, with its tag. Repeat the flag to name several, which are "+
 			"tried in their order. The default is Trivy's: mirror.gcr.io/aquasec/trivy-java-db:1, then ghcr.io/aquasecurity/trivy-java-db:1.")
-	flags.DurationVar(&databaseCheckInterval, "database-check-interval", server.DefaultDatabaseCheckInterval,
-		"The time between two checks for a newer build of the databases.")
-	flags.DurationVar(&databaseMaxAge, "database-max-age", server.DefaultDatabaseMaxAge,
-		"The age of the vulnerability database, counted from when it was built, past which nothing is scanned with it.")
-	flags.IntVar(&scanConcurrency, "scan-concurrency", 0,
-		"The number of scans that run at once, each in a process of its own. Zero means the number of CPUs of the container.")
-	flags.StringVar(&logLevel, "log-level", "info",
-		"The log level: debug, info, warn or error.")
 	if err := flags.Parse(args); err != nil {
 		// The flag set has printed the flags for --help. It prints
 		// nothing for a flag that is not valid.
@@ -192,8 +172,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 
 	var level slog.Level
-	if err := level.UnmarshalText([]byte(logLevel)); err != nil {
-		_, _ = fmt.Fprintf(stderr, "--log-level %q is not a log level\n", logLevel)
+	if err := level.UnmarshalText([]byte(common.LogLevel)); err != nil {
+		_, _ = fmt.Fprintf(stderr, "--log-level %q is not a log level\n", common.LogLevel)
 		return int(scanner.ExitUsage)
 	}
 	log := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: level}))
@@ -207,13 +187,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 		return int(scanner.ExitUsage)
 	}
 
-	if err := runServer(ctx, log, server.Options{
-		Logger:                log,
-		Engine:                engine,
-		DatabaseCheckInterval: databaseCheckInterval,
-		DatabaseMaxAge:        databaseMaxAge,
-		ScanConcurrency:       scanConcurrency,
-	}, dataDir, listenAddr); err != nil {
+	if err := common.Run(ctx, engine, log, "version", VERSION, "trivy", engine.Info().Version); err != nil {
 		log.Error("scanner failed", "error", err)
 		return exitFailure
 	}
@@ -234,40 +208,6 @@ func flagError(err error) error {
 		name = "--java-database-repository"
 	}
 	return fmt.Errorf("%s: value %d is not a repository reference, such as registry.example.com/trivy-db:2", name, repository.position)
-}
-
-// runServer opens the store of the engine under dataDir, puts the temp
-// directory of the process on the volume, and serves the API of the
-// scanner on listenAddr until ctx is done or the process is told to end.
-func runServer(ctx context.Context, log *slog.Logger, serverOpts server.Options, dataDir, listenAddr string) error {
-	st, err := store.Open(dataDir, engineName)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-
-	// The root filesystem of the container is read-only, so the temp
-	// directory of the process is on the volume, where the store removes
-	// at the next start what a kill left behind. The scanner itself
-	// writes no temp file: a database is unpacked into its own
-	// directory. SQLite can write one when it reads the index of Java
-	// archives. The scan and check processes inherit the variable and
-	// write no temp file either.
-	if err := os.Setenv(tempDirEnv, st.TempDir()); err != nil {
-		return err
-	}
-
-	serverOpts.Store = st
-	srv, err := server.New(serverOpts)
-	if err != nil {
-		return err
-	}
-
-	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
-	defer stop()
-	log.Info("starting scanner", "version", VERSION, "trivy", serverOpts.Engine.Info().Version,
-		"fips140", fips140.Enabled(), "dataDir", st.Dir())
-	return srv.ListenAndServe(ctx, listenAddr)
 }
 
 // childFlags returns the flags of the scan and check-database commands.

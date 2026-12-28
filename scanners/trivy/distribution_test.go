@@ -143,14 +143,10 @@ func (d sbomDocument) write(t *testing.T) string {
 }
 
 // putRedHatMappings maps the repositories and NVRs to their CPE indices
-// in the test database, with a bolt handle of its own.
+// in one transaction in the test database.
 func putRedHatMappings(t *testing.T, dir string, repositories, nvrs map[string][]int) {
 	t.Helper()
-	db, err := bolt.Open(trivydb.Path(dir), 0o600, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = db.Update(func(tx *bolt.Tx) error {
+	updateDatabase(t, dir, func(tx *bolt.Tx) error {
 		config := trivydb.Config{}
 		for repo, indices := range repositories {
 			if err := config.PutRedHatRepositories(tx, repo, indices); err != nil {
@@ -164,31 +160,15 @@ func putRedHatMappings(t *testing.T, dir string, repositories, nvrs map[string][
 		}
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // putAdvisory adds an advisory for a package to a bucket of the test
-// database in dir, in the format of its source and with a bolt handle of its own.
+// database in dir, in the format of its source.
 func putAdvisory(t *testing.T, dir, bucketName, pkg, id string, advisory any) {
 	t.Helper()
-	db, err := bolt.Open(trivydb.Path(dir), 0o600, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = db.Update(func(tx *bolt.Tx) error {
+	updateDatabase(t, dir, func(tx *bolt.Tx) error {
 		return trivydb.Config{}.PutAdvisory(tx, []string{bucketName, pkg}, id, advisory)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // Packages of the three kinds of distributions, each older than the

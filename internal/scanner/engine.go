@@ -40,10 +40,11 @@ type Engine interface {
 	Database() Database
 }
 
-// EngineScan is what the scan of an SBOM by an engine gives.
+// EngineScan is what the scan of an SBOM by an engine gives. An engine
+// that scans in a child process can return it as JSON.
 type EngineScan struct {
 	// Findings holds what the scan found, in any order.
-	Findings []Finding
+	Findings []Finding `json:"findings"`
 
 	// UnsupportedOS names the distribution of the image, as its family
 	// and its release such as "gentoo 2.17", when the image has packages
@@ -53,7 +54,7 @@ type EngineScan struct {
 	// Grype also matches apk packages by CPE. UnsupportedOS is empty
 	// when the engine knows the distribution, and when the image has no
 	// packages of a distribution, as a static binary on scratch.
-	UnsupportedOS string
+	UnsupportedOS string `json:"unsupportedOS,omitempty"`
 }
 
 // imageKeyContext is the key of the image of a scan in a context.

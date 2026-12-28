@@ -59,7 +59,7 @@ func (c *command) credentials(ctx context.Context, opts options) ([]candidate, e
 	repository := opts.ref.Context()
 	var candidates []candidate
 
-	if opts.provider != providerGeneric {
+	if opts.provider != scanner.ProviderGeneric {
 		authenticator, err := c.cloudCredentials(ctx, opts.provider, repository.Name())
 		if err != nil {
 			return nil, failf(scanner.ExitCredentials, "failed to get the registry credentials of %s: %w", opts.provider, err)
@@ -347,6 +347,20 @@ func (c *command) keepSecret(config authn.AuthConfig) {
 	if values.Password != "" {
 		c.secrets = append(c.secrets, base64.StdEncoding.EncodeToString([]byte(values.Username+":"+values.Password)))
 	}
+}
+
+// Authenticator supplies only the credentials of the SBOM request to the
+// registry client. A request without credentials pulls anonymously.
+func Authenticator(credentials scanner.RegistryAuth) authn.Authenticator {
+	if credentials == (scanner.RegistryAuth{}) {
+		return authn.Anonymous
+	}
+	return authn.FromConfig(authn.AuthConfig{
+		Username:      credentials.Username,
+		Password:      credentials.Password,
+		IdentityToken: credentials.IdentityToken,
+		RegistryToken: credentials.RegistryToken,
+	})
 }
 
 // registryAuth turns a credential into the values that an engine takes.
