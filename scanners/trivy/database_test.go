@@ -34,7 +34,7 @@ func TestDatabase_Latest(t *testing.T) {
 	build := publishDatabase(t, registry, "trivy-db:2", metadataTime)
 	mirrorBuild := publishDatabase(t, registry, "mirror/trivy-db:2", metadataTime.Add(time.Hour))
 	indexBuild := publishJavaIndex(t, registry, metadataTime)
-	registry.push(t, "debian", debianImage(t, linuxAMD64))
+	image := registry.push(t, "debian", debianImage(t, linuxAMD64))
 	repository := func(name string) string { return registry.host + "/" + name }
 
 	tests := []struct {
@@ -71,10 +71,10 @@ func TestDatabase_Latest(t *testing.T) {
 			wantErr: "the layer of the artifact has the media type",
 		},
 		{
-			name:    "an image",
-			options: Options{JavaIndexRepositories: []string{repository("debian")}},
+			name:    "an image with two layers",
+			options: Options{JavaIndexRepositories: []string{image}},
 			java:    true,
-			wantErr: "no repository of the Java index answered",
+			wantErr: "the artifact has 2 layers and not one",
 		},
 	}
 	for _, tt := range tests {
@@ -435,9 +435,9 @@ func TestUnpackArchive(t *testing.T) {
 			wantErr: "the archive is not compressed with gzip",
 		},
 		{
-			name:    "compressed bytes that are no archive",
+			name:    "a compressed archive cut in half",
 			archive: func() []byte { all := archive(t, 0, database); return all[:len(all)/2] }(),
-			wantErr: "failed to",
+			wantErr: "unexpected EOF",
 		},
 	}
 	for _, tt := range tests {
@@ -630,17 +630,6 @@ func TestDatabase_Check(t *testing.T) {
 			g.Expect(built).To(Equal(metadataTime))
 		})
 	}
-}
-
-func TestDatabase_CheckContextCancelled(t *testing.T) {
-	g := NewWithT(t)
-	engine := newEngine(t, Options{})
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-
-	_, err := engine.Database().Check(cancelled, newDatabase(t))
-
-	g.Expect(err).To(MatchError(context.Canceled))
 }
 
 func TestJavaIndex_Check(t *testing.T) {

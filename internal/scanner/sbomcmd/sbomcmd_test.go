@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -38,6 +39,7 @@ import (
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/fake"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/server"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/store"
@@ -1393,18 +1395,26 @@ func TestExitCode(t *testing.T) {
 
 // The wait between two tries grows and ends with the context.
 func TestWait(t *testing.T) {
-	g := NewWithT(t)
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	for attempt := 1; attempt <= 12; attempt++ {
-		g.Expect(wait(cancelled, attempt)).To(MatchError(context.Canceled))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		g := NewWithT(t)
+		for i, seconds := range []time.Duration{1, 2, 4, 8, 16, 30, 30} {
+			start := time.Now()
+			g.Expect(wait(ctx, i+1)).To(Succeed())
+			g.Expect(time.Since(start)).To(Equal(seconds*time.Second), "attempt %d", i+1)
+		}
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		g.Expect(wait(cancelled, 1)).To(MatchError(context.Canceled))
+	})
 }
 
 func TestRetryable(t *testing.T) {
 	g := NewWithT(t)
 	g.Expect(retryable(errors.New("connection refused"))).To(BeTrue())
 	g.Expect(retryable(fmt.Errorf("open: %w", os.ErrNotExist))).To(BeFalse())
+	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests} {
+		g.Expect(retryable(&client.Error{StatusCode: status})).To(BeTrue(), "HTTP %d", status)
+	}
 }
 
 // A registry can repeat what it was sent in its error, and the error goes

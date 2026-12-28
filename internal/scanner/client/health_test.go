@@ -78,7 +78,7 @@ func TestHealth(t *testing.T) {
 			name:   "an address that is none",
 			args:   []string{"--addr", "not an address"},
 			code:   1,
-			stderr: "health: ",
+			stderr: `scanner URL "http://not an address" is not valid`,
 		},
 		{
 			name:   "a flag that the command does not have",

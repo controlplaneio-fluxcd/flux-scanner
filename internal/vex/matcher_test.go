@@ -1258,11 +1258,14 @@ func TestMatcher_Match_Concurrent(t *testing.T) {
 	results := make([]bool, 16)
 	for i := range results {
 		wg.Go(func() {
+			results[i] = true
 			for range 100 {
 				sqlite := m.Match(valkeyImage, newFinding(testCVE, sqliteGrype))
 				stdlib := m.Match(valkeyImage, newFinding("GO-2026-7052", stdlibTrivy, "CVE-2026-97047"))
 				other := m.Match(valkeyImage, newFinding("CVE-2026-11111", stdlibTrivy))
-				results[i] = sqlite != nil && stdlib != nil && other == nil
+				if sqlite == nil || stdlib == nil || other != nil {
+					results[i] = false
+				}
 			}
 		})
 	}

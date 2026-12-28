@@ -15,6 +15,8 @@ func TestParseImageName(t *testing.T) {
 	d := "sha256:" + hex
 	sha384 := "sha384:" + hex + hex[:32]
 	sha512 := "sha512:" + hex + hex
+	longRepository := strings.Repeat("a", 255)
+	longRegistry := strings.Repeat("a.", 126) + "com"
 
 	tests := []struct {
 		name string
@@ -121,6 +123,11 @@ func TestParseImageName(t *testing.T) {
 			want: ImageName{Registry: "registry:5000", Repository: "app", Tag: "v1"},
 		},
 		{
+			name: "a registry by IPv4 address",
+			ref:  "10.0.0.1:5000/app@" + d,
+			want: ImageName{Registry: "10.0.0.1:5000", Repository: "app", Digest: d},
+		},
+		{
 			name: "a registry by IPv6 address",
 			ref:  "[FD00::1]:5000/app@" + d,
 			want: ImageName{Registry: "[fd00::1]:5000", Repository: "app", Digest: d},
@@ -129,6 +136,21 @@ func TestParseImageName(t *testing.T) {
 			name: "a registry with a port and a long path",
 			ref:  "registry.example.com:5000/mirror/docker.io/valkey/valkey:8.1",
 			want: ImageName{Registry: "registry.example.com:5000", Repository: "mirror/docker.io/valkey/valkey", Tag: "8.1"},
+		},
+		{
+			name: "the separators of a repository",
+			ref:  "quay.io/a.b/c_d/e__f/g--h@" + d,
+			want: ImageName{Registry: "quay.io", Repository: "a.b/c_d/e__f/g--h", Digest: d},
+		},
+		{
+			name: "a 255-byte repository",
+			ref:  "ghcr.io/" + longRepository + "@" + d,
+			want: ImageName{Registry: "ghcr.io", Repository: longRepository, Digest: d},
+		},
+		{
+			name: "a 255-byte registry",
+			ref:  longRegistry + "/app@" + d,
+			want: ImageName{Registry: longRegistry, Repository: "app", Digest: d},
 		},
 		{
 			name: "a sha384 digest",

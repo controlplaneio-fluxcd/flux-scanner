@@ -1353,17 +1353,22 @@ func TestSBOMJobs_SetImages_Many(t *testing.T) {
 
 	jobs := NewSBOMJobs(testClient, testClient, nil, nil, testJobOptions("flux-system"))
 	obj := types.NamespacedName{Namespace: "apps", Name: fluxcdv1.VulnerabilityScanName}
+	jobs.SetImages(obj, first)
+	for _, image := range first {
+		jobs.request(image.Key, image.Reference)
+	}
+	g.Expect(len(jobs.queue)).To(Equal(count))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		// The same images, then all other images, then none.
-		jobs.SetImages(obj, first)
 		jobs.SetImages(obj, first)
 		jobs.SetImages(obj, second)
 		jobs.SetImages(obj, nil)
 	}()
 	g.Eventually(done, 20*time.Second).Should(BeClosed())
 
+	g.Expect(jobs.queue).To(BeEmpty())
 	g.Expect(jobs.objects).To(BeEmpty())
 	g.Expect(jobs.Objects(first[0].Key)).To(BeEmpty())
 	g.Expect(jobs.Objects(second[0].Key)).To(BeEmpty())

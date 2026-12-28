@@ -1456,8 +1456,9 @@ func TestServer_ScanConcurrency(t *testing.T) {
 	// Two scans hold the two slots. The six others wait for one.
 	<-entered
 	<-entered
-	_, err := s.Client.Findings(ctx, keys[0])
-	if err != nil {
+	for _, key := range keys {
+		_, err := s.Client.Findings(ctx, key)
+		g.Expect(err).To(HaveOccurred())
 		g.Expect(err).To(apiError(http.StatusConflict, scanner.ReasonScanPending))
 	}
 	release()

@@ -19,7 +19,9 @@ import (
 
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
+	"github.com/aquasecurity/trivy/pkg/flag"
 	"github.com/aquasecurity/trivy/pkg/types"
+	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	. "github.com/onsi/gomega"
@@ -369,10 +371,8 @@ func TestSBOMOption(t *testing.T) {
 
 	option := sbomOption()
 
-	// The default of the --license-confidence-level flag of the trivy
-	// program (pkg/flag/license_flags.go).
-	g.Expect(option.LicenseScannerOption.ClassifierConfidenceLevel).To(Equal(0.9))
-	g.Expect(option.Parallel).To(Equal(5))
+	g.Expect(option.LicenseScannerOption.ClassifierConfidenceLevel).To(Equal(flag.LicenseConfidenceLevel.Default))
+	g.Expect(option.Parallel).To(Equal(flag.ParallelFlag.Default))
 	g.Expect(option.FileChecksum).To(BeTrue())
 	g.Expect(option.DetectionPriority).To(Equal(ftypes.PriorityPrecise))
 	g.Expect(option.DisabledAnalyzers).To(Equal(disabledAnalyzers()))
@@ -712,12 +712,12 @@ func TestAuthenticator(t *testing.T) {
 	tests := []struct {
 		name string
 		auth scanner.RegistryAuth
-		want string
+		want authn.AuthConfig
 	}{
 		{name: "none"},
-		{name: "user and password", auth: scanner.RegistryAuth{Username: "u", Password: "p"}, want: "u:p"},
-		{name: "identity token", auth: scanner.RegistryAuth{IdentityToken: "identity"}, want: "identity"},
-		{name: "registry token", auth: scanner.RegistryAuth{RegistryToken: "registry"}, want: "registry"},
+		{name: "user and password", auth: scanner.RegistryAuth{Username: "u", Password: "p"}, want: authn.AuthConfig{Username: "u", Password: "p"}},
+		{name: "identity token", auth: scanner.RegistryAuth{IdentityToken: "identity"}, want: authn.AuthConfig{IdentityToken: "identity"}},
+		{name: "registry token", auth: scanner.RegistryAuth{RegistryToken: "registry"}, want: authn.AuthConfig{RegistryToken: "registry"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -726,11 +726,7 @@ func TestAuthenticator(t *testing.T) {
 			config, err := authenticator(tt.auth).Authorization()
 
 			g.Expect(err).ToNot(HaveOccurred())
-			got := config.IdentityToken + config.RegistryToken
-			if config.Username != "" {
-				got = config.Username + ":" + config.Password
-			}
-			g.Expect(got).To(Equal(tt.want))
+			g.Expect(config).To(HaveValue(Equal(tt.want)))
 		})
 	}
 }

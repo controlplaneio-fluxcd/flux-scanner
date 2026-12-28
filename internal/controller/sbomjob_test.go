@@ -201,8 +201,8 @@ func Test_parseImageKey(t *testing.T) {
 		},
 		{
 			name:    "a digest that cannot be a path",
-			text:    "sha256:../../etc/linux/arm64",
-			wantErr: "is not written as digest/os/arch",
+			text:    "sha256:../linux/arm64",
+			wantErr: "is not valid",
 		},
 		{
 			name:    "a platform that cannot be a path",

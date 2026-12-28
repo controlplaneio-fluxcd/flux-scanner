@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -531,12 +532,8 @@ func TestScan_Errors(t *testing.T) {
 	if err := os.Remove(trivydb.Path(noFile)); err != nil {
 		t.Fatal(err)
 	}
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-
 	tests := []struct {
 		name     string
-		ctx      context.Context
 		options  Options
 		sbom     string
 		database string
@@ -628,23 +625,13 @@ func TestScan_Errors(t *testing.T) {
 			database: database,
 			wantErr:  "the output of the process is over the limit of 64 bytes",
 		},
-		{
-			name:     "a context that has ended",
-			ctx:      cancelled,
-			sbom:     sbom,
-			database: database,
-			wantErr:  "context canceled",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			engine := newEngine(t, tt.options)
-			if tt.ctx == nil {
-				tt.ctx = ctx
-			}
 
-			scanned, err := engine.Scan(tt.ctx, tt.sbom, tt.database)
+			scanned, err := engine.Scan(ctx, tt.sbom, tt.database)
 
 			g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)))
 			g.Expect(errors.Is(err, scanner.ErrInvalidSBOM)).To(Equal(tt.invalid))
@@ -657,7 +644,7 @@ func TestScan_Errors(t *testing.T) {
 
 			// The scan command, run in the test process, ends the same
 			// way. None of these cases gets as far as opening a database.
-			if tt.options.MaxScanOutput == 0 && tt.ctx == ctx {
+			if tt.options.MaxScanOutput == 0 {
 				restoreProcess(t)
 				var stdout, stderr bytes.Buffer
 				code := run(ctx, []string{commandScan, "--" + flagDatabaseDir, tt.database, "--" + flagSBOM, tt.sbom}, &stdout, &stderr)
@@ -669,6 +656,50 @@ func TestScan_Errors(t *testing.T) {
 				g.Expect(stderr.String()).To(ContainSubstring(tt.wantErr))
 				g.Expect(stdout.String()).To(BeEmpty())
 			}
+		})
+	}
+}
+
+func TestEngine_ChildCancellation(t *testing.T) {
+	engine := newEngine(t, Options{})
+	sbom := newSBOMDocument(t, ftypes.OS{Family: ftypes.Alpine, Name: "3.20.3"}, apkPackage).write(t)
+	tests := []struct {
+		name string
+		run  func(context.Context, string) error
+	}{
+		{"scan", func(ctx context.Context, dir string) error {
+			_, err := engine.Scan(ctx, sbom, dir)
+			return err
+		}},
+		{"check-database", func(ctx context.Context, dir string) error {
+			_, err := engine.Database().Check(ctx, dir)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			dir := t.TempDir()
+			path := metadata.Path(dir)
+			g.Expect(syscall.Mkfifo(path, 0o600)).To(Succeed())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- tt.run(ctx, dir) }()
+
+			// A nonblocking writer opens only once the child is reading
+			// metadata. Keep it open so the read cannot finish on its own.
+			var writer *os.File
+			g.Eventually(func() error {
+				var err error
+				writer, err = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+				return err
+			}, 5*time.Second).Should(Succeed())
+			defer writer.Close()
+			cancel()
+			g.Eventually(done, 5*time.Second).Should(Receive(MatchError(context.Canceled)))
+			_, err := writer.WriteString("{}")
+			g.Expect(err).To(MatchError(syscall.EPIPE))
 		})
 	}
 }

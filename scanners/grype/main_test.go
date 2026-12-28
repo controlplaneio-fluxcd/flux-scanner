@@ -301,9 +301,9 @@ func TestRun_ServeFails(t *testing.T) {
 			wantStderr: "scanner failed",
 		},
 		{
-			name:       "interval that is no time",
+			name:       "a negative database check interval",
 			args:       []string{"--data-dir", t.TempDir(), "--database-check-interval", "-1h"},
-			wantStderr: "scanner failed",
+			wantStderr: "is negative",
 		},
 	}
 	for _, tt := range tests {
