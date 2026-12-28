@@ -38,7 +38,7 @@ spec:
                    - linux
       containers:
       - name: manager
-        image: flux-scanner:latest
+        image: flux-scanner:devel
         imagePullPolicy: IfNotPresent
         args:
         - --storage-path=/data
@@ -113,7 +113,7 @@ spec:
       # which asks the API for its status and gives up after 3 seconds. The
       # program is at /scanner in the image of every engine.
       - name: scanner
-        image: scanner.invalid/flux-scanner-engine:latest
+        image: scanner.invalid/flux-scanner-engine:devel
         imagePullPolicy: IfNotPresent
         args:
         - serve
