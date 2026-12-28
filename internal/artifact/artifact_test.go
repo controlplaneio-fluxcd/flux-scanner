@@ -1838,6 +1838,8 @@ func TestWrite_Registries(t *testing.T) {
 		{name: "an IPv4 address with a port", registry: "10.0.0.1:5000"},
 		{name: "an IPv6 address with a port", registry: "[FD00::1]:5000", want: "[fd00::1]:5000"},
 		{name: "the old name of Docker Hub", registry: "index.docker.io", want: "docker.io"},
+		{name: "the registry of Docker Hub", registry: "registry-1.docker.io", want: "docker.io"},
+		{name: "the registry of Docker Hub in upper case", registry: "Registry-1.Docker.IO", want: "docker.io"},
 		{name: "the longest host name", registry: strings.Repeat("a.", 126) + "com"},
 	}
 

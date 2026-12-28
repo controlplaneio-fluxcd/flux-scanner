@@ -15,11 +15,14 @@ import (
 	"github.com/fluxcd/pkg/runtime/pprof"
 	"github.com/fluxcd/pkg/runtime/probes"
 	flag "github.com/spf13/pflag"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 	ctrl "sigs.k8s.io/controller-runtime"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcfg "sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -107,6 +110,20 @@ func main() {
 			MaxConcurrentReconciles: concurrent,
 			RecoverPanic:            new(true),
 		},
+		Cache: ctrlcache.Options{
+			ByObject: map[ctrlclient.Object]ctrlcache.ByObject{
+				// The pods and the nodes of the whole cluster are watched,
+				// to know the images that run in the scanned namespaces and
+				// their platform. They are trimmed to what the controller
+				// reads of them.
+				&corev1.Pod{}: {
+					Transform: controller.TransformPod,
+				},
+				&corev1.Node{}: {
+					Transform: controller.TransformNode,
+				},
+			},
+		},
 	})
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
@@ -115,10 +132,11 @@ func main() {
 
 	if err = (&controller.VulnerabilityScanReconciler{
 		Client:        mgr.GetClient(),
+		APIReader:     mgr.GetAPIReader(),
 		Scheme:        mgr.GetScheme(),
 		StatusManager: controllerName,
 		EventRecorder: mgr.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events
-	}).SetupWithManager(mgr,
+	}).SetupWithManager(ctx, mgr,
 		controller.VulnerabilityScanReconcilerOptions{
 			RateLimiter: runtimeCtrl.GetRateLimiter(rateLimiterOptions),
 		}); err != nil {

@@ -122,6 +122,122 @@ func TestFinalizeObjectStatus(t *testing.T) {
 	}
 }
 
+func TestCheckSpec(t *testing.T) {
+	// badProduct is a product whose package URL the CRD accepts
+	// and the matcher refuses.
+	badProduct := func(name string) fluxcdv1.VEXProduct {
+		return fluxcdv1.VEXProduct{ID: "pkg:oci/" + name + "?repository_url="}
+	}
+	statement := func(products ...fluxcdv1.VEXProduct) fluxcdv1.VEXStatement {
+		return fluxcdv1.VEXStatement{
+			Vulnerability: fluxcdv1.VEXVulnerability{Name: "CVE-2026-119586"},
+			Products:      products,
+			Status:        fluxcdv1.VEXStatusFixed,
+		}
+	}
+
+	tests := []struct {
+		name string
+		spec fluxcdv1.VulnerabilityScanSpec
+		// wantSelector is the selector of the pods, as a string.
+		wantSelector string
+		// wantErr is the whole text of the error.
+		wantErr string
+	}{
+		{
+			name:         "an empty spec selects every pod",
+			wantSelector: "",
+		},
+		{
+			name:         "an empty selector selects every pod",
+			spec:         fluxcdv1.VulnerabilityScanSpec{PodSelector: &metav1.LabelSelector{}},
+			wantSelector: "",
+		},
+		{
+			name: "labels, expressions and statements",
+			spec: fluxcdv1.VulnerabilityScanSpec{
+				PodSelector: &metav1.LabelSelector{
+					MatchLabels: map[string]string{"app": "cache"},
+					MatchExpressions: []metav1.LabelSelectorRequirement{
+						{Key: "tier", Operator: metav1.LabelSelectorOpExists},
+					},
+				},
+				VEX: []fluxcdv1.VEXStatement{
+					statement(fluxcdv1.VEXProduct{ID: "pkg:oci/valkey?repository_url=docker.io/valkey/valkey"}),
+				},
+			},
+			wantSelector: "app=cache,tier",
+		},
+		{
+			name: "an operator that is not known",
+			spec: fluxcdv1.VulnerabilityScanSpec{
+				PodSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "app", Operator: "Matches", Values: []string{"cache"}}},
+				},
+			},
+			wantErr: `spec.podSelector: "Matches" is not a valid label selector operator`,
+		},
+		{
+			name: "an operator without its values",
+			spec: fluxcdv1.VulnerabilityScanSpec{
+				PodSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "app", Operator: metav1.LabelSelectorOpIn}},
+				},
+			},
+			wantErr: "spec.podSelector: values: Invalid value: null: for 'in', 'notin' operators, values set can't be empty",
+		},
+		{
+			name: "a package URL that cannot be matched",
+			spec: fluxcdv1.VulnerabilityScanSpec{
+				VEX: []fluxcdv1.VEXStatement{
+					statement(fluxcdv1.VEXProduct{ID: "pkg:deb/debian/libsqlite3-0"}),
+					statement(fluxcdv1.VEXProduct{ID: "pkg:deb/debian/perl-base"}, badProduct("valkey")),
+				},
+			},
+			wantErr: `spec.vex[1].products[1].@id: "pkg:oci/valkey?repository_url=" has a qualifier without a value`,
+		},
+		{
+			name: "the selector and the statements",
+			spec: fluxcdv1.VulnerabilityScanSpec{
+				PodSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "app", Operator: "Matches"}},
+				},
+				VEX: []fluxcdv1.VEXStatement{statement(badProduct("valkey"))},
+			},
+			wantErr: `spec.podSelector: "Matches" is not a valid label selector operator; ` +
+				`spec.vex[0].products[0].@id: "pkg:oci/valkey?repository_url=" has a qualifier without a value`,
+		},
+		{
+			name: "more errors than a message holds",
+			spec: fluxcdv1.VulnerabilityScanSpec{
+				VEX: []fluxcdv1.VEXStatement{
+					statement(badProduct("a"), badProduct("b")),
+					statement(badProduct("c"), badProduct("d"), badProduct("e")),
+				},
+			},
+			wantErr: `spec.vex[0].products[0].@id: "pkg:oci/a?repository_url=" has a qualifier without a value; ` +
+				`spec.vex[0].products[1].@id: "pkg:oci/b?repository_url=" has a qualifier without a value; ` +
+				`spec.vex[1].products[0].@id: "pkg:oci/c?repository_url=" has a qualifier without a value; ` +
+				`and 2 more`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			selector, err := checkSpec(&fluxcdv1.VulnerabilityScan{Spec: tt.spec})
+			if tt.wantErr != "" {
+				g.Expect(err).To(MatchError(tt.wantErr))
+				g.Expect(selector).To(BeNil())
+				return
+			}
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(selector.String()).To(Equal(tt.wantSelector))
+		})
+	}
+}
+
 func TestRequeueAfter(t *testing.T) {
 	tests := []struct {
 		name        string

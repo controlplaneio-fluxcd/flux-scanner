@@ -4,16 +4,12 @@
 package artifact
 
 import (
-	// The reference package accepts a digest only when its hash is linked
-	// into the program, so the two that get a file are linked here.
-	_ "crypto/sha256"
-	_ "crypto/sha512"
 	"errors"
 	"path"
 	"regexp"
 	"strings"
 
-	"github.com/distribution/reference"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
 
 const (
@@ -25,10 +21,6 @@ const (
 	// digestFileLength is the number of hex characters
 	// of the digest in the name of a file.
 	digestFileLength = 12
-
-	// dockerHubLegacy is the old name of Docker Hub,
-	// which the reference package writes as docker.io.
-	dockerHubLegacy = "index.docker.io"
 )
 
 var (
@@ -68,21 +60,19 @@ func (n imageName) String() string {
 	return n.registry + "/" + n.repository + "@" + n.digest
 }
 
-// parseImageName reads an image reference with the grammar of the container
-// runtimes and returns the name of the image, or the reason why it has none.
+// parseImageName returns the name under which an image gets a file,
+// or the reason why it has none.
 //
-// The reference must have a digest. A tag is ignored. A reference without a
-// registry is one of Docker Hub, and an official image of Docker Hub is under
-// library: busybox is docker.io/library/busybox. A digest on its own and a
-// reference with a scheme are not image names.
+// The reference is read by scanner.ParseImageName, as everywhere: a tag is
+// ignored, a reference without a registry is one of Docker Hub, the names of
+// Docker Hub are one registry and the registry is lower-cased. A digest on
+// its own and a reference with a scheme are not image names. A reference
+// whose name in lower case would be the one of another image, such as
+// Team/app, gets no name.
 //
-// The registry is lower-cased, as host names do not depend on the letter
-// case, and the name is read a second time in that spelling, so that the
-// rules of Docker Hub apply to it too: Docker.IO/busybox is the same image
-// as busybox. The second reading must leave the registry where it is. It
-// does not for a first segment that is a registry by its upper-case letter
-// only, such as Team in Team/app: team/app is an image of Docker Hub. Such
-// a reference gets no name, since its name would be the one of another image.
+// On top of that, the reference must have a digest of one of the two
+// algorithms that get a file, and its registry and its repository must each
+// fit a file name.
 //
 // The reference comes from a pod and is not trusted. What the grammar of
 // the reference package (v0.6.0, regexp.go) guarantees about a name it
@@ -103,37 +93,27 @@ func (n imageName) String() string {
 // The package does not rely on that alone: safeSegments checks the segments
 // of the name again, and the files are created through an os.Root.
 func parseImageName(ref string) (imageName, error) {
-	if digestRegexp.MatchString(ref) {
-		return imageName{}, errBadReference
-	}
-
-	named, err := reference.ParseNormalizedNamed(ref)
-	if err != nil {
+	parsed, err := scanner.ParseImageName(ref)
+	switch {
+	case errors.Is(err, scanner.ErrImageName):
+		return imageName{}, errBadName
+	case err != nil:
 		if _, digest, found := strings.Cut(ref, "@"); found && !digestRegexp.MatchString(digest) {
 			return imageName{}, errBadDigest
 		}
 		return imageName{}, errBadReference
 	}
-	digested, ok := named.(reference.Digested)
-	if !ok {
+	if parsed.Digest == "" {
 		return imageName{}, errNoDigest
 	}
-	digest := digested.Digest().String()
-	if !digestRegexp.MatchString(digest) {
+	if !digestRegexp.MatchString(parsed.Digest) {
 		return imageName{}, errBadDigest
 	}
 
-	lower := strings.ToLower(reference.Domain(named))
-	again, err := reference.ParseNormalizedNamed(lower + "/" + reference.Path(named))
-	if err != nil || (reference.Domain(again) != lower && lower != dockerHubLegacy) {
+	if len(parsed.Registry) > maxNameLength || len(parsed.Repository) > maxNameLength || !safeSegments(parsed.Name()) {
 		return imageName{}, errBadName
 	}
-	registry, repository := reference.Domain(again), reference.Path(again)
-
-	if len(registry) > maxNameLength || len(repository) > maxNameLength || !safeSegments(registry+"/"+repository) {
-		return imageName{}, errBadName
-	}
-	return imageName{registry: registry, repository: repository, digest: digest}, nil
+	return imageName{registry: parsed.Registry, repository: parsed.Repository, digest: parsed.Digest}, nil
 }
 
 // safeSegments says whether every segment of a name can be a directory
