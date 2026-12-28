@@ -1,0 +1,350 @@
+// Copyright 2026 Stefan Prodan.
+// SPDX-License-Identifier: AGPL-3.0
+
+package sbomcmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/fluxcd/pkg/auth"
+	authutils "github.com/fluxcd/pkg/auth/utils"
+	"github.com/google/go-containerregistry/pkg/authn"
+	kauth "github.com/google/go-containerregistry/pkg/authn/kubernetes"
+	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
+)
+
+// userAgent is what the command calls itself to a registry.
+const userAgent = "flux-scanner"
+
+// candidate is one credential that may open the registry of the image.
+type candidate struct {
+	// source says where the credential comes from, for an error.
+	source string
+
+	authenticator authn.Authenticator
+}
+
+// cloudCredentials returns the credentials that a cloud provider gives
+// the identity of the pod for a repository, through the Flux libraries.
+// It returns nil when the repository is not in a registry of the
+// provider, such as a public image in a cluster on that cloud. The cloud
+// is asked when the credentials are first used.
+func cloudCredentials(ctx context.Context, provider, repository string) (authn.Authenticator, error) {
+	registry, err := authutils.ProviderByName[auth.ArtifactRegistryCredentialsProvider](provider)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := registry.ParseArtifactRepository(repository); err != nil {
+		return nil, nil
+	}
+	return authutils.GetArtifactRegistryCredentials(ctx, provider, repository)
+}
+
+// credentials returns the credentials to try on the registry of the
+// image, in their order: the one of the cloud, then the mounted pull
+// secrets that match the image in the order of their names, then none.
+func (c *command) credentials(ctx context.Context, opts options) ([]candidate, error) {
+	repository := opts.ref.Context()
+	var candidates []candidate
+
+	if opts.provider != providerGeneric {
+		authenticator, err := c.cloudCredentials(ctx, opts.provider, repository.Name())
+		if err != nil {
+			return nil, failf(scanner.ExitCredentials, "failed to get the registry credentials of %s: %w", opts.provider, err)
+		}
+		if authenticator != nil {
+			candidates = append(candidates, candidate{source: "the identity of " + opts.provider, authenticator: authenticator})
+		}
+	}
+
+	if opts.pullSecretsDir != "" {
+		secrets, err := readPullSecrets(opts.pullSecretsDir)
+		if err != nil {
+			return nil, failf(scanner.ExitCredentials, "%w", err)
+		}
+		for _, secret := range secrets {
+			// One keychain per secret: a keychain of several gives the
+			// first credential that matches and no other.
+			keychain, err := kauth.NewFromPullSecrets(ctx, []corev1.Secret{secret})
+			if err != nil {
+				return nil, failf(scanner.ExitCredentials, "pull secret %s cannot be read: %w", secret.Name, err)
+			}
+			authenticator, err := keychain.Resolve(repository)
+			if err != nil {
+				return nil, failf(scanner.ExitCredentials, "pull secret %s cannot be read: %w", secret.Name, err)
+			}
+			if authenticator != authn.Anonymous {
+				candidates = append(candidates, candidate{source: "pull secret " + secret.Name, authenticator: authenticator})
+			}
+		}
+	}
+
+	return append(candidates, candidate{source: "no credentials", authenticator: authn.Anonymous}), nil
+}
+
+// readPullSecrets reads the pull secrets that are mounted under dir, one
+// directory per secret, in the order of their names.
+func readPullSecrets(dir string) ([]corev1.Secret, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the pull secrets: %w", err)
+	}
+	var secrets []corev1.Secret
+	for _, entry := range entries {
+		// The kubelet keeps the versions of a mounted volume in
+		// directories that start with two dots.
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(dir, entry.Name()))
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		secret, err := readPullSecret(dir, entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		secrets = append(secrets, secret)
+	}
+	return secrets, nil
+}
+
+// readPullSecret reads one mounted pull secret, of either type.
+func readPullSecret(dir, secretName string) (corev1.Secret, error) {
+	for key, secretType := range map[string]corev1.SecretType{
+		corev1.DockerConfigJsonKey: corev1.SecretTypeDockerConfigJson,
+		corev1.DockerConfigKey:     corev1.SecretTypeDockercfg,
+	} {
+		data, err := os.ReadFile(filepath.Join(dir, secretName, key))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return corev1.Secret{}, fmt.Errorf("pull secret %s cannot be read: %w", secretName, err)
+		}
+		secret := corev1.Secret{Type: secretType, Data: map[string][]byte{key: data}}
+		secret.Name = secretName
+		return secret, nil
+	}
+	return corev1.Secret{}, fmt.Errorf("pull secret %s has no %s and no %s file",
+		secretName, corev1.DockerConfigJsonKey, corev1.DockerConfigKey)
+}
+
+// manifest is what the command learns from the manifest of the image
+// before it pulls anything.
+type manifest struct {
+	// auth is the credential that the registry accepted.
+	auth scanner.RegistryAuth
+
+	// layersSize is the compressed size of the layers of the image for
+	// the platform, in bytes.
+	layersSize int64
+}
+
+// readManifest reads the manifest of the image with each credential in
+// turn, until the registry accepts one.
+func (c *command) readManifest(ctx context.Context, opts options, candidates []candidate) (*manifest, error) {
+	var refused []string
+	for _, candidate := range candidates {
+		config, err := authn.Authorization(ctx, candidate.authenticator)
+		if err != nil {
+			return nil, failf(scanner.ExitCredentials, "failed to get the registry credentials from %s: %w", candidate.source, err)
+		}
+		c.keepSecret(*config)
+		options := append([]remote.Option{
+			remote.WithContext(ctx),
+			remote.WithUserAgent(userAgent),
+			remote.WithAuth(authn.FromConfig(*config)),
+		}, c.remoteOptions...)
+
+		size, err := layersSize(opts.ref, opts.platform, options)
+		if status := statusCode(err); status == http.StatusUnauthorized || status == http.StatusForbidden {
+			refused = append(refused, fmt.Sprintf("with %s: %v", candidate.source, err))
+			continue
+		}
+		if err != nil {
+			return nil, registryFailure(opts, err)
+		}
+		return &manifest{auth: registryAuth(*config), layersSize: size}, nil
+	}
+	return nil, failf(scanner.ExitRegistryUnauthorized, "the registry refused access to %s: %s",
+		opts.image, strings.Join(refused, "; "))
+}
+
+var (
+	// errNoPlatform says that an index has no manifest for a platform.
+	errNoPlatform = errors.New("no manifest for the platform")
+
+	// errImpossibleSizes says that the sizes of a manifest are negative
+	// or add up to more than a number can hold.
+	errImpossibleSizes = errors.New("the manifest of the image has sizes that cannot be true")
+
+	// errIndexTooDeep says that an index holds indexes that hold
+	// indexes, further down than any image is published.
+	errIndexTooDeep = errors.New("the index of the image holds indexes more than three levels deep")
+)
+
+// maxIndexDepth is the number of indexes that can be inside each other.
+const maxIndexDepth = 3
+
+// layersSize returns the compressed size of the layers of an image for a
+// platform. When an index has several manifests for the platform, which
+// differ in their variant, it returns the size of the largest.
+func layersSize(ref name.Digest, platform scanner.Platform, options []remote.Option) (int64, error) {
+	descriptor, err := remote.Get(ref, options...)
+	if err != nil {
+		return 0, err
+	}
+	if !descriptor.MediaType.IsIndex() {
+		return manifestLayersSize(descriptor.Manifest)
+	}
+	size, found, err := indexLayersSize(ref, descriptor.Manifest, platform, options, 1)
+	if err != nil {
+		return 0, err
+	}
+	if !found {
+		return 0, errNoPlatform
+	}
+	return size, nil
+}
+
+// indexLayersSize returns the size of the layers of the largest image for
+// a platform that an index lists, and whether it lists one. An entry is
+// read as what its media type says it is, in the index and then in the
+// answer of the registry: an index in the index is searched too, down to
+// maxIndexDepth, and an entry that is neither an index nor an image, such
+// as an attestation, is not an image to pull.
+func indexLayersSize(ref name.Digest, raw []byte, platform scanner.Platform, options []remote.Option, depth int) (int64, bool, error) {
+	if depth > maxIndexDepth {
+		return 0, false, errIndexTooDeep
+	}
+	index, err := v1.ParseIndexManifest(bytes.NewReader(raw))
+	if err != nil {
+		return 0, false, fmt.Errorf("the index of the image cannot be read: %w", err)
+	}
+	var largest int64
+	found := false
+	for _, entry := range index.Manifests {
+		switch {
+		case entry.MediaType.IsIndex() && entry.Platform == nil:
+			// An index is searched unless it says it is of another platform.
+		case entry.Platform == nil || entry.Platform.OS != platform.OS || entry.Platform.Architecture != platform.Arch:
+			continue
+		case !entry.MediaType.IsIndex() && !entry.MediaType.IsImage():
+			continue
+		}
+		child, err := remote.Get(ref.Context().Digest(entry.Digest.String()), options...)
+		if err != nil {
+			return 0, false, err
+		}
+		// What the registry serves decides, as it does for a pull: an
+		// entry that is listed as an image and served as an index would
+		// be read as an image without layers.
+		var size int64
+		has := true
+		switch {
+		case child.MediaType.IsIndex():
+			size, has, err = indexLayersSize(ref, child.Manifest, platform, options, depth+1)
+		case child.MediaType.IsImage():
+			size, err = manifestLayersSize(child.Manifest)
+		default:
+			continue
+		}
+		if err != nil {
+			return 0, false, err
+		}
+		if has {
+			largest = max(largest, size)
+			found = true
+		}
+	}
+	return largest, found, nil
+}
+
+// manifestLayersSize returns the sum of the sizes of the layers that a
+// manifest lists. It refuses sizes that are negative, and sizes whose sum
+// or whose product with tempFactor is more than a number can hold: they
+// would pass for a small image.
+func manifestLayersSize(raw []byte) (int64, error) {
+	parsed, err := v1.ParseManifest(bytes.NewReader(raw))
+	if err != nil {
+		return 0, fmt.Errorf("the manifest of the image cannot be read: %w", err)
+	}
+	var size int64
+	for _, layer := range parsed.Layers {
+		if layer.Size < 0 || layer.Size > math.MaxInt64/tempFactor-size {
+			return 0, errImpossibleSizes
+		}
+		size += layer.Size
+	}
+	return size, nil
+}
+
+// statusCode returns the HTTP status of an error of the registry, and
+// zero for any other error.
+func statusCode(err error) int {
+	var registryErr *transport.Error
+	if errors.As(err, &registryErr) {
+		return registryErr.StatusCode
+	}
+	return 0
+}
+
+// registryFailure gives an error of the manifest read its exit code.
+func registryFailure(opts options, err error) error {
+	switch status := statusCode(err); {
+	case errors.Is(err, errNoPlatform):
+		return failf(scanner.ExitNoSuchPlatform, "%s has no manifest for %s", opts.image, opts.platform)
+	case errors.Is(err, errImpossibleSizes), errors.Is(err, errIndexTooDeep):
+		return failf(scanner.ExitRegistryError, "%w", err)
+	case status == http.StatusNotFound:
+		return failf(scanner.ExitImageNotFound, "the registry does not have %s: %w", opts.image, err)
+	case status == http.StatusTooManyRequests:
+		return failf(scanner.ExitRegistryRateLimited, "the registry limits the rate of requests: %w", err)
+	default:
+		return failf(scanner.ExitRegistryError, "failed to read the manifest of %s: %w", opts.image, err)
+	}
+}
+
+// keepSecret records the values of a credential that is about to be sent
+// to the registry, in every form it is sent in, so that no message of the
+// command repeats them.
+func (c *command) keepSecret(config authn.AuthConfig) {
+	values := registryAuth(config)
+	c.secrets = append(c.secrets, values.Password, values.IdentityToken, values.RegistryToken, config.Auth)
+	if values.Password != "" {
+		c.secrets = append(c.secrets, base64.StdEncoding.EncodeToString([]byte(values.Username+":"+values.Password)))
+	}
+}
+
+// registryAuth turns a credential into the values that an engine takes.
+func registryAuth(config authn.AuthConfig) scanner.RegistryAuth {
+	registryAuth := scanner.RegistryAuth{
+		Username:      config.Username,
+		Password:      config.Password,
+		IdentityToken: config.IdentityToken,
+		RegistryToken: config.RegistryToken,
+	}
+	// A Docker config file can hold the two as one value.
+	if registryAuth.Username == "" && config.Auth != "" {
+		if decoded, err := base64.StdEncoding.DecodeString(config.Auth); err == nil {
+			registryAuth.Username, registryAuth.Password, _ = strings.Cut(string(decoded), ":")
+		}
+	}
+	return registryAuth
+}
