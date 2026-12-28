@@ -9,8 +9,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -322,19 +325,94 @@ func statusCode(err error) int {
 	return 0
 }
 
+// registryExitCode gives a registry failure its exit code at the manifest
+// read. Zero is a registry connection error.
+func registryExitCode(status int) scanner.ExitCode {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return scanner.ExitRegistryUnauthorized
+	case http.StatusNotFound:
+		return scanner.ExitImageNotFound
+	case http.StatusTooManyRequests:
+		return scanner.ExitRegistryRateLimited
+	default:
+		return scanner.ExitRegistryError
+	}
+}
+
+// RegistryTransport uses go-containerregistry's default transport and marks
+// errors reading response bodies so the command can tell them from errors
+// unpacking the bytes of an image.
+type RegistryTransport struct{}
+
+// RoundTrip wraps the body of a registry response for the life of the request.
+func (RegistryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := remote.DefaultTransport.RoundTrip(req)
+	if err == nil {
+		resp.Body = registryBody{ReadCloser: resp.Body, ctx: req.Context()}
+	}
+	return resp, err
+}
+
+// registryBody marks a failed read unless the request itself was cancelled.
+type registryBody struct {
+	io.ReadCloser
+	ctx context.Context
+}
+
+// Read preserves the bytes returned with an error and leaves normal EOF alone.
+func (b registryBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF && b.ctx.Err() == nil {
+		err = &registryReadError{err}
+	}
+	return n, err
+}
+
+// registryReadError identifies an error that came from the response body.
+type registryReadError struct{ error }
+
+// Unwrap lets registry clients inspect the original transport error.
+func (e *registryReadError) Unwrap() error { return e.error }
+
+// layerFailure classifies only errors attributable to a registry request;
+// a missing blob after a successful manifest read is retryable.
+// In particular a syscall.Errno implements net.Error even for a full disk.
+// Grype's stereoscope uses its own transport, so it cannot mark body read errors.
+func layerFailure(err error) error {
+	status := statusCode(err)
+	var dns *net.DNSError
+	var op *net.OpError
+	var request *url.Error
+	var body *registryReadError
+	// A URL parse error can also come from a file inside the image. Only
+	// an HTTP request, such as a GET that got EOF, identifies the registry.
+	httpRequest := errors.As(err, &request) && (request.Op == "Get" || request.Op == "Head" || request.Op == "Post") &&
+		(strings.HasPrefix(request.URL, "https://") || strings.HasPrefix(request.URL, "http://"))
+	if status != 0 || errors.As(err, &dns) || errors.As(err, &op) || httpRequest || errors.As(err, &body) {
+		code := registryExitCode(status)
+		if status == http.StatusNotFound {
+			code = scanner.ExitRegistryError
+		}
+		return failf(code, "failed to pull the image: %w", err)
+	}
+	return failf(scanner.ExitSBOMFailed, "the engine failed to make the SBOM: %w", err)
+}
+
 // registryFailure gives an error of the manifest read its exit code.
 func registryFailure(opts options, err error) error {
-	switch status := statusCode(err); {
+	code := registryExitCode(statusCode(err))
+	switch {
 	case errors.Is(err, errNoPlatform):
 		return failf(scanner.ExitNoSuchPlatform, "%s has no manifest for %s", opts.image, opts.platform)
 	case errors.Is(err, errImpossibleSizes), errors.Is(err, errIndexTooDeep):
 		return failf(scanner.ExitRegistryError, "%w", err)
-	case status == http.StatusNotFound:
-		return failf(scanner.ExitImageNotFound, "the registry does not have %s: %w", opts.image, err)
-	case status == http.StatusTooManyRequests:
-		return failf(scanner.ExitRegistryRateLimited, "the registry limits the rate of requests: %w", err)
+	case code == scanner.ExitImageNotFound:
+		return failf(code, "the registry does not have %s: %w", opts.image, err)
+	case code == scanner.ExitRegistryRateLimited:
+		return failf(code, "the registry limits the rate of requests: %w", err)
 	default:
-		return failf(scanner.ExitRegistryError, "failed to read the manifest of %s: %w", opts.image, err)
+		return failf(code, "failed to read the manifest of %s: %w", opts.image, err)
 	}
 }
 

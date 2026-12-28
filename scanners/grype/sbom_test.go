@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -38,6 +39,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	. "github.com/onsi/gomega"
 
@@ -1092,6 +1094,29 @@ func TestCreateSBOM_Platform(t *testing.T) {
 			g.Expect(result.Source.ID).To(Equal(digest.Hex))
 		})
 	}
+}
+
+// A missing config of the selected platform reaches the command as a registry
+// error, even though stereoscope would return only its text.
+func TestCreateSBOM_MissingConfig(t *testing.T) {
+	g := NewWithT(t)
+	images := newTestRegistry(t)
+	selected := imageOf(t, linuxArm64, nil)
+	index, _ := images.pushIndexes("apps/demo", imageOf(t, linuxAmd64, nil), selected)
+	config, err := selected.ConfigName()
+	g.Expect(err).NotTo(HaveOccurred())
+	images.setIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Path != "/v2/apps/demo/blobs/"+config.String() {
+			return false
+		}
+		http.NotFound(w, r)
+		return true
+	})
+
+	_, _, err = createSBOM(t, mustEngine(Options{}), index, linuxArm64, scanner.RegistryAuth{})
+	var registryErr *transport.Error
+	g.Expect(errors.As(err, &registryErr)).To(BeTrue(), "%v", err)
+	g.Expect(registryErr.StatusCode).To(Equal(http.StatusNotFound))
 }
 
 func TestCreateSBOM_Credentials(t *testing.T) {

@@ -81,7 +81,8 @@ func (e *Engine) CreateSBOM(ctx context.Context, req scanner.SBOMRequest) error 
 
 // catalogImage pulls the first manifest of the platform from the index
 // (or the image itself for an image digest) and names the requested
-// reference as the source. It returns the SBOM as
+// reference as the source. It reads the config first because stereoscope
+// drops the type of manifest and config errors. It returns the SBOM as
 // Syft makes it with the settings of sbomConfig, with the files that mark
 // a distribution and without the relationships of the files. The image
 // is removed from the temp directory of the request before it returns.
@@ -118,6 +119,13 @@ func (e *Engine) catalogImage(ctx context.Context, req scanner.SBOMRequest) (*sb
 	)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("failed to pull the image: %w", err), ctx.Err())
+	}
+	selected, err := images[0].Image()
+	if err != nil {
+		return nil, fmt.Errorf("failed to open the image: %w", err)
+	}
+	if _, err := selected.RawConfigFile(); err != nil {
+		return nil, fmt.Errorf("failed to read the image config: %w", err)
 	}
 	leaf := ref.Context().Digest(images[0].Digest.String())
 	temp := stereofile.NewTempDirGenerator("stereoscope")

@@ -13,8 +13,10 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,6 +26,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -35,6 +38,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	. "github.com/onsi/gomega"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
@@ -895,6 +899,73 @@ func TestRegistryAuth(t *testing.T) {
 	}
 }
 
+// The manifest succeeds; the engine then reports a wrapped error while
+// pulling or unpacking the layers.
+func TestRun_LayerErrors(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		code scanner.ExitCode
+	}{
+		{"unauthorized", &transport.Error{StatusCode: 401}, scanner.ExitRegistryUnauthorized},
+		{"forbidden", &transport.Error{StatusCode: 403}, scanner.ExitRegistryUnauthorized},
+		{"missing blob", &transport.Error{StatusCode: 404}, scanner.ExitRegistryError},
+		{"rate limited", &transport.Error{StatusCode: 429}, scanner.ExitRegistryRateLimited},
+		{"unavailable", &transport.Error{StatusCode: 503}, scanner.ExitRegistryError},
+		{"DNS", &net.DNSError{Name: "registry.example.com", Err: "no answer"}, scanner.ExitRegistryError},
+		{"refused", &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}, scanner.ExitRegistryError},
+		{"reset", &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}, scanner.ExitRegistryError},
+		{"HTTP EOF", &url.Error{Op: "Get", URL: "https://registry.example.com", Err: io.EOF}, scanner.ExitRegistryError},
+		{"full disk", &os.PathError{Op: "write", Path: "layer", Err: syscall.ENOSPC}, scanner.ExitSBOMFailed},
+		{"bad URL in a package", &url.Error{Op: "parse", URL: "https://bad%url", Err: url.EscapeError("%ur")}, scanner.ExitSBOMFailed},
+		{"truncated archive", io.ErrUnexpectedEOF, scanner.ExitSBOMFailed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			j := newJob(t)
+			image, _ := j.pushImage("valkey/valkey")
+			j.engine.OnCreateSBOM(func(context.Context, scanner.SBOMRequest) error {
+				return fmt.Errorf("reading layer: %w", tt.err)
+			})
+			code, message := j.run(image)
+			g.Expect(code).To(Equal(tt.code), message.Message)
+			g.Expect(j.stored(image)).To(BeFalse())
+		})
+	}
+}
+
+// The body marks transport errors without hiding their causes from the
+// registry client. EOF and cancellation keep their original meanings.
+func TestRegistryBody(t *testing.T) {
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tt := range []struct {
+		name   string
+		ctx    context.Context
+		cause  error
+		marked bool
+	}{
+		{"end of body", ctx, io.EOF, false},
+		{"short body", ctx, io.ErrUnexpectedEOF, true},
+		{"closed stream", ctx, &net.OpError{Op: "read", Err: net.ErrClosed}, true},
+		{"cancelled request", cancelled, io.ErrUnexpectedEOF, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			body := registryBody{ReadCloser: io.NopCloser(iotest.ErrReader(tt.cause)), ctx: tt.ctx}
+			_, err := body.Read(make([]byte, 1))
+			var marked *registryReadError
+			g.Expect(errors.As(err, &marked)).To(Equal(tt.marked))
+			g.Expect(errors.Is(err, tt.cause)).To(BeTrue())
+			if op, ok := tt.cause.(*net.OpError); ok {
+				var got *net.OpError
+				g.Expect(errors.As(err, &got)).To(BeTrue())
+				g.Expect(got).To(BeIdenticalTo(op))
+			}
+		})
+	}
+}
+
 func TestRun_SBOMFails(t *testing.T) {
 	t.Run("the engine fails", func(t *testing.T) {
 		g := NewWithT(t)
@@ -1541,8 +1612,8 @@ func TestRedact(t *testing.T) {
 func (j *job) pushManifest(repository, mediaType, manifest string) string {
 	j.t.Helper()
 	digest := "sha256:" + fmt.Sprintf("%x", sha256.Sum256([]byte(manifest)))
-	url := "http://" + j.registryHost + "/v2/" + repository + "/manifests/" + digest
-	req, err := http.NewRequest(http.MethodPut, url, strings.NewReader(manifest))
+	manifestURL := "http://" + j.registryHost + "/v2/" + repository + "/manifests/" + digest
+	req, err := http.NewRequest(http.MethodPut, manifestURL, strings.NewReader(manifest))
 	if err != nil {
 		j.t.Fatal(err)
 	}

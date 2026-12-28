@@ -294,7 +294,7 @@ func (c *command) createSBOM(ctx context.Context, api *client.Client, req scanne
 		return failf(scanner.ExitJavaLookupFailed, "a lookup of Java archives failed: %w", lookupErr)
 	}
 	if err != nil {
-		return failf(scanner.ExitSBOMFailed, "the engine failed to make the SBOM: %w", err)
+		return layerFailure(err)
 	}
 	if info, err := os.Stat(req.Output); err != nil || info.Size() == 0 {
 		return failf(scanner.ExitSBOMFailed, "the engine wrote no SBOM")
