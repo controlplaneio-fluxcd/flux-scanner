@@ -17,3 +17,11 @@ updates:
           - "*"
     schedule:
       interval: "weekly"
+  - package-ecosystem: "docker"
+    directory: "/scanners/grype"
+    groups:
+      images:
+        patterns:
+          - "*"
+    schedule:
+      interval: "weekly"

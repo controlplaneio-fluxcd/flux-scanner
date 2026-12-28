@@ -39,6 +39,10 @@ go.work.sum
 plans/
 bin/
 
+# Binaries that a plain go build leaves in the scanner modules
+/scanners/grype/grype
+/scanners/trivy/trivy
+
 # Local helper scripts and their private settings
 workspace/
 
