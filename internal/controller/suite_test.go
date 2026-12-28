@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fluxcd/pkg/artifact/config"
+	"github.com/fluxcd/pkg/artifact/storage"
 	"github.com/fluxcd/pkg/runtime/testenv"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	. "github.com/onsi/gomega"
@@ -120,7 +122,7 @@ type testController struct {
 // newTestController returns a reconciler that talks to the API server of
 // the test environment and to a scanner of its own, started with the given
 // options. The scanner was asked for its status once. The SBOM Jobs run in
-// a new namespace, which has their service account.
+// a new namespace, which has their service account. Artifacts have their own directory.
 func newTestController(t *testing.T, opts ...fake.Option) *testController {
 	t.Helper()
 	g := NewWithT(t)
@@ -146,6 +148,7 @@ func newTestController(t *testing.T, opts ...fake.Option) *testController {
 			Client:         testClient,
 			APIReader:      testClient,
 			Scheme:         NewTestScheme(),
+			Storage:        testStorage(t),
 			StatusManager:  controllerName,
 			EventRecorder:  testEnv.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events
 			Scanner:        sc.Client,
@@ -156,6 +159,15 @@ func newTestController(t *testing.T, opts ...fake.Option) *testController {
 		namespace: ns.Name,
 		clock:     clock,
 	}
+}
+
+// testStorage returns Flux artifact storage backed by a directory of the test.
+func testStorage(t *testing.T) *storage.Storage {
+	t.Helper()
+	s, err := storage.New(&config.Options{StoragePath: t.TempDir(), StorageAdvAddress: "localhost",
+		ArtifactRetentionTTL: time.Minute, ArtifactRetentionRecords: 2})
+	NewWithT(t).Expect(err).NotTo(HaveOccurred())
+	return s
 }
 
 // getVulnerabilityScanReconciler returns a reconciler that talks to the API

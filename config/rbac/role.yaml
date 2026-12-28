@@ -53,6 +53,30 @@ rules:
   verbs:
   - get
   - patch
+- apiGroups:
+  - source.toolkit.fluxcd.io
+  resources:
+  - externalartifacts
+  verbs:
+  - create
+- apiGroups:
+  - source.toolkit.fluxcd.io
+  resourceNames:
+  - flux-scanner-result
+  resources:
+  - externalartifacts
+  verbs:
+  - delete
+  - get
+  - update
+- apiGroups:
+  - source.toolkit.fluxcd.io
+  resourceNames:
+  - flux-scanner-result
+  resources:
+  - externalartifacts/status
+  verbs:
+  - update
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

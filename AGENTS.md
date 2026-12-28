@@ -12,9 +12,10 @@ the CRD, the Kubernetes manifests and a controller built with
 controller-runtime and the Flux runtime packages. The controller manages the
 finalizer and the conditions of a VulnerabilityScan, checks its spec, and
 watches the pods and the nodes of the cluster to list the images that the
-selected pods run. It has the SBOM of each image made by a Job, asks the
-scanner for the findings and writes `status.coverage`. It does not apply the
-severities and the VEX statements and does not publish the artifact yet.
+selected pods run. It has the SBOM of each image made by a Job and asks the
+scanner for the findings. On a completed round it applies the namespace's
+severities and VEX statements, publishes the archive as `flux-scanner-result`
+and writes its digest, coverage and summary to the VulnerabilityScan.
 
 The scanning is done by a scanner program, one per engine (Grype, Trivy),
 which runs as a second container next to the controller and as the `sbom`
@@ -43,6 +44,9 @@ The controller and the scanner work together as follows:
   when the VulnerabilityScan asks with `reconcile.fluxcd.io/requestedAt`.
 - The controller sends the scanner the list of the images in use every hour,
   for the retention of the SBOMs.
+- The controller serves the `artifacts/` sub-path of the claim. Only the
+  scanner mounts `scanner/`. The CSV files are staged on the manager's
+  `emptyDir`, outside the served directory.
 
 ### Repository Structure
 
@@ -139,6 +143,21 @@ so that the scratch code in it stays out of the main module.
   run `make generate`.
 - The reconciler writes the status and the finalizers with the Flux `patch`
   helper and sets conditions with the Flux `conditions` package.
+- A round publishes its archive, then its ExternalArtifact, then the scan
+  status. Coverage and summary are what `internal/artifact.Write` counted
+  in the files. An unsupported image keeps its file and contributes its
+  findings but counts only in `coverage.unsupported`. An `END-OF-LIFE`
+  finding takes the same severity and VEX paths as any other finding.
+- The ExternalArtifact is read by its fixed name with the uncached API
+  reader. Its controller owner UID is checked before the archive is built;
+  writes to an existing object use its resource version. Never adopt an
+  unowned object or add a watch for the result.
+- The archive filename follows source-watcher's Adler-32 directory hash.
+  Reusing a file requires the digest of the CSV tree as well as verification
+  of the archive against the inventory. Repairing the same bytes must not
+  change the ExternalArtifact. Garbage collection keeps the current file;
+  finalization removes its directory even if no inventory was written.
+  The leader removes orphan namespace directories before serving or reconciling.
 - An image reference is read by `scanner.ParseImageName` and nowhere else, so
   that every package gives an image the same name.
 - The controller watches pods and nodes cluster-wide and nothing else

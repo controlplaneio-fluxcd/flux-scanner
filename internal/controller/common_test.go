@@ -227,14 +227,16 @@ func TestCheckSpec(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 
-			selector, err := checkSpec(&fluxcdv1.VulnerabilityScan{Spec: tt.spec})
+			selector, matcher, err := checkSpec(&fluxcdv1.VulnerabilityScan{Spec: tt.spec})
 			if tt.wantErr != "" {
 				g.Expect(err).To(MatchError(tt.wantErr))
 				g.Expect(selector).To(BeNil())
+				g.Expect(matcher).To(BeNil())
 				return
 			}
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(selector.String()).To(Equal(tt.wantSelector))
+			g.Expect(matcher).NotTo(BeNil())
 		})
 	}
 }

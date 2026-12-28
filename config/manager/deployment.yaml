@@ -40,6 +40,16 @@ spec:
       - name: manager
         image: flux-scanner:latest
         imagePullPolicy: IfNotPresent
+        args:
+        - --storage-path=/data
+        - --storage-addr=:9091
+        - --storage-adv-addr=flux-scanner.$(RUNTIME_NAMESPACE).svc.cluster.local.
+        volumeMounts:
+        - name: data
+          mountPath: /data
+          subPath: artifacts
+        - name: tmp
+          mountPath: /tmp
         env:
         - name: RUNTIME_NAMESPACE
           valueFrom:
@@ -67,6 +77,9 @@ spec:
           protocol: TCP
         - containerPort: 9292
           name: http-upload
+          protocol: TCP
+        - containerPort: 9091
+          name: http-artifacts
           protocol: TCP
         livenessProbe:
           httpGet:
@@ -147,6 +160,8 @@ spec:
           mountPath: /data
           subPath: scanner
       volumes:
+      - name: tmp
+        emptyDir: {}
       - name: data
         persistentVolumeClaim:
           claimName: flux-scanner

@@ -58,8 +58,8 @@ var (
 	scanHeader = []string{"scanner", "version", "severities"}
 
 	indexHeader = []string{
-		"file", "image", "workloads", "critical", "high", "medium", "low", "unknown",
-		"fixed", "kev", "total", "suppressed", "error",
+		"file", "image", "platform", "workloads", "critical", "high", "medium", "low", "unknown",
+		"fixed", "kev", "total", "suppressed", "unsupported_os", "error",
 	}
 
 	findingHeader = []string{
@@ -94,6 +94,10 @@ type Scan struct {
 	// Images lists the images that the selected pods run, in any order.
 	// An image is listed once per platform.
 	Images []Image
+
+	// OnFailure, when set, receives the index in Images and the error cell
+	// of each failed row, in the order of index.csv.
+	OnFailure func(index int, message string)
 }
 
 // Image is one image of a namespace on one platform,
@@ -121,6 +125,10 @@ type Image struct {
 	// Error says why the image could not be scanned. When it is set,
 	// the findings of the image are ignored and are not checked.
 	Error string
+
+	// UnsupportedOS names the distribution whose OS packages the engine
+	// could not match. Its other findings are written as usual.
+	UnsupportedOS string
 
 	// Findings holds the findings that no VEX statement took out.
 	// Each one is a line of the file of the image, also when two are equal.
@@ -162,7 +170,8 @@ type Result struct {
 
 // Write writes the files of the artifact of a namespace into dir and returns
 // the counts of what it wrote. The same scan always gives the same bytes,
-// whatever the order of its slices.
+// whatever the order of its slices. Images with an unsupported distribution
+// have a file but are counted separately from scanned images.
 //
 // The directory is created when it does not exist. A directory that holds
 // anything is an error and is left as it is, since a file of an earlier scan
@@ -178,9 +187,9 @@ type Result struct {
 // when it has an error, when its reference is not the name of an image with a
 // digest, when its platform cannot be part of a file name, or when its file
 // name is taken by an image that comes before it in the index. Its findings
-// are then not written and not counted, and its reference is written as it
-// was given. The index is sorted by the name of the image where the
-// reference has one, and by the reference where it has none.
+// are then not written and not counted, and OnFailure receives the error.
+// Its reference is written as it was given. The index is sorted by image
+// name when the reference has one, and by reference otherwise.
 //
 // The caller passes each finding once, either kept or suppressed. Write does
 // not look for a finding that is listed in both, or twice: each one is a line.
@@ -221,11 +230,18 @@ func Write(dir string, scan Scan) (Result, error) {
 	taken := newFileSet()
 	for _, e := range entries {
 		workloads := joinList(e.image.Workloads)
+		platform := ""
+		if e.image.OS != "" && e.image.Arch != "" {
+			platform = cleanCell(e.image.OS + "/" + e.image.Arch)
+		}
 
 		file, reason := resolveFile(e, taken)
 		if reason != "" {
-			index = append(index, failedIndexRow(e.reference, workloads, reason))
+			index = append(index, failedIndexRow(e.reference, platform, workloads, reason))
 			coverage.Failed++
+			if scan.OnFailure != nil {
+				scan.OnFailure(e.index, reason)
+			}
 			continue
 		}
 
@@ -235,9 +251,13 @@ func Write(dir string, scan Scan) (Result, error) {
 		c := countFindings(findings)
 		c.suppressed = len(suppressedRows)
 		total.add(c)
-		coverage.Scanned++
+		if e.image.UnsupportedOS != "" {
+			coverage.Unsupported++
+		} else {
+			coverage.Scanned++
+		}
 
-		index = append(index, opts.indexRow(file, e.name.String(), workloads, c))
+		index = append(index, opts.indexRow(file, e.name.String(), platform, workloads, e.image.UnsupportedOS, c))
 		suppressed = append(suppressed, suppressedRows...)
 		tables = append(tables, table{name: file, header: findingHeader, rows: cellsOf(findings)})
 	}
@@ -257,9 +277,10 @@ func Write(dir string, scan Scan) (Result, error) {
 	return Result{Coverage: coverage, Summary: opts.summary(total)}, nil
 }
 
-// entry is an image of a scan with what its reference was read as.
+// entry is an image of a scan with its original index and parsed reference.
 type entry struct {
 	image Image
+	index int
 
 	// reference is the reference as it was given, cleaned as any cell.
 	reference string
@@ -286,8 +307,14 @@ func newEntry(image Image) entry {
 	return e
 }
 
+// ImageIdentity returns the reference Write compares within a platform: the
+// canonical image name when it has one, otherwise the cleaned CSV cell.
+func ImageIdentity(reference string) string {
+	return newEntry(Image{Reference: reference}).identity
+}
+
 // prepare checks what the caller is responsible for and returns the images
-// in the order of the index: by identity, then by platform. What comes from
+// in index order, retaining their positions in scan.Images. What comes from
 // the cluster, such as an image reference that cannot be read, is never a
 // reason to fail.
 func prepare(scan Scan) ([]entry, error) {
@@ -307,8 +334,9 @@ func prepare(scan Scan) ([]entry, error) {
 	type key struct{ identity, os, arch string }
 	seen := make(map[key]struct{}, len(scan.Images))
 	entries := make([]entry, 0, len(scan.Images))
-	for _, image := range scan.Images {
+	for i, image := range scan.Images {
 		e := newEntry(image)
+		e.index = i
 		entries = append(entries, e)
 
 		k := key{identity: e.identity, os: image.OS, arch: image.Arch}
@@ -446,10 +474,11 @@ func countFindings(rows []findingRow) counts {
 
 // indexRow returns the line of the index of a scanned image. The count
 // of a severity that is not selected is blank, and so is the count of
-// known-exploited findings when the engine has no such list.
-func (o options) indexRow(file, reference, workloads string, c counts) []string {
+// known-exploited findings when the engine has no such list. An unsupported
+// distribution is named next to the counts.
+func (o options) indexRow(file, reference, platform, workloads, unsupportedOS string, c counts) []string {
 	row := make([]string, 0, len(indexHeader))
-	row = append(row, file, reference, workloads)
+	row = append(row, file, reference, platform, workloads)
 	for rank, count := range c.severity {
 		row = append(row, blankUnless(o.selected[rank], count))
 	}
@@ -458,16 +487,18 @@ func (o options) indexRow(file, reference, workloads string, c counts) []string 
 		blankUnless(o.knownExploited, c.kev),
 		strconv.Itoa(c.total),
 		strconv.Itoa(c.suppressed),
+		cleanCell(unsupportedOS),
 		"",
 	)
 }
 
 // failedIndexRow returns the line of the index of an image that could
-// not be scanned: no file, no counts, and the reason in the last column.
-func failedIndexRow(reference, workloads, reason string) []string {
+// not be scanned: its platform when known, no file, no counts and a reason.
+func failedIndexRow(reference, platform, workloads, reason string) []string {
 	row := make([]string, len(indexHeader))
 	row[1] = reference
-	row[2] = workloads
+	row[2] = platform
+	row[3] = workloads
 	row[len(row)-1] = reason
 	return row
 }

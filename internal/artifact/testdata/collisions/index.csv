@@ -1,5 +1,5 @@
-file,image,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,error
-images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000,,1,0,0,0,0,0,0,1,0,
-,docker.io/valkey/valkey@sha256:1789cb9924bd1111111111111111111111111111111111111111111111111111,,,,,,,,,,,file name is taken by another image
-images/quay.io/a/b/88a0bd7f3e80-linux-arm64.csv/3f1572c6bb2b-linux-arm64.csv,quay.io/a/b/88a0bd7f3e80-linux-arm64.csv@sha256:3f1572c6bb2b0000000000000000000000000000000000000000000000000000,,1,0,0,0,0,0,0,1,0,
-,quay.io/a/b@sha256:88a0bd7f3e800000000000000000000000000000000000000000000000000000,,,,,,,,,,,file name is taken by another image
+file,image,platform,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,unsupported_os,error
+images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000,linux/arm64,,1,0,0,0,0,0,0,1,0,,
+,docker.io/valkey/valkey@sha256:1789cb9924bd1111111111111111111111111111111111111111111111111111,linux/arm64,,,,,,,,,,,,file name is taken by another image
+images/quay.io/a/b/88a0bd7f3e80-linux-arm64.csv/3f1572c6bb2b-linux-arm64.csv,quay.io/a/b/88a0bd7f3e80-linux-arm64.csv@sha256:3f1572c6bb2b0000000000000000000000000000000000000000000000000000,linux/arm64,,1,0,0,0,0,0,0,1,0,,
+,quay.io/a/b@sha256:88a0bd7f3e800000000000000000000000000000000000000000000000000000,linux/arm64,,,,,,,,,,,,file name is taken by another image

@@ -81,12 +81,12 @@ func finalizeObjectStatus(obj *fluxcdv1.VulnerabilityScan) {
 
 // checkSpec checks what the CRD cannot check of the spec of an object: that
 // the pod selector converts to a selector, and that every package URL of the
-// VEX statements can be matched. It returns the selector of the pods.
+// VEX statements can be matched. It returns the selector and the matcher.
 //
 // The error names the field of each failure, such as spec.podSelector and
 // spec.vex[2].products[0].@id. It holds the first maxSpecErrors of them
 // and the number of the others, so that it fits a condition message.
-func checkSpec(obj *fluxcdv1.VulnerabilityScan) (labels.Selector, error) {
+func checkSpec(obj *fluxcdv1.VulnerabilityScan) (labels.Selector, *vex.Matcher, error) {
 	var errs []error
 
 	selector, err := podSelector(obj)
@@ -94,7 +94,8 @@ func checkSpec(obj *fluxcdv1.VulnerabilityScan) (labels.Selector, error) {
 		errs = append(errs, fmt.Errorf("spec.podSelector: %w", err))
 	}
 
-	if _, err := vex.NewMatcher(obj.Spec.VEX); err != nil {
+	matcher, err := vex.NewMatcher(obj.Spec.VEX)
+	if err != nil {
 		// The matcher joins one error per package URL.
 		statementErrs := []error{err}
 		if joined, ok := err.(interface{ Unwrap() []error }); ok {
@@ -106,7 +107,7 @@ func checkSpec(obj *fluxcdv1.VulnerabilityScan) (labels.Selector, error) {
 	}
 
 	if len(errs) == 0 {
-		return selector, nil
+		return selector, matcher, nil
 	}
 
 	texts := make([]string, 0, maxSpecErrors)
@@ -117,7 +118,7 @@ func checkSpec(obj *fluxcdv1.VulnerabilityScan) (labels.Selector, error) {
 	if more := len(errs) - maxSpecErrors; more > 0 {
 		text = fmt.Sprintf("%s; and %d more", text, more)
 	}
-	return nil, errors.New(text)
+	return nil, nil, errors.New(text)
 }
 
 // requeueAfter returns a ctrl.Result that requeues the object after the

@@ -6,15 +6,17 @@ description: The ExternalArtifact published by a VulnerabilityScan and the files
 # VulnerabilityScan artifact
 
 A [VulnerabilityScan](vulnerabilityscan.md) publishes the findings of its namespace
-as a Flux **ExternalArtifact** (`source.toolkit.fluxcd.io/v1`). The status of the
-VulnerabilityScan holds the totals; the artifact holds the findings, image by image.
+as a Flux **ExternalArtifact**. The cluster must have Flux's source-controller
+with the `ExternalArtifact` kind (`source.toolkit.fluxcd.io/v1`). If the kind is
+missing, the VulnerabilityScan reports `Ready=False` with reason `ReconciliationFailed`
+and the message `failed to publish the scan result:` followed by the API error.
+
+The status of the VulnerabilityScan holds the totals; the artifact holds the
+findings, image by image.
 
 The artifact is a `tar.gz` archive of CSV files. It is meant to be read with
 line-based tools: by people with `grep`, and by agents through the artifact tools
 of the Flux MCP server.
-
-> **Note:** this page describes the artifact as it is designed. The controller in
-> this repository does not publish it yet.
 
 ## The ExternalArtifact
 
@@ -47,6 +49,8 @@ status:
     url: http://flux-scanner.flux-system.svc.cluster.local./externalartifact/nubis/flux-scanner-result/2410445226.tar.gz
     size: 3689
     lastUpdateTime: "2026-12-27T14:02:11Z"
+    metadata:
+      fluxcd.controlplane.io/contentDigest: sha256:73af0fe77b66637fe862f897a426bb7d818319bd0105dd2a86b6cd4bc7fcb292
   conditions:
     - type: Ready
       status: "True"
@@ -57,9 +61,9 @@ status:
 ```
 
 - `.spec.sourceRef` points at the VulnerabilityScan.
-- The owner reference makes the deletion of the VulnerabilityScan remove
-  the ExternalArtifact. The VulnerabilityScan has a finalizer, and the controller
-  removes the stored archive before the object is deleted.
+- When the VulnerabilityScan is deleted, its finalizer deletes the owned
+  ExternalArtifact, removes its archives and removes the namespace directory
+  if it is empty.
 - `.status.artifact.url` is the address the archive is downloaded from, inside
   the cluster. The host is the service of the controller; the one in the example
   is illustrative.
@@ -72,10 +76,27 @@ status:
 - `.status.artifact.revision` is `latest@` followed by the digest. It is derived
   from the content, so a reconciliation that finds the same findings for the same
   workloads publishes nothing new.
+- `.status.artifact.metadata["fluxcd.controlplane.io/contentDigest"]` identifies
+  the CSV contents before compression. Use `.status.artifact.digest` to verify a download.
 
-An ExternalArtifact named `flux-scanner-result` that the VulnerabilityScan does
-not own is never overwritten. The controller leaves it alone and sets the `Ready`
-condition of the VulnerabilityScan to `False`.
+The controller serves the `artifacts/` directory of its persistent volume.
+The Service exposes the archive on port 80; the manager listens on port 9091.
+The install allows archive reads from the controller's namespace. If the UI
+or MCP server runs elsewhere, add its namespace to the artifact ingress rule.
+Archive URLs do not require authentication.
+
+On each completed round the controller checks the stored archive against the
+inventory. If it is missing or damaged, the controller restores it from the
+findings. A repair that restores the same bytes keeps the revision and update
+time. At startup the controller prunes directories of namespaces that no longer
+have a VulnerabilityScan before serving archives or reconciling scans. If it
+cannot list the scans, startup fails. If it cannot remove one directory, it
+logs the error and continues with the others.
+
+If a VulnerabilityScan is recreated while its predecessor's ExternalArtifact
+still exists, the controller waits for that artifact to be deleted before it
+publishes the new one. An unowned `flux-scanner-result`, or one owned by another
+controller, is left untouched and the VulnerabilityScan's `Ready` condition is `False`.
 
 ## Files of the archive
 
@@ -97,7 +118,7 @@ images/ghcr.io/nubis-weather/station/88a0bd7f3e80-linux-arm64.csv
 |---|---|
 | [`scan.csv`](#scancsv) | One line that says how the results were made |
 | [`index.csv`](#indexcsv) | One line per image that the selected pods run, scanned or not |
-| [`images/**/*.csv`](#image-files) | One file per scanned image, with one line per finding |
+| [`images/**/*.csv`](#image-files) | One file per image with results, including unsupported images, with one line per finding |
 | [`suppressed.csv`](#suppressedcsv) | One line per finding that a VEX statement took out. Present only when a statement matched |
 
 Rules common to all the files:
@@ -136,7 +157,9 @@ grype,0.124.0,critical;high;medium;low;unknown
 The two engines give different counts, severities and IDs for the same image,
 so a reader has to know which one made the results. The file always names the
 engine and its version, and it says which severities were selected even when
-the archive holds no image.
+the archive holds no image. During an engine upgrade, if some SBOMs have been
+rescanned and others have not, `version` lists the versions that produced the
+findings, separated by `;`.
 
 The build of the vulnerability database is not in the file. A new build arrives
 about daily, and with it every artifact would get a new digest each day with
@@ -155,19 +178,21 @@ An image is one line however the pods spell it. The `image` column holds its
 |---|---|
 | `file` | Path of the image's file in the archive |
 | `image` | The [name](#image-names) of the image: registry, repository and digest |
+| `platform` | Operating system and architecture, such as `linux/arm64`; empty when not known |
 | `workloads` | The [workloads](#workloads) that run the image, separated by `;` |
 | `critical`, `high`, `medium`, `low`, `unknown` | Findings by severity |
 | `fixed` | Findings with a fixed version, which are the lines with a `fix` column that is not empty |
 | `kev` | Findings in the known-exploited list; empty with Trivy |
 | `total` | All findings of the image, without the suppressed ones |
 | `suppressed` | Findings taken out by VEX statements |
+| `unsupported_os` | Distribution whose OS packages the scanner could not match, such as `gentoo 2.14`; otherwise empty |
 | `error` | Why the image could not be scanned; empty for a scanned image |
 
 ```csv
-file,image,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,error
-,docker.io/library/git-signer:trial,Deployment/git-signer,,,,,,,,,,image has no registry digest
-images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb99...,Deployment/cache,2,68,94,69,0,21,0,233,1,
-images/ghcr.io/nubis-weather/nubis/1679b085581f-linux-arm64.csv,ghcr.io/nubis-weather/nubis@sha256:1679b085...,Deployment/nubis,0,9,3,0,0,12,0,12,0,
+file,image,platform,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,unsupported_os,error
+,docker.io/library/git-signer:trial,,Deployment/git-signer,,,,,,,,,,,image has no registry digest
+images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb99...,linux/arm64,Deployment/cache,2,68,94,69,0,21,0,233,1,,
+images/ghcr.io/nubis-weather/nubis/1679b085581f-linux-arm64.csv,ghcr.io/nubis-weather/nubis@sha256:1679b085...,linux/arm64,Deployment/nubis,0,9,3,0,0,12,0,12,0,,
 ```
 
 The digests in the example are shortened; the file holds them in full.
@@ -176,7 +201,7 @@ The columns are the same in every namespace, and a count that does not apply is
 blank, not zero. With `severities: [critical, high]` the valkey line becomes:
 
 ```csv
-images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb99...,Deployment/cache,2,68,,,,6,0,70,1,
+images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb99...,linux/arm64,Deployment/cache,2,68,,,,6,0,70,1,,
 ```
 
 The three blanks are `medium`, `low` and `unknown`. The `fixed`, `kev` and `total`
@@ -191,6 +216,8 @@ An image that could not be scanned has a line like the others, with three differ
 An image that could not be identified from its pod holds
 [the reason](vulnerabilityscan.md#images-that-cannot-be-scanned) in the `error`
 column, such as `container has not started`.
+Malformed references that have the same image identity after cell cleaning
+share one line with all their workloads and failure reasons.
 
 An image whose SBOM Job failed, or whose SBOM the scanner engine failed on, holds
 [the sentence of the failure](vulnerabilityscan.md#images-whose-scan-failed) in
@@ -223,8 +250,11 @@ The `fixed` column counts the fixed versions and not the `fixed` state. The two
 differ when the scanner knows a fixed version and gives the finding another
 state, or the `fixed` state and no version.
 
-The lines with an error add up to `.status.coverage.failed` of the VulnerabilityScan,
-and the other lines to `.status.coverage.scanned`.
+An image with a value in `unsupported_os` has **no findings of its OS packages**.
+It still has a file and counts for its other findings, for example those of a
+Go binary. A zero in `total` does not establish that its OS packages are clean.
+These lines add up to `.status.coverage.unsupported`, the lines with an error
+to `.status.coverage.failed`, and the rest to `.status.coverage.scanned`.
 
 ### Image names
 
@@ -330,6 +360,16 @@ Only findings of the severities selected by `.spec.severities` are in the file,
 and the "negligible" severity of Grype is written as `low`. The file holds exactly
 what the status counts: a search for `^critical,` returns the findings behind
 `.status.summary.critical`.
+
+#### End of life
+
+When the scanner reports a distribution release past its end of life, the
+image has one finding with ID `END-OF-LIFE`, severity `critical` and state
+`wont-fix`. The `package` and `version` are the distribution and its release,
+for example `debian` and `10`. There is no fix, advisory alias, package type,
+location or risk data. A VEX statement naming `END-OF-LIFE` with the image
+as its product moves this line to `suppressed.csv`. A `.spec.severities`
+that leaves out `critical` excludes it from both files and all counts.
 
 ### suppressed.csv
 

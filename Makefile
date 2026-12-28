@@ -8,6 +8,7 @@ IMG ?= ghcr.io/controlplaneio-fluxcd/flux-scanner:latest
 FLUX_SCANNER_DEV_VERSION?=0.0.0-$(shell git rev-parse --abbrev-ref HEAD)-$(shell git rev-parse --short HEAD)-$(shell date +%s)
 ENVTEST_K8S_VERSION = 1.37.0
 GO_TEST_ARGS ?=
+STORAGE_PATH ?= $(LOCALBIN)/artifacts
 
 # Name of the local kind cluster the images are loaded into.
 KIND_CLUSTER ?= kind
@@ -95,7 +96,8 @@ UPLOAD_ADV_ADDR ?=
 
 .PHONY: run
 run: require-scanner generate fmt vet ## Run the flux-scanner controller locally, with SCANNER=grype or SCANNER=trivy for the image of the SBOM Jobs and UPLOAD_ADV_ADDR=<host>:9292 for the address of this machine that the pods of the cluster upload to.
-	CGO_ENABLED=0 GOFIPS140=latest go run ./cmd/controller/main.go --enable-leader-election=false --scanner-image=$(SCANNER_IMG) $(if $(UPLOAD_ADV_ADDR),--upload-adv-addr=$(UPLOAD_ADV_ADDR))
+	mkdir -p "$(STORAGE_PATH)"
+	CGO_ENABLED=0 GOFIPS140=latest go run ./cmd/controller/main.go --storage-path="$(STORAGE_PATH)" --enable-leader-election=false --scanner-image=$(SCANNER_IMG) $(if $(UPLOAD_ADV_ADDR),--upload-adv-addr=$(UPLOAD_ADV_ADDR))
 
 .PHONY: docker-build
 docker-build: ## Build flux-scanner docker image.
