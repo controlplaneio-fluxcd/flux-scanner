@@ -339,14 +339,13 @@ const (
 	// It doubles with every failure that follows.
 	minRetryDelay = time.Minute
 
-	// maxRetryDelay is the longest delay. It is also the delay after
-	// the first failure for a reason that does not pass on its own.
-	maxRetryDelay = time.Hour
+	// maxRetryDelay caps the backoff for failures that can pass on their own.
+	maxRetryDelay = 30 * time.Minute
 )
 
 // retryDelay returns the time before an image gets another SBOM Job,
 // after the given number of failures in a row, the last one for the given
-// reason: one minute, doubled with every failure, up to one hour.
+// reason: one minute, doubled with every failure, up to 30 minutes.
 //
 // A failure that the same Job would meet again starts at one hour: an
 // image that is too large for the temp directory or for the memory limit,
@@ -362,7 +361,7 @@ func retryDelay(reason string, failures int) time.Duration {
 		scanner.ExitUsage.Reason(),
 		ReasonTempDirFull,
 		ReasonOutOfMemory:
-		return maxRetryDelay
+		return time.Hour
 	}
 	delay := minRetryDelay
 	for i := 1; i < failures && delay < maxRetryDelay; i++ {

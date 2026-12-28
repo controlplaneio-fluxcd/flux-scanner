@@ -32,7 +32,7 @@ const (
 	// completed gets no other Job. The scanner serves the findings of the
 	// SBOM it had before until the new one is scanned, so an image keeps
 	// asking for an SBOM for a moment after its Job uploaded one.
-	uploadedDelay = maxRetryDelay
+	uploadedDelay = time.Hour
 
 	// podGoneGrace is the time after which a pod that is being deleted
 	// counts as gone, from the time its deletion was due. A kubelet that

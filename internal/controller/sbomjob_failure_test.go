@@ -544,7 +544,7 @@ func Test_terminationText(t *testing.T) {
 }
 
 // The delay before the next Job of an image doubles from one minute to
-// one hour, and starts at one hour for a failure that does not pass on its
+// 30 minutes, and stays at one hour for a failure that does not pass on its
 // own.
 func Test_retryDelay(t *testing.T) {
 	tests := []struct {
@@ -558,10 +558,10 @@ func Test_retryDelay(t *testing.T) {
 		{name: "the third failure", reason: "RegistryError", failures: 3, want: 4 * time.Minute},
 		{name: "the fourth failure", reason: "RegistryError", failures: 4, want: 8 * time.Minute},
 		{name: "the fifth failure", reason: "RegistryError", failures: 5, want: 16 * time.Minute},
-		{name: "the sixth failure", reason: "RegistryError", failures: 6, want: 32 * time.Minute},
-		{name: "the seventh failure reaches the longest delay", reason: "RegistryError", failures: 7, want: time.Hour},
-		{name: "the eighth failure has the same delay", reason: "RegistryError", failures: 8, want: time.Hour},
-		{name: "the delay stays there", reason: "RegistryError", failures: 500, want: time.Hour},
+		{name: "the sixth failure reaches the longest delay", reason: "RegistryError", failures: 6, want: 30 * time.Minute},
+		{name: "the seventh failure has the same delay", reason: "RegistryError", failures: 7, want: 30 * time.Minute},
+		{name: "the delay stays there", reason: "RegistryError", failures: 500, want: 30 * time.Minute},
+		{name: "an image still too large", reason: "ImageTooLarge", failures: 500, want: time.Hour},
 		{name: "an image that is too large", reason: "ImageTooLarge", failures: 1, want: time.Hour},
 		{name: "an image without the platform", reason: "NoSuchPlatform", failures: 1, want: time.Hour},
 		{name: "an image that the registry does not have", reason: "ImageNotFound", failures: 1, want: time.Hour},
