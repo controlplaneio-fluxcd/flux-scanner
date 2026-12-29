@@ -70,6 +70,7 @@ type job struct {
 	// registryHost is the address of the registry, and intercept can
 	// answer a request to the registry in its place.
 	registryHost string
+	registry     http.Handler
 	intercept    func(w http.ResponseWriter, r *http.Request) bool
 
 	// logins are the user:password pairs that the registry takes.
@@ -131,6 +132,7 @@ func newJob(t *testing.T, opts ...fake.Option) *job {
 		images.ServeHTTP(w, r)
 	}))
 	t.Cleanup(registryServer.Close)
+	j.registry = registryServer.Config.Handler
 	j.registryHost = strings.TrimPrefix(registryServer.URL, "http://")
 
 	j.engine.OnCreateSBOM(func(_ context.Context, req scanner.SBOMRequest) error {
@@ -262,6 +264,13 @@ func (j *job) runArgs(args ...string) (scanner.ExitCode, scanner.TerminationMess
 	j.stderr.Reset()
 	_ = os.Remove(j.messagePath)
 
+	// Each Job starts a new process with the original default transport.
+	original := http.DefaultTransport
+	defer func() {
+		if http.DefaultTransport != original {
+			http.DefaultTransport = original
+		}
+	}()
 	code := j.cmd.run(ctx, args)
 
 	data, err := os.ReadFile(j.messagePath)
@@ -909,7 +918,11 @@ func TestRun_LayerErrors(t *testing.T) {
 	}{
 		{"unauthorized", &transport.Error{StatusCode: 401}, scanner.ExitRegistryUnauthorized},
 		{"forbidden", &transport.Error{StatusCode: 403}, scanner.ExitRegistryUnauthorized},
-		{"missing blob", &transport.Error{StatusCode: 404}, scanner.ExitRegistryError},
+		{"missing blob", &transport.Error{
+			StatusCode: 404,
+			Request:    httptest.NewRequest(http.MethodGet, "https://registry.example.com/v2/demo/blobs/sha256:1234", nil),
+			Errors:     []transport.Diagnostic{{Code: transport.BlobUnknownErrorCode, Message: "layer was removed"}},
+		}, scanner.ExitRegistryError},
 		{"rate limited", &transport.Error{StatusCode: 429}, scanner.ExitRegistryRateLimited},
 		{"unavailable", &transport.Error{StatusCode: 503}, scanner.ExitRegistryError},
 		{"DNS", &net.DNSError{Name: "registry.example.com", Err: "no answer"}, scanner.ExitRegistryError},
@@ -927,8 +940,11 @@ func TestRun_LayerErrors(t *testing.T) {
 			j.engine.OnCreateSBOM(func(context.Context, scanner.SBOMRequest) error {
 				return fmt.Errorf("reading layer: %w", tt.err)
 			})
-			code, message := j.run(image)
+			dir := t.TempDir()
+			writeSecret(t, dir, "", "address", "http://proxy.example.com")
+			code, message := j.run(image, "--registry-proxy-dir", dir)
 			g.Expect(code).To(Equal(tt.code), message.Message)
+			g.Expect(message.Message).To(ContainSubstring("reading layer: " + tt.err.Error()))
 			g.Expect(j.stored(image)).To(BeFalse())
 		})
 	}
@@ -1721,7 +1737,7 @@ func TestRedact(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			secrets := slices.Clone(tt.secrets)
-			g.Expect(redact(tt.text, tt.secrets)).To(Equal(tt.want))
+			g.Expect(scanner.Redact(tt.text, tt.secrets)).To(Equal(tt.want))
 			g.Expect(tt.secrets).To(Equal(secrets), "the list of the caller is not sorted")
 		})
 	}

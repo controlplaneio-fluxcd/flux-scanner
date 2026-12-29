@@ -331,7 +331,7 @@ func openImage(ctx context.Context, req scanner.SBOMRequest) (ftypes.Image, erro
 	}
 	images, err := sbomcmd.PlatformImages(ref, req.Platform,
 		remote.WithContext(ctx),
-		remote.WithTransport(sbomcmd.RegistryTransport{}),
+		remote.WithTransport(sbomcmd.RegistryTransport{Base: req.Transport}),
 		remote.WithUserAgent(userAgent()),
 		remote.WithAuth(sbomcmd.Authenticator(req.Auth)),
 	)

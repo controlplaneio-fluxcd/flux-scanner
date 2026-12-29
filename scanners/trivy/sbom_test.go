@@ -10,13 +10,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
@@ -31,6 +34,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/fake"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/sbomcmd"
 )
 
@@ -437,6 +441,53 @@ func TestCreateSBOM_Credentials(t *testing.T) {
 	defer mu.Unlock()
 	g.Expect(agents).ToNot(BeEmpty())
 	g.Expect(agents).To(HaveEach(HavePrefix("fluxcd-scanner/" + VERSION + " ")))
+}
+
+func TestCreateSBOM_RegistryTLS(t *testing.T) {
+	g := NewWithT(t)
+	registry := newRegistry(t)
+	img := alpineImage(t, "v3.20")
+	image := registry.push(t, "alpine", img)
+	manifest, err := img.Manifest()
+	g.Expect(err).NotTo(HaveOccurred())
+	var layerReads atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v2/alpine/blobs/"+manifest.Layers[0].Digest.String() {
+			layerReads.Add(1)
+		}
+		registry.routes.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	req := newRequest(t, strings.Replace(image, registry.host, server.Listener.Addr().String(), 1), linuxAMD64)
+	engine := newEngine(t, Options{})
+	g.Expect(engine.CreateSBOM(ctx, req)).NotTo(Succeed())
+	req.Transport, err = scanner.NewTransport(&scanner.TLSConfig{CA: testTLSMaterial(t, server).CA}, nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Cleanup(req.Transport.CloseIdleConnections)
+	g.Expect(engine.CreateSBOM(ctx, req)).To(Succeed())
+	g.Expect(purlsOf(t, req.Output)).To(ContainElement(muslPURL))
+
+	t.Run("authenticated CONNECT", func(t *testing.T) {
+		g := NewWithT(t)
+		const host, user, password = "mirror.example.com", "proxy-user", "proxy:p@ssword"
+		proxy := fake.ConnectProxy(t, server, user, password)
+		req := newRequest(t, strings.Replace(image, registry.host, host, 1), linuxAMD64)
+		req.Transport, err = scanner.NewTransport(&scanner.TLSConfig{CA: testTLSMaterial(t, server).CA},
+			&scanner.ProxyConfig{Address: proxy, Username: user, Password: password})
+		g.Expect(err).NotTo(HaveOccurred())
+		t.Cleanup(req.Transport.CloseIdleConnections)
+		req.Transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr != strings.TrimPrefix(proxy, "http://") {
+				t.Errorf("direct dial to %s", addr)
+				return nil, fmt.Errorf("unexpected dial to %s", addr)
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}
+		layerReads.Store(0)
+		g.Expect(engine.CreateSBOM(ctx, req)).To(Succeed())
+		g.Expect(layerReads.Load()).To(BeNumerically(">", 0))
+		g.Expect(purlsOf(t, req.Output)).To(ContainElement(muslPURL))
+	})
 }
 
 func TestCreateSBOM_ContextCancelled(t *testing.T) {

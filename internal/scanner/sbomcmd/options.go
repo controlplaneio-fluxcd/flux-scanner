@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -47,21 +48,21 @@ type options struct {
 	// api is the client of the upload URL.
 	api *client.Client
 
-	uploadURL      string
-	tempDir        string
-	tempLimit      int64
-	memoryLimit    int64
-	deadline       time.Duration
-	provider       string
-	pullSecretsDir string
-	messagePath    string
+	uploadURL        string
+	tempDir          string
+	tempLimit        int64
+	memoryLimit      int64
+	deadline         time.Duration
+	provider         string
+	pullSecretsDir   string
+	registryCertDir  string
+	registryProxyDir string
+	messagePath      string
 }
 
-// parse reads the settings from the arguments and, for a flag that is
-// not given, from its environment variable. A Job gets its memory limit
-// from the kubelet through SBOMMemoryLimitEnv. The termination message
-// path is set also when parse returns an error.
-func (c *command) parse(args []string) (options, error) {
+// parse reads the settings from the flags and their environment variables.
+// It returns the termination message path even when a setting is invalid.
+func (c *command) parse(args []string, controller *http.Client) (options, error) {
 	opts := options{messagePath: defaultMessagePath}
 	var platform, tempLimit, memoryLimit string
 
@@ -76,6 +77,8 @@ func (c *command) parse(args []string) (options, error) {
 	flags.DurationVar(&opts.deadline, scanner.FlagDeadline, defaultDeadline, "the time the command has")
 	flags.StringVar(&opts.provider, scanner.FlagProvider, scanner.ProviderGeneric, "the cloud to get registry credentials from")
 	flags.StringVar(&opts.pullSecretsDir, scanner.FlagPullSecretsDir, "", "the directory the pull secrets are mounted in")
+	flags.StringVar(&opts.registryCertDir, scanner.FlagRegistryCertDir, "", "the directory the registry certificate Secret is mounted in")
+	flags.StringVar(&opts.registryProxyDir, scanner.FlagRegistryProxyDir, "", "the directory the registry proxy Secret is mounted in")
 	flags.StringVar(&opts.messagePath, scanner.FlagTerminationMessagePath, defaultMessagePath, "the file the result is written to")
 
 	err := flags.Parse(args)
@@ -113,7 +116,7 @@ func (c *command) parse(args []string) (options, error) {
 	if opts.platform, err = scanner.ParsePlatform(platform); err != nil {
 		return opts, fmt.Errorf("--platform: %w", err)
 	}
-	if opts.api, err = client.New(opts.uploadURL, nil); err != nil {
+	if opts.api, err = client.New(opts.uploadURL, controller); err != nil {
 		return opts, fmt.Errorf("--upload-url: %w", err)
 	}
 	if info, err := os.Stat(opts.tempDir); err != nil || !info.IsDir() {

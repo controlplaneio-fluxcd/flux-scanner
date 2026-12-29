@@ -7,14 +7,18 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +28,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,6 +49,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/fake"
 )
 
 // testRegistry is the in-process registry of go-containerregistry behind
@@ -1165,6 +1171,131 @@ func TestCreateSBOM_Credentials(t *testing.T) {
 	// libraries log from then on.
 	g := NewWithT(t)
 	g.Expect(libraryLog.clean("Basic flux:secret, Bearer registry-token")).To(Equal("Basic flux:***, Bearer ***"))
+}
+
+func TestCreateSBOM_RegistryTLS(t *testing.T) {
+	g := NewWithT(t)
+	img := imageOf(t, linuxArm64, debianFiles(linuxArm64, "3.5.0-1"))
+	manifest, err := img.Manifest()
+	g.Expect(err).NotTo(HaveOccurred())
+	layer := manifest.Layers[0]
+	wantRange := fmt.Sprintf("bytes=%d-%d", layer.Size/2, layer.Size-1)
+	images := registry.New(registry.Logger(log.New(io.Discard, "", 0)))
+	plain := httptest.NewServer(images)
+	t.Cleanup(plain.Close)
+	index := mutate.AppendManifests(empty.Index, mutate.IndexAddendum{
+		Add: img, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}},
+	})
+	digest, err := index.Digest()
+	g.Expect(err).NotTo(HaveOccurred())
+	ref, err := name.NewDigest(plain.Listener.Addr().String() + "/apps/demo@" + digest.String())
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(remote.WriteIndex(ref, index)).To(Succeed())
+	engine := mustEngine(Options{})
+	result, path, err := createSBOM(t, engine, ref.Name(), linuxArm64, scanner.RegistryAuth{})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(packagesOf(result)).To(ContainElement("openssl@3.5.0-1"))
+	meta := result.Source.Metadata.(syftsource.ImageMetadata)
+	g.Expect(meta.RepoDigests).To(Equal([]string{ref.Name()}))
+	leaf, err := img.Digest()
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(meta.ManifestDigest).To(Equal(leaf.String()))
+	baseline, err := os.ReadFile(path)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	for _, tt := range []struct {
+		name      string
+		auth      tls.ClientAuthType
+		proxy     bool
+		interrupt bool
+	}{
+		{name: "private CA"},
+		{name: "client certificate", auth: tls.RequireAnyClientCert},
+		{name: "authenticated CONNECT", auth: tls.RequireAnyClientCert, proxy: true},
+		{name: "resume through authenticated CONNECT", auth: tls.RequireAnyClientCert, proxy: true, interrupt: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			var layerReads atomic.Int32
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/v2/apps/demo/blobs/"+layer.Digest.String() {
+					n := layerReads.Add(1)
+					if tt.interrupt && n == 1 {
+						blob := httptest.NewRecorder()
+						images.ServeHTTP(blob, r)
+						w.Header().Set("Content-Length", fmt.Sprint(layer.Size))
+						_, _ = w.Write(blob.Body.Next(int(layer.Size / 2)))
+						return
+					}
+					if tt.interrupt && r.Header.Get("Range") != wantRange {
+						t.Errorf("resumed layer with Range %q, want %q", r.Header.Get("Range"), wantRange)
+					}
+				}
+				images.ServeHTTP(w, r)
+			}))
+			server.TLS = &tls.Config{ClientAuth: tt.auth, MinVersion: tls.VersionTLS12}
+			server.StartTLS()
+			t.Cleanup(server.Close)
+
+			host := server.Listener.Addr().String()
+			var proxy *scanner.ProxyConfig
+			if tt.proxy {
+				host = "mirror.example.com"
+				const user, password = "proxy-user", "proxy:p@ssword"
+				proxy = &scanner.ProxyConfig{Address: fake.ConnectProxy(t, server, user, password), Username: user, Password: password}
+			}
+			dir := t.TempDir()
+			req := scanner.SBOMRequest{
+				Image:       strings.Replace(ref.Name(), ref.RegistryStr(), host, 1),
+				Platform:    linuxArm64,
+				Parallelism: 2,
+				TempDir:     t.TempDir(),
+				Output:      filepath.Join(t.TempDir(), "sbom.json"),
+			}
+			material := &scanner.TLSConfig{CA: caOf(server)}
+			if tt.auth == tls.NoClientCert {
+				g.Expect(engine.CreateSBOM(ctx, req)).NotTo(Succeed())
+			}
+			req.CAFile = filepath.Join(dir, "ca.crt")
+			g.Expect(os.WriteFile(req.CAFile, []byte(material.CA), 0o600)).To(Succeed())
+			if tt.auth == tls.RequireAnyClientCert {
+				key, err := x509.MarshalPKCS8PrivateKey(server.TLS.Certificates[0].PrivateKey)
+				g.Expect(err).NotTo(HaveOccurred())
+				material.Cert = caOf(server)
+				material.Key = string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))
+				req.ClientCertFile = filepath.Join(dir, "tls.crt")
+				req.ClientKeyFile = filepath.Join(dir, "tls.key")
+				g.Expect(os.WriteFile(req.ClientCertFile, []byte(material.Cert), 0o600)).To(Succeed())
+				g.Expect(os.WriteFile(req.ClientKeyFile, []byte(material.Key), 0o600)).To(Succeed())
+			}
+			req.Transport, err = scanner.NewTransport(material, proxy)
+			g.Expect(err).NotTo(HaveOccurred())
+			t.Cleanup(req.Transport.CloseIdleConnections)
+			if proxy != nil {
+				req.Transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					if addr != strings.TrimPrefix(proxy.Address, "http://") {
+						t.Errorf("direct dial to %s", addr)
+						return nil, fmt.Errorf("unexpected dial to %s", addr)
+					}
+					return (&net.Dialer{}).DialContext(ctx, network, addr)
+				}
+			}
+			// Stereoscope takes its proxy from the process default set by the sbom command.
+			original := http.DefaultTransport
+			http.DefaultTransport = req.Transport
+			t.Cleanup(func() { http.DefaultTransport = original })
+			g.Expect(engine.CreateSBOM(ctx, req)).To(Succeed())
+			g.Expect(entries(t, req.TempDir)).To(BeEmpty())
+			if tt.interrupt {
+				g.Expect(layerReads.Load()).To(Equal(int32(2)))
+			} else {
+				g.Expect(layerReads.Load()).To(BeNumerically(">", 0))
+			}
+			got, err := os.ReadFile(req.Output)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(got).To(MatchJSON(strings.ReplaceAll(string(baseline), ref.RegistryStr(), host)))
+		})
+	}
 }
 
 func TestCreateSBOM_Context(t *testing.T) {

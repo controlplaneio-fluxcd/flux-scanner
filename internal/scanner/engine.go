@@ -6,6 +6,7 @@ package scanner
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 )
 
@@ -152,6 +153,17 @@ type SBOMRequest struct {
 	// Auth holds the credentials for the registry of the image. The engine
 	// uses these and no others, such as the ones of a Docker config file.
 	Auth RegistryAuth
+
+	// Transport is the transport for registry requests. A nil transport
+	// uses the registry client's defaults.
+	Transport *http.Transport
+
+	// CAFile is the optional file of CA certificates to trust for registry requests.
+	CAFile string
+
+	// ClientCertFile and ClientKeyFile are the optional client certificate and key for registry requests.
+	ClientCertFile string
+	ClientKeyFile  string
 
 	// TempDir is the one directory the engine can write to.
 	TempDir string
