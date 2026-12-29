@@ -20,8 +20,8 @@ jobs:
         with:
           go-version: 1.27.x
           cache-dependency-path: |
-            **/go.sum
-            **/go.mod
+            go.sum
+            go.mod
       - name: Run linters
         run: make lint
       - name: Run controller tests
@@ -47,8 +47,10 @@ jobs:
         with:
           go-version: 1.27.x
           cache-dependency-path: |
-            **/go.sum
-            **/go.mod
+            go.sum
+            go.mod
+            scanners/grype/go.sum
+            scanners/grype/go.mod
       - name: Run linters
         run: make grype-lint
       - name: Run Grype scanner tests
@@ -74,8 +76,10 @@ jobs:
         with:
           go-version: 1.27.x
           cache-dependency-path: |
-            **/go.sum
-            **/go.mod
+            go.sum
+            go.mod
+            scanners/trivy/go.sum
+            scanners/trivy/go.mod
       - name: Run linters
         run: make trivy-lint
       - name: Run Trivy scanner tests
