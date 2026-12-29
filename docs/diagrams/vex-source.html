@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VEX documents shipped from Git to Flux Scanner</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600&family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --paper:      #f5f5f5;
+      --paper-2:    #ffffff;
+      --ink:        #2d3142;
+      --ink-rgb:    45,49,66;
+      --muted:      #4f5d75;
+      --muted-rgb:  79,93,117;
+      --soft:       #7a8399;
+      --accent:     #eb6c36;
+      --accent-rgb: 235,108,54;
+      --link:       #2e5aa8;
+      --agent:      #7a55c7;
+      --agent-rgb:  122,85,199;
+      --color-paper:  var(--paper);
+      --color-ink:    var(--ink);
+      --color-muted:  var(--muted);
+      --color-accent: var(--accent);
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', serif;
+      --font-title:    'Inter', system-ui, sans-serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+    :root:has(#theme:checked),
+    :root:has(#dark:target) {
+      --paper:      #2d3142;
+      --paper-2:    #393e53;
+      --ink:        #f5f5f5;
+      --ink-rgb:    245,245,245;
+      --muted:      #bfc0c0;
+      --muted-rgb:  191,192,192;
+      --soft:       #8e98ac;
+      --accent:     #f08a59;
+      --accent-rgb: 240,138,89;
+      --link:       #6a95d8;
+      --agent:      #a98ce6;
+      --agent-rgb:  169,140,230;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      display: flex;
+      justify-content: center;
+      padding: 1.25rem 1.5rem 1rem;
+    }
+
+    .frame { width: 100%; max-width: 1080px; position: relative; }
+
+    .theme-toggle {
+      position: absolute;
+      top: 0;
+      right: 0;
+      opacity: 0;
+      transition: opacity 120ms ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      cursor: pointer;
+      user-select: none;
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+    }
+    .frame:hover .theme-toggle, .theme-toggle:focus-within { opacity: 1; }
+    @media print { .theme-toggle { display: none; } }
+    .theme-toggle input { position: absolute; opacity: 0; width: 0; height: 0; }
+    .theme-toggle .track {
+      width: 28px;
+      height: 16px;
+      border-radius: 8px;
+      border: 1px solid rgba(var(--ink-rgb), 0.30);
+      background: rgba(var(--ink-rgb), 0.05);
+      position: relative;
+      transition: background 120ms ease;
+    }
+    .theme-toggle .track::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--color-muted);
+      transition: transform 120ms ease;
+    }
+    .theme-toggle input:checked + .track { background: rgba(var(--accent-rgb), 0.15); border-color: var(--accent); }
+    .theme-toggle input:checked + .track::after { transform: translateX(12px); background: var(--accent); }
+    .theme-toggle input:focus-visible + .track { outline: 2px solid var(--link); outline-offset: 2px; }
+
+    svg { width: 100%; min-width: 952px; display: block; }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <span id="dark" hidden></span>
+    <label class="theme-toggle"><input type="checkbox" id="theme"><span class="track"></span><span>Dark</span></label>
+
+    <svg viewBox="16 16 952 344" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="VEX documents shipped from Git to Flux Scanner" aria-describedby="vex-source-desc">
+      <desc id="vex-source-desc">An AI agent, or a person, proposes a VEX statement in a pull request to a Git repository of OpenVEX documents, and the platform team reviews and merges it. Flux source-controller pulls and verifies the repository and serves it as an artifact. Flux Scanner reads the reference to that source from its ScannerConfig, downloads the documents, applies their statements to the findings of every namespace and publishes the results, where a suppressed finding is listed with the reason the statement gives.</desc>
+      <defs>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="var(--muted)"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="var(--link)"/></marker>
+      </defs>
+
+      <rect x="16" y="16" width="952" height="344" fill="var(--paper)"/>
+
+      <!-- ===== Arrows ===== -->
+      <path d="M184,160 H288" fill="none" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
+      <path d="M364,96 V128" fill="none" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
+      <path d="M544,160 H440" fill="none" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
+      <path d="M800,160 H696" fill="none" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
+      <path d="M876,128 V96" fill="none" stroke="var(--muted)" stroke-dasharray="4,3" marker-end="url(#arrow)" stroke-width="1.2"/>
+      <path d="M876,192 V224" fill="none" stroke="var(--muted)" stroke-dasharray="4,3" marker-end="url(#arrow)" stroke-width="1.2"/>
+
+      <!-- ===== Arrow labels ===== -->
+      <rect x="197" y="140" width="78" height="12" rx="2" fill="var(--paper)"/>
+      <text x="236" y="149" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">PULL REQUEST</text>
+      <rect x="366" y="106" width="90" height="12" rx="2" fill="var(--paper)"/>
+      <text x="372" y="115" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="start" letter-spacing="0.08em">REVIEW + MERGE</text>
+      <rect x="450" y="140" width="84" height="12" rx="2" fill="var(--paper)"/>
+      <text x="492" y="149" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">PULL + VERIFY</text>
+      <rect x="706" y="140" width="84" height="12" rx="2" fill="var(--paper)"/>
+      <text x="748" y="149" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">VEX DOCUMENTS</text>
+      <rect x="756" y="106" width="114" height="12" rx="2" fill="var(--paper)"/>
+      <text x="868" y="115" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.08em">SUPPRESS + PUBLISH</text>
+      <rect x="878" y="202" width="66" height="12" rx="2" fill="var(--paper)"/>
+      <text x="884" y="211" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="start" letter-spacing="0.08em">SOURCE REF</text>
+
+      <!-- ===== Nodes ===== -->
+      <!-- AI agent -->
+      <rect x="32" y="128" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="32" y="128" width="152" height="64" rx="6" fill="rgba(var(--agent-rgb),0.10)" stroke="var(--agent)" stroke-width="1"/>
+      <text x="108" y="158" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">AI agent</text>
+      <text x="108" y="174" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">writes VEX statements</text>
+      <!-- Platform team -->
+      <rect x="288" y="32" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="288" y="32" width="152" height="64" rx="6" fill="rgba(var(--ink-rgb),0.06)" stroke="rgba(var(--ink-rgb),0.28)" stroke-width="1"/>
+      <text x="364" y="62" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Platform team</text>
+      <text x="364" y="78" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">reviews the statements</text>
+      <!-- Git repository -->
+      <rect x="288" y="128" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="288" y="128" width="152" height="64" rx="6" fill="rgba(var(--ink-rgb),0.06)" stroke="rgba(var(--ink-rgb),0.28)" stroke-width="1"/>
+      <text x="364" y="158" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Git repository</text>
+      <text x="364" y="174" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">security/vex/*.json</text>
+      <!-- Flux source-controller -->
+      <rect x="544" y="128" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="544" y="128" width="152" height="64" rx="6" fill="var(--paper-2)" stroke="var(--ink)" stroke-width="1"/>
+      <text x="620" y="158" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Flux source-controller</text>
+      <text x="620" y="174" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">GitRepository</text>
+      <!-- Flux Scanner -->
+      <rect x="800" y="128" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="800" y="128" width="152" height="64" rx="6" fill="rgba(var(--accent-rgb),0.08)" stroke="var(--accent)" stroke-width="1"/>
+      <text x="876" y="158" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Flux Scanner</text>
+      <text x="876" y="174" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">controller</text>
+      <!-- App namespaces -->
+      <rect x="800" y="32" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="800" y="32" width="152" height="64" rx="6" fill="rgba(var(--ink-rgb),0.06)" stroke="rgba(var(--ink-rgb),0.28)" stroke-width="1"/>
+      <text x="876" y="62" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">App namespaces</text>
+      <text x="876" y="78" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">scan results</text>
+      <!-- ScannerConfig -->
+      <rect x="800" y="224" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="800" y="224" width="152" height="64" rx="6" fill="var(--paper-2)" stroke="var(--ink)" stroke-width="1"/>
+      <text x="876" y="254" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">ScannerConfig</text>
+      <text x="876" y="270" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">spec.vex.sourceRef</text>
+
+      <!-- ===== Legend ===== -->
+      <line x1="32" y1="320" x2="952" y2="320" stroke="rgba(var(--ink-rgb),0.10)" stroke-width="0.8"/>
+      <line x1="32" y1="341" x2="60" y2="341" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
+      <text x="68" y="344" fill="var(--muted)" font-size="8.5" font-family="'Geist', sans-serif">Network request</text>
+      <line x1="150" y1="341" x2="178" y2="341" stroke="var(--muted)" stroke-dasharray="4,3" marker-end="url(#arrow)" stroke-width="1.2"/>
+      <text x="186" y="344" fill="var(--muted)" font-size="8.5" font-family="'Geist', sans-serif">Kubernetes API</text>
+      <rect x="268" y="336" width="14" height="10" rx="2" fill="var(--paper-2)" stroke="var(--ink)" stroke-width="1"/>
+      <text x="288" y="344" fill="var(--muted)" font-size="8.5" font-family="'Geist', sans-serif">Flux component</text>
+      <svg x="871" y="334" width="14" height="14" viewBox="0 0 512 512" aria-hidden="true">
+        <path d="M392.294 423.731C317.276 484.792 209.992 488.438 131.41 432.64C49.0496 374.139 18.473 265.83 55.9411 174.152L107.377 200.745C83.9168 263.188 101.796 333.64 154.081 377.508C191.642 409.006 243.692 420.71 293.304 408.811L284.375 371.507C246.497 380.59 207.022 371.845 178.729 348.129C135.332 311.695 123.218 251.116 149.248 200.806L158.075 183.757L38.7277 122.081L29.9213 139.11C-28.0371 251.003 6.06208 390.646 109.189 463.923C170.271 507.279 246.036 520.192 315.894 503.306C351.949 494.592 386.437 477.962 416.512 453.489C425.4 446.239 433.633 438.2 441.498 429.844L405.996 411.494C401.582 415.754 397.046 419.871 392.294 423.731Z" fill="var(--ink)"/>
+        <path d="M402.964 48.087C311.46 -16.9984 185.969 -13.527 97.8227 56.5555C87.9002 64.4198 78.7763 73.1853 70.2054 82.3501L105.687 100.68C110.797 95.7542 116.101 91.0029 121.682 86.5587C196.557 27.0643 303.063 24.0742 380.733 79.3088C463.002 137.83 493.507 246.098 460.186 339.845L408.75 313.252C428.052 248.811 410.276 178.442 358.164 134.564C319.621 102.072 266.301 90.8083 215.398 103.895L224.563 141.138C263.291 130.877 304.435 139.438 333.476 163.912C376.74 200.346 388.772 260.844 362.783 311.081L353.956 328.131L473.324 389.806L482.109 372.777C539.996 260.936 505.989 121.375 402.975 48.0768L402.964 48.087Z" fill="var(--ink)"/>
+      </svg>
+      <text x="952" y="344" fill="var(--muted)" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="end">fluxoperator.dev</text>
+    </svg>
+  </div>
+</body>
+</html>

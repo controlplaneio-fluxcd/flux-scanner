@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CVE triage with Flux Scanner</title>
+  <title>AI agents fix CVEs from Flux Scanner reports</title>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600&family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -18,6 +18,8 @@
       --accent:     #eb6c36;
       --accent-rgb: 235,108,54;
       --link:       #2e5aa8;
+      --agent:      #7a55c7;
+      --agent-rgb:  122,85,199;
       --color-paper:  var(--paper);
       --color-ink:    var(--ink);
       --color-muted:  var(--muted);
@@ -39,6 +41,8 @@
       --accent:     #f08a59;
       --accent-rgb: 240,138,89;
       --link:       #6a95d8;
+      --agent:      #a98ce6;
+      --agent-rgb:  169,140,230;
     }
 
     body {
@@ -97,16 +101,6 @@
     .theme-toggle input:checked + .track::after { transform: translateX(12px); background: var(--accent); }
     .theme-toggle input:focus-visible + .track { outline: 2px solid var(--link); outline-offset: 2px; }
 
-    h1 {
-      font-family: var(--font-title);
-      font-size: 1.375rem;
-      font-weight: 600;
-      letter-spacing: -0.02em;
-      line-height: 1.2;
-      color: var(--color-ink);
-      margin-bottom: 1rem;
-    }
-
     svg { width: 100%; min-width: 952px; display: block; }
   </style>
 </head>
@@ -114,10 +108,9 @@
   <div class="frame">
     <span id="dark" hidden></span>
     <label class="theme-toggle"><input type="checkbox" id="theme"><span class="track"></span><span>Dark</span></label>
-    <h1>CVE triage with Flux Scanner</h1>
 
-    <svg viewBox="16 16 952 344" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="CVE triage with Flux Scanner" aria-describedby="agent-scan-results-desc">
-      <desc id="agent-scan-results-desc">The AI agent searches the findings with the grep option of the Flux MCP Server tool read_flux_artifact_files. The MCP Server reads the VulnerabilityScan and the ExternalArtifact of the app namespace through the Kubernetes API, and downloads the CSV findings from Flux Scanner over HTTP. Flux Scanner watches the pods of the namespace and creates one SBOM Job per image. The Job pulls the image from its registry and uploads the SBOM to Flux Scanner, which passes it to the scanner engine, Grype or Trivy. The engine matches the packages against its vulnerability database, checks for a newer database every two hours and scans the stored SBOMs again without pulling the images. Flux Scanner publishes the findings as an ExternalArtifact in the app namespace.</desc>
+    <svg viewBox="16 16 952 344" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="AI agents fix CVEs from Flux Scanner reports" aria-describedby="agent-scan-results-desc">
+      <desc id="agent-scan-results-desc">The AI agent searches the findings with the grep option of the Flux MCP Server tool read_flux_artifact_files, and opens a pull request in the app repository with the fix, such as a patched dependency or a newer base image. The image built from the repository is deployed to the app namespace, where Flux Scanner scans it. The MCP Server reads the VulnerabilityScan and the ExternalArtifact of the app namespace through the Kubernetes API, and downloads the CSV findings from Flux Scanner over HTTP. Flux Scanner watches the pods of the namespace and creates one SBOM Job per image. The Job pulls the image from its registry and uploads the SBOM to Flux Scanner, which passes it to the scanner engine, Grype or Trivy. The engine matches the packages against its vulnerability database, checks for a newer database every two hours and scans the stored SBOMs again without pulling the images. Flux Scanner publishes the findings as an ExternalArtifact in the app namespace.</desc>
       <defs>
         <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="var(--muted)"/></marker>
         <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="var(--link)"/></marker>
@@ -129,7 +122,11 @@
       <!-- AI agent -> MCP Server -->
       <path d="M184,160 H288" fill="none" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
       <!-- MCP Server -> app namespace -->
-      <path d="M364,128 V72 Q364,64 372,64 H544" fill="none" stroke="var(--muted)" stroke-dasharray="4,3" marker-end="url(#arrow)" stroke-width="1.2"/>
+      <path d="M364,128 V88 Q364,80 372,80 H544" fill="none" stroke="var(--muted)" stroke-dasharray="4,3" marker-end="url(#arrow)" stroke-width="1.2"/>
+      <!-- AI agent -> app repository -->
+      <path d="M108,128 V96" fill="none" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
+      <!-- App repository -> app namespace -->
+      <path d="M184,52 H544" fill="none" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
       <!-- MCP Server -> Flux Scanner -->
       <path d="M440,160 H544" fill="none" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
       <!-- Flux Scanner -> app namespace -->
@@ -148,8 +145,12 @@
       <!-- ===== Arrow labels ===== -->
       <rect x="205" y="140" width="62" height="12" rx="2" fill="var(--paper)"/>
       <text x="236" y="149" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">GREP CVES</text>
-      <rect x="418" y="44" width="72" height="12" rx="2" fill="var(--paper)"/>
-      <text x="454" y="53" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">SCAN STATUS</text>
+      <rect x="418" y="60" width="72" height="12" rx="2" fill="var(--paper)"/>
+      <text x="454" y="69" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">SCAN STATUS</text>
+      <rect x="319" y="32" width="90" height="12" rx="2" fill="var(--paper)"/>
+      <text x="364" y="41" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">BUILD + DEPLOY</text>
+      <rect x="110" y="106" width="78" height="12" rx="2" fill="var(--paper)"/>
+      <text x="116" y="115" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="start" letter-spacing="0.08em">PULL REQUEST</text>
       <rect x="453" y="140" width="78" height="12" rx="2" fill="var(--paper)"/>
       <text x="492" y="149" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CSV FINDINGS</text>
       <rect x="622" y="106" width="90" height="12" rx="2" fill="var(--paper)"/>
@@ -168,9 +169,14 @@
       <!-- ===== Nodes ===== -->
       <!-- AI agent -->
       <rect x="32" y="128" width="152" height="64" rx="6" fill="var(--paper)"/>
-      <rect x="32" y="128" width="152" height="64" rx="6" fill="rgba(var(--ink-rgb),0.06)" stroke="rgba(var(--ink-rgb),0.28)" stroke-width="1"/>
+      <rect x="32" y="128" width="152" height="64" rx="6" fill="rgba(var(--agent-rgb),0.10)" stroke="var(--agent)" stroke-width="1"/>
       <text x="108" y="158" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">AI agent</text>
-      <text x="108" y="174" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">triages CVEs</text>
+      <text x="108" y="174" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">triages and fixes CVEs</text>
+      <!-- App repository -->
+      <rect x="32" y="32" width="152" height="64" rx="6" fill="var(--paper)"/>
+      <rect x="32" y="32" width="152" height="64" rx="6" fill="rgba(var(--ink-rgb),0.06)" stroke="rgba(var(--ink-rgb),0.28)" stroke-width="1"/>
+      <text x="108" y="62" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">App repository</text>
+      <text x="108" y="78" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">dependencies, Dockerfile</text>
       <!-- Flux MCP Server -->
       <rect x="288" y="128" width="152" height="64" rx="6" fill="var(--paper)"/>
       <rect x="288" y="128" width="152" height="64" rx="6" fill="var(--paper-2)" stroke="var(--ink)" stroke-width="1"/>
@@ -210,11 +216,16 @@
       <!-- ===== Legend ===== -->
       <line x1="32" y1="320" x2="952" y2="320" stroke="rgba(var(--ink-rgb),0.10)" stroke-width="0.8"/>
       <line x1="32" y1="341" x2="60" y2="341" stroke="var(--link)" marker-end="url(#arrow-link)" stroke-width="1.2"/>
-      <text x="68" y="344" fill="var(--muted)" font-size="8.5" font-family="'Geist', sans-serif">HTTP or HTTPS</text>
+      <text x="68" y="344" fill="var(--muted)" font-size="8.5" font-family="'Geist', sans-serif">Network request</text>
       <line x1="150" y1="341" x2="178" y2="341" stroke="var(--muted)" stroke-dasharray="4,3" marker-end="url(#arrow)" stroke-width="1.2"/>
       <text x="186" y="344" fill="var(--muted)" font-size="8.5" font-family="'Geist', sans-serif">Kubernetes API</text>
       <rect x="268" y="336" width="14" height="10" rx="2" fill="var(--paper-2)" stroke="var(--ink)" stroke-width="1"/>
       <text x="288" y="344" fill="var(--muted)" font-size="8.5" font-family="'Geist', sans-serif">Flux component</text>
+      <svg x="871" y="334" width="14" height="14" viewBox="0 0 512 512" aria-hidden="true">
+        <path d="M392.294 423.731C317.276 484.792 209.992 488.438 131.41 432.64C49.0496 374.139 18.473 265.83 55.9411 174.152L107.377 200.745C83.9168 263.188 101.796 333.64 154.081 377.508C191.642 409.006 243.692 420.71 293.304 408.811L284.375 371.507C246.497 380.59 207.022 371.845 178.729 348.129C135.332 311.695 123.218 251.116 149.248 200.806L158.075 183.757L38.7277 122.081L29.9213 139.11C-28.0371 251.003 6.06208 390.646 109.189 463.923C170.271 507.279 246.036 520.192 315.894 503.306C351.949 494.592 386.437 477.962 416.512 453.489C425.4 446.239 433.633 438.2 441.498 429.844L405.996 411.494C401.582 415.754 397.046 419.871 392.294 423.731Z" fill="var(--ink)"/>
+        <path d="M402.964 48.087C311.46 -16.9984 185.969 -13.527 97.8227 56.5555C87.9002 64.4198 78.7763 73.1853 70.2054 82.3501L105.687 100.68C110.797 95.7542 116.101 91.0029 121.682 86.5587C196.557 27.0643 303.063 24.0742 380.733 79.3088C463.002 137.83 493.507 246.098 460.186 339.845L408.75 313.252C428.052 248.811 410.276 178.442 358.164 134.564C319.621 102.072 266.301 90.8083 215.398 103.895L224.563 141.138C263.291 130.877 304.435 139.438 333.476 163.912C376.74 200.346 388.772 260.844 362.783 311.081L353.956 328.131L473.324 389.806L482.109 372.777C539.996 260.936 505.989 121.375 402.975 48.0768L402.964 48.087Z" fill="var(--ink)"/>
+      </svg>
+      <text x="952" y="344" fill="var(--muted)" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="end">fluxoperator.dev</text>
     </svg>
   </div>
 </body>

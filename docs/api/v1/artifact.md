@@ -476,3 +476,10 @@ awk -F, 'NR > 1 && $1 == ""' index.csv
 
 The workloads are on every line of an image's file, so the answer to "who has
 this CVE" names the workloads without a second read of the index.
+
+An agent connected to the [Flux MCP Server](https://fluxoperator.dev/mcp-server/)
+running in the cluster reads the same files without a download. It passes the
+`flux-scanner-result` ExternalArtifact of the namespace to `list_flux_artifact_files`
+to see the files, and to `read_flux_artifact_files` to read or search them. The
+`grep` option of that tool takes the expressions above, such as `^critical,fixed,`,
+and `paths` set to `images/**` keeps the search to the image files.
