@@ -78,7 +78,7 @@ test: tidy generate fmt vet envtest kustomize download-crd-deps ## Run all unit 
 	KUSTOMIZE="$(KUSTOMIZE)" KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./... -race $(GO_TEST_ARGS) -coverprofile cover.out
 
 .PHONY: lint
-lint: golangci-lint ## Run golangci linters.
+lint: fix golangci-lint ## Run go fix and golangci linters.
 	$(GOLANGCI_LINT) run
 
 ##@ Build
@@ -150,7 +150,7 @@ grype-test: grype-tidy grype-fmt grype-vet ## Run the tests of the Grype scanner
 	cd $(GRYPE_DIR) && go test ./... -race $(GO_TEST_ARGS) -coverprofile cover.out
 
 .PHONY: grype-lint
-grype-lint: golangci-lint ## Run golangci linters against the Grype scanner.
+grype-lint: grype-fix golangci-lint ## Run go fix and golangci linters against the Grype scanner.
 	cd $(GRYPE_DIR) && $(GOLANGCI_LINT) run --config $(CURDIR)/.golangci.yml
 
 .PHONY: grype-build
@@ -197,7 +197,7 @@ trivy-test: trivy-tidy trivy-fmt trivy-vet ## Run the tests of the Trivy scanner
 	cd $(TRIVY_DIR) && go test ./... -race $(GO_TEST_ARGS) -coverprofile cover.out
 
 .PHONY: trivy-lint
-trivy-lint: golangci-lint ## Run golangci linters against the Trivy scanner.
+trivy-lint: trivy-fix golangci-lint ## Run go fix and golangci linters against the Trivy scanner.
 	cd $(TRIVY_DIR) && $(GOLANGCI_LINT) run --config $(CURDIR)/.golangci.yml
 
 .PHONY: trivy-build
