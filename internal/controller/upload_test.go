@@ -211,6 +211,7 @@ func TestUploadServer_Restart(t *testing.T) {
 		return cached.Get(ctx, client.ObjectKeyFromObject(job), &batchv1.Job{})
 	}, timeout).Should(Succeed())
 	u.Jobs.options.sbomJobSettings = sbomJobSettings{}
+	u.Jobs.cluster = nil
 	g.Expect(u.Jobs.Sync(ctx)).To(Succeed())
 	handler := u.endpoint.Handler()
 
@@ -225,6 +226,22 @@ func TestUploadServer_Restart(t *testing.T) {
 	g.Expect(u.uploaded()).To(HaveKey(job.UID))
 	_, err = u.lookup(ctx)
 	g.Expect(scannerclient.Reason(err)).To(Equal(scanner.ReasonNotSupported))
+}
+
+func TestUploadServer_ClusterNotSupported(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	u := newUploadTest(t, g)
+	image := newTestImages(1)[0]
+	request(ctx, g, u.Jobs, image)
+	job := getSBOMJob(ctx, g, u.namespace, image.key)
+	g.Expect(u.Jobs.checkCluster(ctx, &serverVersion{version: "v1.34"})).To(Succeed())
+	g.Expect(u.upload(ctx, g, image)).To(Succeed())
+	g.Expect(u.uploaded()).To(HaveKey(job.UID))
+	playJob(ctx, g, job, "complete")
+	g.Expect(u.Jobs.Sync(ctx)).To(Succeed())
+	g.Expect(jobImages(ctx, g, u.namespace)).To(BeEmpty())
+	g.Expect(u.Jobs.images[image.key].failure).To(BeNil())
+	g.Expect(u.Jobs.images[image.key].retryAt).To(Equal(u.clock.Now().Add(uploadedDelay)))
 }
 
 // Once the only scan is suspended, no reconciliation observes the end of
@@ -538,7 +555,7 @@ func TestUploadServer_TooManyRequests(t *testing.T) {
 
 	settings := u.Jobs.currentOptions().sbomJobSettings
 	settings.MaxJobs = 1
-	g.Expect(u.Jobs.configure(t.Context(), settings)).To(Succeed())
+	u.Jobs.setJobSettings(settings)
 	results := make(chan int, 5)
 	for range 4 {
 		go func() { results <- send().Code }()
@@ -559,11 +576,11 @@ func TestUploadServer_TooManyRequests(t *testing.T) {
 	g.Expect(started).NotTo(Receive())
 
 	settings.MaxJobs = 3
-	g.Expect(u.Jobs.configure(t.Context(), settings)).To(Succeed())
+	u.Jobs.setJobSettings(settings)
 	go func() { results <- send().Code }()
 	g.Eventually(started, timeout).Should(Receive())
 	settings.MaxJobs = 1
-	g.Expect(u.Jobs.configure(t.Context(), settings)).To(Succeed())
+	u.Jobs.setJobSettings(settings)
 	g.Expect(send().Code).To(Equal(http.StatusTooManyRequests))
 	unblock()
 	for range 5 {

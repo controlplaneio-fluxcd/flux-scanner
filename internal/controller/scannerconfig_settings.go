@@ -38,6 +38,7 @@ func jobSettings(spec fluxcdv1.ScannerConfigSpec) sbomJobSettings {
 		Deadline:    ptr.Deref(job.Timeout, metav1.Duration{Duration: fluxcdv1.DefaultSBOMJobTimeout}).Duration,
 		MemoryLimit: ptr.Deref(job.MemoryLimit, resource.MustParse("2Gi")),
 		TempLimit:   ptr.Deref(job.TempLimit, resource.MustParse("1Gi")),
+		Tolerations: job.Tolerations,
 	}
 }
 

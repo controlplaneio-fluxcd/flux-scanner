@@ -304,7 +304,10 @@ func TestTransformNode(t *testing.T) {
 			ResourceVersion: "77",
 		},
 		Status: corev1.NodeStatus{
-			NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "arm64"},
+			NodeInfo: corev1.NodeSystemInfo{
+				OperatingSystem: "linux", Architecture: "arm64",
+				KubeletVersion: "v1.36.1", ContainerRuntimeVersion: "containerd://2.3.1",
+			},
 		},
 	}
 	g.Expect(got).To(Equal(want))

@@ -4,20 +4,23 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
@@ -94,7 +97,7 @@ type SBOMJobOptions struct {
 	// When it is empty, PodName is required to read the running image.
 	ScannerImage string
 
-	// PodName names the controller pod whose node scheduling settings the Jobs use.
+	// PodName names the controller pod that runs the scanner container.
 	PodName string
 
 	// UploadURL is the address of the upload endpoint of the controller
@@ -119,18 +122,30 @@ type sbomJobSettings struct {
 
 	// MaxJobs is the number of Jobs that run at once.
 	MaxJobs int
+
+	// Tolerations are the node taints a Job may tolerate, in configuration order.
+	Tolerations []corev1.Toleration
 }
 
 // sameJob compares the settings of one Job, excluding how many Jobs may run at once.
 func (s sbomJobSettings) sameJob(other sbomJobSettings) bool {
 	return s.Deadline == other.Deadline &&
-		s.MemoryLimit.Equal(other.MemoryLimit) && s.TempLimit.Equal(other.TempLimit)
+		s.MemoryLimit.Equal(other.MemoryLimit) && s.TempLimit.Equal(other.TempLimit) &&
+		slices.EqualFunc(s.Tolerations, other.Tolerations, sameToleration)
+}
+
+// sameToleration compares two tolerations after accounting for Kubernetes defaults.
+func sameToleration(a, b corev1.Toleration) bool {
+	return a.Key == b.Key && a.Effect == b.Effect && a.Value == b.Value &&
+		cmp.Or(a.Operator, corev1.TolerationOpEqual) == cmp.Or(b.Operator, corev1.TolerationOpEqual) &&
+		ptr.Equal(a.TolerationSeconds, b.TolerationSeconds)
 }
 
 // adoptedJobSettings recovers the settings of a Job started by an earlier controller.
 func adoptedJobSettings(job *batchv1.Job) sbomJobSettings {
 	var settings sbomJobSettings
 	pod := &job.Spec.Template.Spec
+	settings.Tolerations = pod.Tolerations
 	for _, c := range pod.Containers {
 		if c.Name != sbomContainerName {
 			continue
@@ -183,7 +198,44 @@ func (o SBOMJobOptions) Validate() error {
 	if o.MaxJobs > 64 {
 		errs = append(errs, errors.New("the number of SBOM jobs at once must be at most 64"))
 	}
+	for i, t := range o.Tolerations {
+		if err := validateToleration(t); err != nil {
+			errs = append(errs, fmt.Errorf("spec.sbom.job.tolerations[%d]: %w", i, err))
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// validateToleration checks the pod toleration rules that do not require feature gates.
+func validateToleration(t corev1.Toleration) error {
+	if t.Key == "" {
+		if t.Operator != corev1.TolerationOpExists {
+			return errors.New("operator must be Exists when key is empty")
+		}
+	} else if errs := content.IsLabelKey(t.Key); len(errs) > 0 {
+		return fmt.Errorf("invalid key: %s", strings.Join(errs, "; "))
+	}
+	switch t.Operator {
+	case "", corev1.TolerationOpEqual:
+		if errs := content.IsLabelValue(t.Value); len(errs) > 0 {
+			return fmt.Errorf("invalid value: %s", strings.Join(errs, "; "))
+		}
+	case corev1.TolerationOpExists:
+		if t.Value != "" {
+			return errors.New("value must be empty when operator is Exists")
+		}
+	default:
+		return errors.New("operator must be Equal or Exists")
+	}
+	switch t.Effect {
+	case "", corev1.TaintEffectNoExecute, corev1.TaintEffectNoSchedule, corev1.TaintEffectPreferNoSchedule:
+	default:
+		return errors.New("effect must be NoExecute, NoSchedule, PreferNoSchedule or empty")
+	}
+	if t.TolerationSeconds != nil && t.Effect != corev1.TaintEffectNoExecute {
+		return errors.New("effect must be NoExecute when tolerationSeconds is set")
+	}
+	return nil
 }
 
 // sbomJobLabels returns the labels of an SBOM Job and of its pod.
@@ -256,7 +308,7 @@ func sbomJobFinished(job *batchv1.Job) (finished, succeeded bool) {
 	return finished, false
 }
 
-// SBOMJobTemplate holds the scanner image and node scheduling settings for SBOM Jobs.
+// SBOMJobTemplate identifies the scanner image for SBOM Jobs and how to pull it.
 type SBOMJobTemplate struct {
 	// Image is the image of the scanner program.
 	Image string
@@ -264,10 +316,6 @@ type SBOMJobTemplate struct {
 	// PullPolicy is the pull policy of the scanner container of the pod
 	// of the controller. Empty leaves the choice to Kubernetes.
 	PullPolicy corev1.PullPolicy
-
-	Tolerations  []corev1.Toleration
-	NodeSelector map[string]string
-	NodeAffinity *corev1.NodeAffinity
 }
 
 // newSBOMJob returns the Job that makes the SBOM of the image at reference
@@ -294,20 +342,9 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, tem
 		memoryRequest = opts.MemoryLimit
 	}
 
-	nodeSelector := make(map[string]string, len(template.NodeSelector)+1)
-	maps.Copy(nodeSelector, template.NodeSelector)
-	// The scanner image only runs on Linux.
-	nodeSelector[corev1.LabelOSStable] = string(corev1.Linux)
-	var affinity *corev1.Affinity
-	if template.NodeAffinity != nil {
-		affinity = &corev1.Affinity{NodeAffinity: template.NodeAffinity.DeepCopy()}
-	}
-	var tolerations []corev1.Toleration
-	if template.Tolerations != nil {
-		tolerations = make([]corev1.Toleration, len(template.Tolerations))
-		for i := range template.Tolerations {
-			template.Tolerations[i].DeepCopyInto(&tolerations[i])
-		}
+	tolerations := slices.Clone(opts.Tolerations)
+	for i := range tolerations {
+		opts.Tolerations[i].DeepCopyInto(&tolerations[i])
 	}
 
 	return &batchv1.Job{
@@ -329,9 +366,11 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, tem
 					Annotations: annotations,
 				},
 				Spec: corev1.PodSpec{
-					RestartPolicy:                corev1.RestartPolicyNever,
-					NodeSelector:                 nodeSelector,
-					Affinity:                     affinity,
+					RestartPolicy: corev1.RestartPolicyNever,
+					NodeSelector: map[string]string{
+						corev1.LabelOSStable:   string(corev1.Linux),
+						corev1.LabelArchStable: key.Arch,
+					},
 					Tolerations:                  tolerations,
 					ActiveDeadlineSeconds:        new(int64(opts.Deadline / time.Second)),
 					ServiceAccountName:           SBOMJobName,
@@ -394,30 +433,20 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, tem
 	}
 }
 
-// JobTemplate reads the node scheduling settings and, unless overridden, the
-// scanner image from the controller pod. It is not ready while waiting for
-// the scanner container to report its image.
+// JobTemplate resolves the scanner image and pull policy. Without an override
+// it waits for the scanner container to report its image.
 func (o SBOMJobOptions) JobTemplate(ctx context.Context, reader client.Reader) (template SBOMJobTemplate, ready bool, err error) {
 	template.Image = o.ScannerImage
-	if o.PodName == "" {
-		if template.Image == "" {
-			return SBOMJobTemplate{}, false, errors.New("the name of the pod of the controller is not known")
-		}
+	if template.Image != "" {
 		return template, true, nil
+	}
+	if o.PodName == "" {
+		return SBOMJobTemplate{}, false, errors.New("the name of the pod of the controller is not known")
 	}
 	var pod corev1.Pod
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.PodName}, &pod); err != nil {
 		return SBOMJobTemplate{}, false, fmt.Errorf("failed to get the pod of the controller: %w", err)
 	}
-	template.NodeSelector = pod.Spec.NodeSelector
-	template.Tolerations = pod.Spec.Tolerations
-	if pod.Spec.Affinity != nil {
-		template.NodeAffinity = pod.Spec.Affinity.NodeAffinity
-	}
-	if template.Image != "" {
-		return template, true, nil
-	}
-
 	for _, c := range podContainers(&pod) {
 		if c.name != ScannerContainerName {
 			continue
@@ -437,8 +466,6 @@ func (o SBOMJobOptions) JobTemplate(ctx context.Context, reader client.Reader) (
 		case errors.Is(reason, errNotStarted), errors.Is(reason, errNotPulled):
 			return SBOMJobTemplate{}, false, nil
 		default:
-			// With no digest to pull, the scanner container's pull policy
-			// keeps the Job on the image loaded onto the node.
 			template.Image = c.image
 		}
 		return template, true, nil

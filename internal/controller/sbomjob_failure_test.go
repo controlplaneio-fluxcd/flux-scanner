@@ -328,6 +328,7 @@ func Test_failureMessages(t *testing.T) {
 	g := NewWithT(t)
 
 	reasons := []string{
+		ReasonPlatformNotSupported, ReasonUnschedulable,
 		ReasonImagePullFailed, ReasonOutOfMemory, ReasonTempDirFull, ReasonDeadlineExceeded, ReasonJobDeadlineExceeded,
 		ReasonInterrupted, ReasonSBOMNotUploaded, ReasonJobExists, ReasonUnknown, scanner.ReasonScanFailed,
 	}
@@ -576,6 +577,43 @@ func Test_retryDelay(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			g.Expect(retryDelay(tt.reason, tt.failures)).To(Equal(tt.want))
+			if tt.reason == ReasonImagePullFailed {
+				g.Expect(retryDelay(ReasonUnschedulable, tt.failures)).To(Equal(tt.want))
+			}
+		})
+	}
+}
+
+func TestEarlyFailurePullAttribution(t *testing.T) {
+	image := newTestImages(1)[0]
+	job := newSBOMJob(testJobOptions("controller"), image.key, image.reference, testScannerImage)
+	job.Annotations[ImageAnnotation] = "other"
+	prefix := `Back-off pulling image "` + image.reference + `"`
+	scannerPull := `Back-off pulling image "` + testScannerImage.Image + `"`
+	for _, tt := range []struct {
+		name, container, reason, message, want string
+	}{
+		{"volume", "sbom", "ImagePullBackOff", prefix + ": pull access denied: no basic auth credentials", ReasonImagePullFailed},
+		{"scanner", "sbom", "ImagePullBackOff", scannerPull, ""},
+		{"volume named later", "sbom", "ImagePullBackOff", scannerPull + ": " + prefix, ""},
+		{"first pull", "sbom", "ErrImagePull", prefix, ""},
+		{"unknown form", "sbom", "ImagePullBackOff", "failed to pull and unpack " + image.reference, ""},
+		{"longer reference", "sbom", "ImagePullBackOff", strings.TrimSuffix(prefix, `"`) + `a"`, ""},
+		{"other container", "sidecar", "ImagePullBackOff", prefix, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := testJobPod(job)
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: tt.container,
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: tt.reason, Message: tt.message}},
+			}}
+			g := NewWithT(t)
+			reason, detail := earlyFailure(job, pod, time.Now())
+			g.Expect(reason).To(Equal(tt.want))
+			if reason == ReasonImagePullFailed {
+				g.Expect(detail).To(Equal(tt.message))
+			} else {
+				g.Expect(detail).To(BeEmpty())
+			}
 		})
 	}
 }

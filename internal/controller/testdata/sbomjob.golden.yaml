@@ -65,6 +65,7 @@ spec:
           name: image
           readOnly: true
       nodeSelector:
+        kubernetes.io/arch: arm64
         kubernetes.io/os: linux
       restartPolicy: Never
       securityContext:

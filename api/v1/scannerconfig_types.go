@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/fluxcd/pkg/apis/meta"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -80,12 +81,12 @@ type SBOMConfig struct {
 	// +optional
 	Retention *metav1.Duration `json:"retention,omitempty"`
 
-	// Job sets the limits of each Job that builds an SBOM.
+	// Job sets the limits and tolerations of each Job that builds an SBOM.
 	// +optional
 	Job *SBOMJobConfig `json:"job,omitempty"`
 }
 
-// SBOMJobConfig sets the limits of one SBOM Job.
+// SBOMJobConfig sets the limits and tolerations of one SBOM Job.
 type SBOMJobConfig struct {
 	// MemoryLimit is the memory limit of the container. Defaults to 2Gi.
 	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="memoryLimit must be greater than zero"
@@ -107,6 +108,11 @@ type SBOMJobConfig struct {
 	// +kubebuilder:validation:XValidation:rule="duration(self) <= duration('24h')",message="timeout must be at most 24h"
 	// +optional
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
+
+	// Tolerations lists the node taints that an SBOM Job tolerates.
+	// Defaults to none. The supported operators are Equal (the default) and Exists.
+	// +optional
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 }
 
 // ScanConfig configures how the SBOMs are scanned for vulnerabilities.

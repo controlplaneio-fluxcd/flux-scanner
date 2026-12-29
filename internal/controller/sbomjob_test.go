@@ -65,8 +65,7 @@ func Test_newSBOMJob(t *testing.T) {
 	g.Expect(strictClient.Create(ctx, job)).To(Succeed())
 }
 
-// A Job takes its resource limits, scanner image and node scheduling
-// settings from its options and template.
+// A Job uses the configured limits and tolerations and selects the image platform.
 func Test_newSBOMJob_Settings(t *testing.T) {
 	g := NewWithT(t)
 
@@ -74,21 +73,11 @@ func Test_newSBOMJob_Settings(t *testing.T) {
 	opts.MemoryLimit = resource.MustParse("256Mi")
 	opts.TempLimit = resource.MustParse("3Gi")
 	opts.Deadline = 5 * time.Minute
-	template := SBOMJobTemplate{
-		Image:        "ghcr.io/controlplaneio-fluxcd/flux-scanner-fake:latest",
-		NodeSelector: map[string]string{"pool": "scanner", corev1.LabelOSStable: "windows"},
-		Tolerations: []corev1.Toleration{{
-			Key: "dedicated", Operator: corev1.TolerationOpExists,
-			Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(60)),
-		}},
-		NodeAffinity: &corev1.NodeAffinity{
-			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
-				NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{
-					{Key: "zone", Operator: corev1.NodeSelectorOpIn, Values: []string{"west"}},
-				}}},
-			},
-		},
-	}
+	opts.Tolerations = []corev1.Toleration{{
+		Key: "dedicated", Operator: corev1.TolerationOpExists,
+		Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(60)),
+	}}
+	template := SBOMJobTemplate{Image: "ghcr.io/controlplaneio-fluxcd/flux-scanner-fake:latest"}
 	reference := valkeyName + "@" + valkeyDigest
 	job := newSBOMJob(opts, testImageKey(valkeyDigest), reference, template)
 
@@ -122,18 +111,66 @@ func Test_newSBOMJob_Settings(t *testing.T) {
 	g.Expect(container.Resources.Limits.Memory().String()).To(Equal("256Mi"))
 	g.Expect(container.Resources.Requests.Memory().String()).To(Equal("256Mi"))
 
-	g.Expect(pod.NodeSelector).To(Equal(map[string]string{"pool": "scanner", corev1.LabelOSStable: "linux"}))
-	g.Expect(template.NodeSelector[corev1.LabelOSStable]).To(Equal("windows"))
-	g.Expect(pod.Tolerations).To(Equal(template.Tolerations))
-	g.Expect(pod.Affinity).To(Equal(&corev1.Affinity{NodeAffinity: template.NodeAffinity}))
+	g.Expect(pod.NodeSelector).To(Equal(map[string]string{corev1.LabelArchStable: "arm64", corev1.LabelOSStable: "linux"}))
+	g.Expect(pod.Tolerations).To(Equal(opts.Tolerations))
+	g.Expect(pod.Affinity).To(BeNil())
 
 	want := pod.DeepCopy()
-	pod.NodeSelector["pool"] = "other"
 	pod.Tolerations[0].Key = "other"
 	*pod.Tolerations[0].TolerationSeconds = 0
-	pod.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions[0].Values[0] = "east"
 	next := newSBOMJob(opts, testImageKey(valkeyDigest), reference, template)
 	g.Expect(next.Spec.Template.Spec).To(Equal(*want))
+}
+
+func TestSameJobTolerations(t *testing.T) {
+	g := NewWithT(t)
+	var settings sbomJobSettings
+	g.Expect(settings.sameJob(sbomJobSettings{Tolerations: []corev1.Toleration{}})).To(BeTrue())
+	timed := corev1.Toleration{Key: "dedicated", Value: "sbom", Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(0))}
+	wildcard := corev1.Toleration{Operator: corev1.TolerationOpExists}
+	settings.Tolerations = []corev1.Toleration{timed, wildcard}
+	other := sbomJobSettings{Tolerations: []corev1.Toleration{*timed.DeepCopy(), wildcard}}
+	other.Tolerations[0].Operator = corev1.TolerationOpEqual
+	g.Expect(settings.sameJob(other)).To(BeTrue())
+	*other.Tolerations[0].TolerationSeconds = 1
+	g.Expect(settings.sameJob(other)).To(BeFalse())
+	other.Tolerations[0].TolerationSeconds = nil
+	g.Expect(settings.sameJob(other)).To(BeFalse())
+	other.Tolerations = []corev1.Toleration{wildcard, timed}
+	g.Expect(settings.sameJob(other)).To(BeFalse())
+}
+
+func TestSBOMJobOptions_ValidateTolerations(t *testing.T) {
+	tests := []struct {
+		name    string
+		tol     corev1.Toleration
+		wantErr string
+	}{
+		{"default operator", corev1.Toleration{Key: "nodes.example.com/pool", Value: "gpu", Effect: corev1.TaintEffectNoSchedule}, ""},
+		{"equal", corev1.Toleration{Key: "pool", Operator: corev1.TolerationOpEqual, Effect: corev1.TaintEffectPreferNoSchedule}, ""},
+		{"all taints", corev1.Toleration{Operator: corev1.TolerationOpExists}, ""},
+		{"immediate eviction", corev1.Toleration{Key: "pool", Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(-1))}, ""},
+		{"invalid key", corev1.Toleration{Key: "not a key"}, "invalid key"},
+		{"empty key", corev1.Toleration{}, "operator must be Exists"},
+		{"unknown operator", corev1.Toleration{Key: "pool", Operator: "In"}, "operator must be Equal or Exists"},
+		{"feature-gated operator", corev1.Toleration{Key: "pool", Operator: corev1.TolerationOpLt, Value: "2"}, "operator must be Equal or Exists"},
+		{"exists with value", corev1.Toleration{Key: "pool", Operator: corev1.TolerationOpExists, Value: "gpu"}, "value must be empty"},
+		{"invalid value", corev1.Toleration{Key: "pool", Value: "not a label"}, "invalid value"},
+		{"unknown effect", corev1.Toleration{Key: "pool", Effect: "Any"}, "effect must be"},
+		{"seconds without effect", corev1.Toleration{Key: "pool", TolerationSeconds: new(int64(0))}, "effect must be NoExecute"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			opts := testJobOptions("flux-system")
+			opts.Tolerations = []corev1.Toleration{{Key: "first"}, tt.tol}
+			if tt.wantErr != "" {
+				g.Expect(opts.Validate()).To(MatchError(ContainSubstring("spec.sbom.job.tolerations[1]: " + tt.wantErr)))
+			} else {
+				g.Expect(opts.Validate()).To(Succeed())
+			}
+		})
+	}
 }
 
 // The name of the Job of an image depends on its key alone
@@ -339,8 +376,7 @@ func TestSBOMJobOptions_Validate(t *testing.T) {
 	}
 }
 
-// The Jobs use the scheduling settings of the controller pod and, unless
-// overridden, the image and pull policy of its scanner container.
+// The Jobs read only the scanner image and pull policy from the controller pod.
 func TestScannerImage(t *testing.T) {
 	g := NewWithT(t)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -396,10 +432,7 @@ func TestScannerImage(t *testing.T) {
 		return pod.Name
 	}
 	wantTemplate := func(image string, policy corev1.PullPolicy) SBOMJobTemplate {
-		return SBOMJobTemplate{
-			Image: image, PullPolicy: policy,
-			NodeSelector: nodeSelector, Tolerations: tolerations, NodeAffinity: affinity.NodeAffinity,
-		}
+		return SBOMJobTemplate{Image: image, PullPolicy: policy}
 	}
 	running := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
 	pending := controllerPod("flux-scanner-new", tagged, corev1.PullIfNotPresent, nil)
@@ -462,7 +495,7 @@ func TestScannerImage(t *testing.T) {
 			name:     "an image override with a pod that does not exist",
 			pod:      "flux-scanner-0",
 			override: tagged,
-			wantErr:  "failed to get the pod of the controller",
+			want:     SBOMJobTemplate{Image: tagged},
 		},
 		{
 			name:    "a pod without a scanner container",

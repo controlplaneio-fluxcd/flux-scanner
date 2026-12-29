@@ -46,7 +46,7 @@ import (
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 	scannerclient "github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/fake"
-	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/server"
+	scannerserver "github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/server"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/store"
 )
 
@@ -63,7 +63,7 @@ func newConfigTest(tc *testController) *configTest {
 	return &configTest{
 		ScannerConfigReconciler: &ScannerConfigReconciler{
 			Client: testClient, APIReader: testClient, EventRecorder: events, Namespace: tc.namespace,
-			ScannerMonitor: tc.ScannerMonitor, Jobs: tc.Jobs, VEX: tc.VEX,
+			ScannerMonitor: tc.ScannerMonitor, Jobs: tc.Jobs, VEX: tc.VEX, Discovery: testDiscovery,
 		},
 		obj:    &fluxcdv1.ScannerConfig{Name: fluxcdv1.ScannerConfigName, Namespace: tc.namespace},
 		events: events,
@@ -78,6 +78,112 @@ func (s *configTest) refresh(ctx context.Context, g *WithT) {
 	key := client.ObjectKeyFromObject(s.obj)
 	s.obj = &fluxcdv1.ScannerConfig{}
 	g.Expect(testClient.Get(ctx, key, s.obj)).To(Succeed())
+}
+
+func TestScannerConfigReconciler_ClusterRequirements(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	tc := newTestController(t, fake.WithoutConfig())
+	s := newConfigTest(tc)
+	server := &serverVersion{version: "v1.35.8"}
+	s.Discovery = server
+	tc.node.Status.NodeInfo.ContainerRuntimeVersion = "containerd://1.7"
+	g.Expect(testClient.Status().Update(ctx, tc.node)).To(Succeed())
+	node := createNode(ctx, t, g, "linux", "amd64")
+	node.Status.NodeInfo.ContainerRuntimeVersion = "cri-o://1.30"
+	g.Expect(testClient.Status().Update(ctx, node)).To(Succeed())
+	s.obj.Spec.SBOM = &fluxcdv1.SBOMConfig{Concurrency: new(int32(2))}
+	g.Expect(testClient.Create(ctx, s.obj)).To(Succeed())
+	g.Expect(s.reconcile(ctx)).To(Equal(ctrl.Result{RequeueAfter: scannerConfigInterval}))
+	g.Expect(server.calls).To(Equal(1))
+	s.refresh(ctx, g)
+	g.Expect(s.last).NotTo(BeNil())
+	g.Expect(tc.scanner.Client.Status(ctx)).To(HaveField("ConfigDigest", s.last.Digest))
+	g.Expect(s.Jobs.currentOptions().MaxJobs).To(Equal(2))
+	g.Expect(conditions.IsFalse(s.obj, meta.ReadyCondition)).To(BeTrue())
+	g.Expect(conditions.IsStalled(s.obj)).To(BeTrue())
+	g.Expect(conditions.Has(s.obj, meta.ReconcilingCondition)).To(BeFalse())
+	for _, condition := range []string{meta.ReadyCondition, meta.StalledCondition} {
+		g.Expect(conditions.GetReason(s.obj, condition)).To(Equal(fluxcdv1.ClusterNotSupportedReason))
+		g.Expect(conditions.GetMessage(s.obj, condition)).To(And(ContainSubstring("no Linux node"), ContainSubstring("1.35"),
+			ContainSubstring("containerd 2.1"), ContainSubstring("CRI-O 1.31")))
+	}
+
+	s.obj.Spec.Database = &fluxcdv1.DatabaseConfig{Grype: &fluxcdv1.GrypeDatabaseConfig{}}
+	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	s.refresh(ctx, g)
+	g.Expect(conditions.GetReason(s.obj, meta.StalledCondition)).To(Equal(fluxcdv1.InvalidSpecReason))
+	s.obj.Spec.Database = nil
+	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	s.refresh(ctx, g)
+	g.Expect(conditions.GetReason(s.obj, meta.StalledCondition)).To(Equal(fluxcdv1.ClusterNotSupportedReason))
+
+	node.Status.NodeInfo.ContainerRuntimeVersion = "cri-o://1.31"
+	g.Expect(testClient.Status().Update(ctx, node)).To(Succeed())
+	server.err = errors.New("discovery failed")
+	_, err := s.reconcile(ctx)
+	g.Expect(err).To(MatchError(ContainSubstring(server.err.Error())))
+	s.refresh(ctx, g)
+	g.Expect(conditions.GetReason(s.obj, meta.StalledCondition)).To(Equal(fluxcdv1.ClusterNotSupportedReason))
+	server.err = nil
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	s.refresh(ctx, g)
+	g.Expect(conditions.IsReady(s.obj)).To(BeTrue())
+	g.Expect(conditions.Has(s.obj, meta.StalledCondition)).To(BeFalse())
+
+	g.Expect(testClient.Delete(ctx, s.obj)).To(Succeed())
+	tc.scanner.Restart()
+	s.ScannerMonitor.Poll(ctx)
+	server.version = "v1.34.11"
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	g.Expect(s.Jobs.clusterSupport().problem).To(ContainSubstring(server.version))
+	g.Expect(tc.scanner.Client.Status(ctx)).To(HaveField("ConfigDigest", s.last.Digest))
+	server.err = errors.New("discovery failed")
+	_, err = s.reconcile(ctx)
+	g.Expect(err).To(MatchError(ContainSubstring(server.err.Error())))
+	g.Expect(s.Jobs.clusterSupport().problem).To(ContainSubstring(server.version))
+	server.err, server.version = nil, "v1.35"
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	g.Expect(s.Jobs.clusterSupport().supported()).To(BeTrue())
+}
+
+func TestScannerConfigReconciler_DispatchGate(t *testing.T) {
+	for _, state := range []string{"unknown", "unsupported"} {
+		t.Run(state, func(t *testing.T) {
+			ctx, g := t.Context(), NewWithT(t)
+			tc := newTestController(t)
+			s := newConfigTest(tc)
+			s.Jobs = NewSBOMJobs(testClient, testClient, tc.Scanner, tc.ScannerMonitor, testJobOptions(tc.namespace))
+			g.Expect(s.Jobs.clusterSupport()).To(BeNil())
+			server := &serverVersion{version: "v1.34"}
+			s.Discovery = server
+			if state == "unknown" {
+				server.err = errors.New("discovery failed")
+			} else {
+				g.Expect(s.Jobs.checkCluster(ctx, server)).To(Succeed())
+			}
+			image := newTestImages(1)[0]
+			request(ctx, g, s.Jobs, image)
+			g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
+			g.Expect(s.Jobs.Sync(ctx)).To(Succeed())
+			g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
+			s.obj.Spec.SBOM = &fluxcdv1.SBOMConfig{Concurrency: new(int32(6))}
+			g.Expect(testClient.Create(ctx, s.obj)).To(Succeed())
+			_, err := s.reconcile(ctx)
+			if state == "unknown" {
+				g.Expect(err).To(MatchError(ContainSubstring(server.err.Error())))
+				g.Expect(s.Jobs.clusterSupport()).To(BeNil())
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+			g.Expect(s.Jobs.currentOptions().MaxJobs).To(Equal(6))
+			g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
+			s.Discovery = testDiscovery
+			g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+			g.Expect(jobImages(ctx, g, tc.namespace)).To(ConsistOf(image.reference))
+		})
+	}
 }
 
 func TestScannerConfigReconciler_StartupAndRequests(t *testing.T) {
@@ -184,7 +290,7 @@ func TestScannerConfigReconciler_ControllerRestart(t *testing.T) {
 	g.Expect(testClient.Create(ctx, s.obj)).To(Succeed())
 	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", 10*time.Minute))
 	g.Expect(s.Jobs.jobChanges).To(Receive())
-	g.Expect(s.Jobs.requestsForJobSettings(ctx, struct{}{})).To(ConsistOf(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(scan.obj)}))
+	g.Expect(s.Jobs.requestsForJobChanges(ctx, struct{}{})).To(ConsistOf(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(scan.obj)}))
 	scan.reconcile(ctx, g, scan.obj)
 	g.Expect(conditions.IsReady(scan.obj)).To(BeTrue())
 
@@ -222,9 +328,7 @@ func TestScannerConfigReconciler_InvalidAndRestart(t *testing.T) {
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
 	expectInvalid := func() {
 		t.Helper()
-		result, err := s.reconcile(ctx)
-		g.Expect(err).To(MatchError(reconcile.TerminalError(nil)))
-		g.Expect(result.IsZero()).To(BeTrue())
+		g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
 		s.refresh(ctx, g)
 		g.Expect(conditions.IsStalled(s.obj)).To(BeTrue())
 		g.Expect(conditions.IsFalse(s.obj, meta.ReadyCondition)).To(BeTrue())
@@ -234,8 +338,14 @@ func TestScannerConfigReconciler_InvalidAndRestart(t *testing.T) {
 		g.Expect(tc.Jobs.options.TempLimit.String()).To(Equal("1Gi"))
 		g.Expect(tc.scanner.Client.Status(ctx)).To(HaveField("ConfigDigest", accepted))
 	}
+	server := &serverVersion{version: "v1.34"}
+	s.Discovery = server
 	expectInvalid()
+	g.Expect(s.Jobs.clusterSupport().supported()).To(BeFalse())
 	g.Expect(s.events.Events).To(Receive(HavePrefix("Warning InvalidSpec ")))
+	server.version = "v1.35"
+	expectInvalid()
+	g.Expect(s.Jobs.clusterSupport().supported()).To(BeTrue())
 	tc.scanner.Restart()
 	s.ScannerMonitor.Poll(ctx)
 	expectInvalid()
@@ -407,9 +517,14 @@ func TestScannerConfigReconciler_LiveJobs(t *testing.T) {
 	running := getSBOMJob(ctx, g, s.Namespace, images[1].key)
 
 	s.obj.Spec.SBOM.Concurrency = new(int32(3))
+	tolerations := []corev1.Toleration{
+		{Key: "pool", Operator: corev1.TolerationOpEqual, Value: "gpu", Effect: corev1.TaintEffectNoSchedule},
+		{Key: "maintenance", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(15))},
+	}
 	s.obj.Spec.SBOM.Job = &fluxcdv1.SBOMJobConfig{
 		MemoryLimit: new(resource.MustParse("4Gi")), TempLimit: new(resource.MustParse("24Gi")),
-		Timeout: &metav1.Duration{Duration: 20 * time.Minute},
+		Timeout:     &metav1.Duration{Duration: 20 * time.Minute},
+		Tolerations: tolerations,
 	}
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
 	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", 10*time.Minute))
@@ -417,14 +532,16 @@ func TestScannerConfigReconciler_LiveJobs(t *testing.T) {
 	g.Expect(getSBOMJob(ctx, g, s.Namespace, images[1].key).Spec).To(Equal(running.Spec))
 	g.Expect(request(ctx, g, s.Jobs, images[0]).RetryAfter).To(Equal(minRetryDelay))
 	g.Expect(s.Jobs.jobChanges).To(Receive())
-	g.Expect(s.Jobs.requestsForJobSettings(ctx, struct{}{})).To(ConsistOf(reconcile.Request{NamespacedName: scan}))
+	g.Expect(s.Jobs.requestsForJobChanges(ctx, struct{}{})).To(ConsistOf(reconcile.Request{NamespacedName: scan}))
 	for _, image := range images[2:] {
 		job := getSBOMJob(ctx, g, s.Namespace, image.key)
 		g.Expect(adoptedJobSettings(job)).To(Equal(sbomJobSettings{
 			MemoryLimit: resource.MustParse("4Gi"), TempLimit: resource.MustParse("24Gi"),
-			Deadline: 20 * time.Minute,
+			Deadline:    20 * time.Minute,
+			Tolerations: tolerations,
 		}))
 		pod := job.Spec.Template.Spec
+		g.Expect(pod.Tolerations).To(Equal(tolerations))
 		g.Expect(pod.Volumes[0].EmptyDir.SizeLimit.String()).To(Equal("24Gi"))
 		g.Expect(pod.ActiveDeadlineSeconds).To(HaveValue(Equal(int64(1200))))
 		g.Expect(pod.Containers[0].Resources.Limits.Memory().String()).To(Equal("4Gi"))
@@ -440,13 +557,27 @@ func TestScannerConfigReconciler_LiveJobs(t *testing.T) {
 	playJob(ctx, g, getSBOMJob(ctx, g, s.Namespace, images[2].key), "oom")
 	g.Expect(s.Jobs.Sync(ctx)).To(Succeed())
 	g.Expect(request(ctx, g, s.Jobs, images[2]).RetryAfter).To(Equal(time.Hour))
+
+	s.refresh(ctx, g)
+	s.obj.Spec.SBOM.Job.Tolerations[0].Operator = corev1.TolerationOpExists
+	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	s.refresh(ctx, g)
+	g.Expect(conditions.IsFalse(s.obj, meta.ReadyCondition)).To(BeTrue())
+	g.Expect(conditions.GetReason(s.obj, meta.ReadyCondition)).To(Equal(fluxcdv1.InvalidSpecReason))
+	g.Expect(request(ctx, g, s.Jobs, images[2]).RetryAfter).To(Equal(time.Hour))
+
+	s.obj.Spec.SBOM.Job.Tolerations[0].Value = ""
+	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	g.Expect(request(ctx, g, s.Jobs, images[2]).RetryAfter).To(Equal(minRetryDelay))
 }
 
 func TestScannerConfigReconciler_ScannerConditions(t *testing.T) {
 	ctx, g := t.Context(), NewWithT(t)
 	var available atomic.Int64
 	available.Store(20 << 30)
-	tc := newTestController(t, fake.WithJavaIndex(), fake.WithoutDatabase(), fake.WithServerOptions(func(o *server.Options) {
+	tc := newTestController(t, fake.WithJavaIndex(), fake.WithoutDatabase(), fake.WithServerOptions(func(o *scannerserver.Options) {
 		o.VolumeUsage = func() (store.Usage, error) { return store.Usage{Capacity: 32 << 30, Available: available.Load()}, nil }
 	}))
 	s := newConfigTest(tc)
@@ -568,7 +699,7 @@ func (s *configTest) restart() *configTest {
 	return &configTest{ScannerConfigReconciler: &ScannerConfigReconciler{
 		Client: testClient, APIReader: testClient, Namespace: s.Namespace, EventRecorder: events,
 		ScannerMonitor: monitor, Jobs: NewSBOMJobs(testClient, testClient, monitor.Scanner, monitor, opts),
-		VEX: NewVEXStore(s.VEX.dir),
+		VEX: NewVEXStore(s.VEX.dir), Discovery: s.Discovery,
 	}, obj: s.obj.DeepCopy(), events: events}
 }
 
@@ -917,7 +1048,7 @@ func TestScannerConfigReconciler_VEXSettingsOutcomes(t *testing.T) {
 		{"refused", "applied", "interval"},
 		{"applied", "missing", "source"},
 		{"refused", "missing", "source"},
-		{"refused", "none", "terminal"},
+		{"refused", "none", "interval"},
 		{"retry", "applied", "settings"},
 		{"retry", "missing", "settings"},
 		{"restore", "applied", "restore"},
@@ -959,8 +1090,6 @@ func TestScannerConfigReconciler_VEXSettingsOutcomes(t *testing.T) {
 			case "source":
 				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 				g.Expect(err.Error()).To(ContainSubstring("policies"))
-			case "terminal":
-				g.Expect(err).To(MatchError(reconcile.TerminalError(nil)))
 			case "settings":
 				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 				g.Expect(err.Error()).To(ContainSubstring("missing-ca"))
@@ -969,7 +1098,7 @@ func TestScannerConfigReconciler_VEXSettingsOutcomes(t *testing.T) {
 			}
 			if err != nil {
 				g.Expect(result.IsZero()).To(BeTrue())
-				g.Expect(errors.Is(err, reconcile.TerminalError(nil))).To(Equal(tt.returned == "terminal"))
+				g.Expect(errors.Is(err, reconcile.TerminalError(nil))).To(BeFalse())
 			}
 			s.refresh(ctx, g)
 			g.Expect(conditions.IsReady(s.obj)).To(Equal(tt.settings == "applied"))
