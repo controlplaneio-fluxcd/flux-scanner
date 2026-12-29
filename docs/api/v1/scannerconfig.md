@@ -147,8 +147,12 @@ cluster and cannot have subcomponents. An image with a tag, a namespace or
 another qualifier is skipped.
 
 A document, statement or product that breaks a rule is skipped and
-[reported](#conditions), and the rest applies. A revision with no usable
-document is rejected.
+[reported](#conditions), and the rest applies. A revision whose documents are
+all skipped is rejected.
+
+A revision with no document under `path` applies nothing, and so does a `path`
+that is not in the artifact: removing the documents from the source removes
+their suppressions.
 
 A VulnerabilityScan applies its [inline statements](vulnerabilityscan.md#vex-statements)
 first. For a finding that they leave, the newest statement of the source that
@@ -241,11 +245,11 @@ database is fetched, no SBOM Job starts and VulnerabilityScans report
 `Ready=False` with reason `ScannerNotReady`. To request the defaults, create
 the object with an empty spec.
 
-After a valid spec has been applied, an invalid edit or deletion leaves the
-last applied settings in use, and a deletion leaves the statements of the VEX
-source in force. If only the scanner restarts, the controller
-supplies those settings again. If the controller also restarts, it waits for
-a valid object and its database Secrets.
+After a valid spec has been applied, an invalid edit or deletion of the
+ScannerConfig leaves the last applied settings in use. Deleting the ScannerConfig
+also leaves the statements of the VEX source in force. If only the scanner
+restarts, the controller supplies those settings again. If the controller also
+restarts, it waits for a valid object and its database Secrets.
 
 ## ScannerConfig Status
 

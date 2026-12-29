@@ -668,6 +668,43 @@ func TestScannerConfigReconciler_VEXRevisions(t *testing.T) {
 	g.Expect(document).To(Equal(goodVEXFile.Name))
 }
 
+func TestScannerConfigReconciler_VEXEmptyRevisions(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	s := newConfigTest(newTestController(t))
+	s.createVEX(t, sourcev1.GitRepositoryKind)
+	a := s.publishVEX(t, "first", goodVEXFile)
+	s.expectApplied(t, ctx, a, "1 document, 1 statement")
+	g.Expect(s.VEX.changes).To(Receive())
+	g.Expect(s.events.Events).To(Receive())
+
+	a = s.publishVEX(t, "removed", testserver.File{Name: "README", Body: "policies"})
+	s.expectApplied(t, ctx, a, "0 documents, 0 statements")
+	g.Expect(s.VEX.changes).To(Receive())
+	g.Expect(s.events.Events).To(Receive(Equal("Normal ReconciliationSucceeded VEX source GitRepository/" + s.Namespace +
+		"/policies: applied revision removed: 0 documents, 0 statements")))
+
+	a = s.publishVEX(t, "ignored", testserver.File{Name: "vex/not-json.json", Body: "not JSON"})
+	s.expectApplied(t, ctx, a, "0 documents, 0 statements")
+	g.Expect(s.VEX.changes).NotTo(Receive())
+
+	_, requests := countDownloads(t)
+	s = s.restart()
+	s.ScannerMonitor.Poll(ctx)
+	s.expectApplied(t, ctx, a, "0 documents, 0 statements")
+	g.Expect(requests.Load()).To(BeZero())
+	g.Expect(s.VEX.changes).NotTo(Receive())
+	data, err := os.ReadFile(filepath.Join(s.VEX.dir, "documents.json"))
+	g.Expect(err).NotTo(HaveOccurred())
+	var stored storedVEX
+	g.Expect(json.Unmarshal(data, &stored)).To(Succeed())
+	g.Expect(stored.Digest).To(Equal(a.Digest))
+	g.Expect(stored.Documents).To(BeEmpty())
+
+	a = s.publishVEX(t, "restored", goodVEXFile)
+	s.expectApplied(t, ctx, a, "1 document, 1 statement")
+	g.Expect(s.VEX.changes).To(Receive())
+}
+
 func TestScannerConfigReconciler_VEXSkips(t *testing.T) {
 	ctx, g := t.Context(), NewWithT(t)
 	s := newConfigTest(newTestController(t))
@@ -720,6 +757,28 @@ func TestScannerConfigReconciler_VEXIgnoredFiles(t *testing.T) {
 	}
 }
 
+func TestScannerConfigReconciler_VEXOnlyOversizedFile(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	s := newConfigTest(newTestController(t))
+	s.createVEX(t, sourcev1.ExternalArtifactKind)
+	a := s.publishVEX(t, "first", goodVEXFile)
+	s.expectApplied(t, ctx, a, "1 document, 1 statement")
+	g.Expect(s.VEX.changes).To(Receive())
+	g.Expect(s.events.Events).To(Receive())
+	image := "example.org/app-1@" + valkeyDigest
+	finding := scanner.Finding{ID: "CVE-2026-0001"}
+	statement, _ := s.VEX.source.Load().Match(image, finding)
+	g.Expect(statement).NotTo(BeNil())
+
+	body := vexTestDoc + strings.Repeat(" ", maxVEXBytes+1-len(vexTestDoc))
+	a = s.publishVEX(t, "oversized", testserver.File{Name: "vex/large.json", Body: body})
+	s.expectApplied(t, ctx, a, "0 documents, 0 statements")
+	g.Expect(s.events.Events).To(Receive(HaveSuffix("applied revision oversized: 0 documents, 0 statements")))
+	statement, _ = s.VEX.source.Load().Match(image, finding)
+	g.Expect(statement).To(BeNil())
+	g.Expect(s.VEX.changes).To(Receive())
+}
+
 func TestScannerConfigReconciler_VEXRejectedRevision(t *testing.T) {
 	ctx, g := t.Context(), NewWithT(t)
 	s := newConfigTest(newTestController(t))
@@ -730,8 +789,8 @@ func TestScannerConfigReconciler_VEXRejectedRevision(t *testing.T) {
 	g.Expect(s.events.Events).To(Receive(HaveSuffix("applied revision " + prefix + ": 1 document, 1 statement")))
 	source := s.VEX.source.Load()
 	g.Expect(s.VEX.changes).To(Receive())
-	s.publishVEX(t, "second", testserver.File{Name: "vex/not-json.json", Body: "not JSON"})
-	const rejection = `no usable OpenVEX document under "vex" (0 skipped)`
+	s.publishVEX(t, "second", testserver.File{Name: "vex/old.json", Body: `{"@context":"https://openvex.dev/ns"}`})
+	const rejection = `no usable OpenVEX document under "vex" (1 skipped)`
 	g.Expect(s.expectFailure(t, ctx, rejection, prefix)).To(MatchError(vexRejection(rejection)))
 	g.Expect(s.VEX.source.Load()).To(BeIdenticalTo(source))
 	g.Expect(s.VEX.changes).NotTo(Receive())
@@ -1247,13 +1306,12 @@ func TestScannerConfigReconciler_VEXDigestAndRevision(t *testing.T) {
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
 	srv, requests := countDownloads(t)
 	a := s.publishVEX(t, "first", goodVEXFile)
-	const wrongPath = `no usable OpenVEX document under "wrong" (0 skipped)`
-	g.Expect(s.expectFailure(t, ctx, wrongPath, "")).To(MatchError(vexRejection(wrongPath)))
+	s.expectApplied(t, ctx, a, "0 documents, 0 statements")
+	g.Expect(s.events.Events).To(Receive(HaveSuffix("applied revision first: 0 documents, 0 statements")))
 	s.obj.Spec.VEX.SourceRef.Path = "vex/"
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
 	s.expectApplied(t, ctx, a, "1 document, 1 statement")
 	g.Expect(requests.Load()).To(Equal(int32(2)))
-	g.Expect(s.events.Events).To(Receive(HavePrefix("Warning ArtifactFailed ")))
 	g.Expect(s.events.Events).To(Receive(HavePrefix("Normal ReconciliationSucceeded ")))
 	g.Expect(s.VEX.changes).To(Receive())
 	a.Revision = "different-label"
@@ -1280,9 +1338,9 @@ func TestScannerConfigReconciler_VEXDigestAndRevision(t *testing.T) {
 	g.Expect(requests.Load()).To(Equal(int32(3)))
 	g.Expect(s.events.Events).To(Receive(HavePrefix("Normal ReconciliationSucceeded ")))
 	g.Expect(s.VEX.changes).To(Receive())
-	s.publishVEX(t, "broken", testserver.File{Name: "none", Body: ""})
-	const noDocuments = `no usable OpenVEX document under "./vex" (0 skipped)`
-	g.Expect(s.expectFailure(t, ctx, noDocuments, a.Revision)).To(MatchError(vexRejection(noDocuments)))
+	s.publishVEX(t, "broken", testserver.File{Name: "vex/bad.json", Body: vexTestContext + `,"statements":false}`})
+	const rejection = `no usable OpenVEX document under "./vex" (1 skipped)`
+	g.Expect(s.expectFailure(t, ctx, rejection, a.Revision)).To(MatchError(vexRejection(rejection)))
 	g.Expect(s.events.Events).To(Receive(HavePrefix("Warning ArtifactFailed ")))
 	s.replaceSourceArtifact(t, a)
 	s.expectApplied(t, ctx, a, "1 document, 0 statements")
@@ -1310,6 +1368,20 @@ func TestScannerConfigReconciler_VEXDigestAndRevision(t *testing.T) {
 		LastAppliedRevision: a.Revision, LastAppliedDigest: a.Digest, LastAttemptedRevision: a.Revision,
 	}))
 	g.Expect(s.VEX.applied.Documents).To(Equal([]vexFile{{Path: "vex/other.json", Data: []byte(vexTestEmpty)}}))
+}
+
+func TestScannerConfigReconciler_VEXPathChangedToMissing(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	s := newConfigTest(newTestController(t))
+	s.createVEX(t, sourcev1.ExternalArtifactKind)
+	a := s.publishVEX(t, "first", goodVEXFile)
+	s.expectApplied(t, ctx, a, "1 document, 1 statement")
+	g.Expect(s.VEX.changes).To(Receive())
+
+	s.obj.Spec.VEX.SourceRef.Path = "wrong"
+	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
+	s.expectApplied(t, ctx, a, "0 documents, 0 statements")
+	g.Expect(s.VEX.changes).To(Receive())
 }
 
 func TestScannerConfigReconciler_VEXFailureEvents(t *testing.T) {
@@ -1435,6 +1507,9 @@ func TestScannerConfigReconciler_VEXUnusableStoredFile(t *testing.T) {
 		{"other reference", func(s *storedVEX) { s.Name = "other" }, true},
 		{"other version", func(s *storedVEX) { s.Version++ }, false},
 		{"missing reference", func(s *storedVEX) { s.Kind = "" }, false},
+		{"all documents skipped", func(s *storedVEX) {
+			s.Documents = []vexFile{{Path: "vex/old.json", Data: []byte(`{"@context":"https://openvex.dev/ns"}`)}}
+		}, false},
 		{"over budget", func(s *storedVEX) {
 			s.Documents = []vexFile{{Path: "vex/doc.json", Data: []byte(vexTestContext + `,"statements":[` + strings.Repeat("{},", maxVEXStatements) + `{}]}`)}}
 		}, false},
@@ -1459,6 +1534,11 @@ func TestScannerConfigReconciler_VEXUnusableStoredFile(t *testing.T) {
 				g.Expect(errors.Is(err, os.ErrNotExist)).To(BeTrue())
 			}
 			g.Expect(s.VEX.changes).NotTo(Receive())
+
+			_, requests := countDownloads(t)
+			s.replaceSourceArtifact(t, a)
+			s.expectApplied(t, ctx, a, "1 document, 1 statement")
+			g.Expect(requests.Load()).To(Equal(int32(1)))
 		})
 	}
 }

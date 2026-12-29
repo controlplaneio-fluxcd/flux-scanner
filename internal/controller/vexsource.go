@@ -271,8 +271,9 @@ func (r *vexReading) add(file vexFile) error {
 	return nil
 }
 
+// checkUsable rejects an all-skipped revision but allows removal of the last document.
 func (r *vexReading) checkUsable() error {
-	if len(r.docs) == 0 {
+	if len(r.docs) == 0 && r.counts.skippedDocuments > 0 {
 		return vexRejection(fmt.Sprintf("no usable OpenVEX document under %q (%d skipped)", r.path, r.counts.skippedDocuments))
 	}
 	return nil
