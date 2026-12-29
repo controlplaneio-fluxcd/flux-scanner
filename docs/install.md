@@ -245,6 +245,23 @@ spec:
             pool: scanner
 ```
 
+### Reading images as root
+
+Set `spec.sbom.job.runAsRoot: true` on the ScannerConfig to read package
+databases and directories closed to the default Job. Turning it on reads
+every image again, once, unless a root Job already made its SBOM. Each
+image keeps its findings until the root Job uploads its new SBOM. Turning
+the setting off reads nothing again.
+
+The Job runs as root with one capability, `DAC_OVERRIDE`. The image volume
+stays read-only.
+
+The controller's namespace must allow `baseline` pod security for these pods.
+`restricted` refuses UID 0 and `DAC_OVERRIDE`: the Job gets no pod and the
+image fails with `Unschedulable`. The Job's events give the reason.
+On OpenShift, the `flux-scanner-sbom` service account needs a security context
+constraint that allows UID 0 and the `DAC_OVERRIDE` capability.
+
 ### Private registries
 
 The kubelet uses the node's registry mirrors, certificates and credentials
@@ -346,10 +363,10 @@ this also deletes the claim. The `flux-system` namespace remains.
   [client certificate](api/v1/scannerconfig.md#certificate-secret) is supported.
 - Windows images and images of architectures other than `amd64` and `arm64`
   are not scanned. They are reported as `PlatformNotSupported`.
-- An SBOM Job runs as a non-root user with group 0 so it can read files open
-  to that group. If an application directory is open only to the image's own
-  user, its contents are missing from the SBOM, and the controller's log names
-  the directories the Job could not open.
+- An SBOM Job runs as a non-root user with group 0, so it reads the files
+  open to that group. The directories it cannot open are missing from the
+  SBOM, and the controller's log names them. To read them, set
+  [`spec.sbom.job.runAsRoot`](#reading-images-as-root).
 - Grype matches a RapidFort image marked only by its `maintainer` label
   against the plain distribution.
 - SBOM uploads are unauthenticated. Flux's default policies let other pods in

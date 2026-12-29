@@ -102,6 +102,9 @@ type ScanResult struct {
 	// SBOMRevision is the revision of the SBOM that was scanned.
 	SBOMRevision int `json:"sbomRevision"`
 
+	// SBOMRoot says a Job running as root made the SBOM.
+	SBOMRoot bool `json:"sbomRoot,omitempty"`
+
 	// ScanRevision is the engine's scan revision when it made these findings.
 	// Findings stored before the revision was recorded have revision zero.
 	ScanRevision int `json:"scanRevision"`
@@ -327,4 +330,7 @@ type APIError struct {
 
 	// Message says what happened, for a person.
 	Message string `json:"message"`
+
+	// SBOMRoot says whether a root Job made the stored SBOM, when known for ScanFailed.
+	SBOMRoot *bool `json:"sbomRoot,omitempty"`
 }

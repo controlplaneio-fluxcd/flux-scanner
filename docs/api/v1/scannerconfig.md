@@ -45,13 +45,17 @@ scanner keeps SBOMs and findings.
 | `job.tempLimit` | `1Gi` | Size limit of the `emptyDir` holding the SBOM file and the engine's temporary files. |
 | `job.timeout` | `15m` | From `2m` to `24h`. Time the pod has to mount the image, build its SBOM and upload it. This includes the kubelet's pull if the node does not have the image. |
 | `job.tolerations` | None | Node taints an SBOM Job tolerates. The supported operators are `Equal` (the default) and `Exists`. |
+| `job.runAsRoot` | `false` | Read the image as root with the `DAC_OVERRIDE` capability. The controller's namespace must allow `baseline` pod security. |
+
+Turning on `job.runAsRoot` reads every image again unless a root Job made its SBOM.
+See [Reading images as root](../../install.md#reading-images-as-root).
 
 A Job runs on a Linux node of the image's architecture that can mount images.
 It prefers a node that already runs the image. To allow Jobs on a tainted pool,
 see [Dedicated or tainted nodes](../../install.md#dedicated-or-tainted-nodes).
 
 Running Jobs finish with their original settings. Raising `concurrency` allows
-more waiting Jobs to start. Changing a Job's limits or tolerations
+more waiting Jobs to start. Changing a Job's limits, tolerations or `runAsRoot`
 shortens the wait before images whose Jobs failed are tried again.
 
 ### Scan

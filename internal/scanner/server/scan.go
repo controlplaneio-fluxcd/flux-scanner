@@ -219,6 +219,7 @@ func (s *Server) scanStored(ctx context.Context, key scanner.ImageKey) error {
 		return err
 	}
 	defer sbom.Discard()
+	want.SBOMRoot = sbom.Root
 	// The engine reads the file by its path, maybe from another process.
 	if err := sbom.Close(); err != nil {
 		return err

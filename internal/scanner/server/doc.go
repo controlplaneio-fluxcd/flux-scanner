@@ -70,7 +70,8 @@
 // Stores the SBOM that the Job made from its read-only image volume and
 // has it scanned. The body is in the engine's format, compressed with zstd.
 // It is read as a stream and never held in memory. The query names the
-// engine that made the SBOM and its SBOM revision.
+// engine that made the SBOM and its SBOM revision. The optional boolean
+// root is true when the Job ran as UID 0 and defaults to false.
 //
 //	201  The SBOM is on the volume, synced and renamed into place. The scan
 //	     follows: the findings are there when a GET of them answers 200.
@@ -120,6 +121,8 @@
 //	409  ScanFailed: the engine failed on the SBOM, or was stopped at the
 //	     time limit of a scan. The message is the error. Retry-After is
 //	     the seconds until its next try, rounded up and at least one.
+//	     The boolean sbomRoot says whether a root Job made the stored SBOM.
+//	     It is omitted if the mark cannot be read.
 //	     An image with findings of an earlier scan still returns 200.
 //
 // Findings are served only next to the SBOM they were made from, and for
@@ -127,6 +130,7 @@
 // old to scan with. A client can compare the engine version, scan revision
 // and database build with the status to tell whether a rescan is due.
 // The SBOM revision tells it whether the image needs a new SBOM.
+// In a ScanResult, sbomRoot is true if a root Job made the SBOM. An absent field means false.
 //
 // A failed scan retries one minute after it ends. Each consecutive failure
 // of that image doubles the wait, up to 30 minutes. Database updates do not

@@ -70,3 +70,4 @@ Accepted by design. Do not report these or add guards for them:
   controller or what they fetch can hide findings of every namespace with
   VEX statements.
 - The publishers of the vulnerability databases are trusted.
+- With `runAsRoot`, the SBOM Job reads an untrusted image as root with one capability.

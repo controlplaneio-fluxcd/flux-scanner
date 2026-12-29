@@ -4,6 +4,7 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -277,7 +278,7 @@ func TestServer_InvalidSBOM(t *testing.T) {
 		release()
 		s.Wait()
 
-		g.Expect(os.ReadFile(sbomFile(s, hexA, "1"))).To(Equal(valid))
+		g.Expect(os.ReadFile(sbomFile(s, hexA, "1"))).To(HaveSuffix(string(valid)))
 		result, err := s.Client.Findings(ctx, key)
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(result.Findings).To(HaveLen(3))
@@ -438,6 +439,25 @@ func scannerWithTimers(t *testing.T) (*fake.Scanner, fake.Timers) {
 	t.Helper()
 	timers := make(fake.Timers, 16)
 	return fake.Start(t, fake.WithServerOptions(timers.Configure)), timers
+}
+
+func TestServer_ScanFailedSBOMRoot(t *testing.T) {
+	g := NewWithT(t)
+	s := fake.Start(t)
+	s.Engine.OnScan(func(context.Context, string, string) error { return errors.New("I/O error") })
+	key := fake.Key(imageA, linuxArm64)
+	body, err := fake.CompressedSBOM(imageA, linuxArm64)
+	g.Expect(err).NotTo(HaveOccurred())
+	for _, root := range []bool{false, true} {
+		g.Expect(s.Client.PutSBOM(ctx, client.Upload{Image: key, Engine: "fake", Revision: 1, Root: root},
+			bytes.NewReader(body))).To(Succeed())
+		s.Wait()
+		_, err := s.Client.Findings(ctx, key)
+		g.Expect(err).To(Equal(&client.Error{
+			StatusCode: http.StatusConflict, Reason: scanner.ReasonScanFailed, Message: "I/O error",
+			RetryAfter: time.Minute, SBOMRoot: &root,
+		}))
+	}
 }
 
 // Failed scans retry independently of one another and of database checks.

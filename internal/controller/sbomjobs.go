@@ -133,6 +133,9 @@ type sbomImage struct {
 	// queued says that the image waits in the queue.
 	queued bool
 
+	// rootOnly is set when the queue entry is only to replace a non-root SBOM.
+	rootOnly bool
+
 	// job is the name of its Job that has not ended, when it has one.
 	job string
 
@@ -144,6 +147,9 @@ type sbomImage struct {
 
 	// retryAt is the time before which the image gets no Job.
 	retryAt time.Time
+
+	// uploadedAsRoot says the last successful Job ran as root.
+	uploadedAsRoot bool
 
 	// endedAt is the time at which the end of its last Job was recorded,
 	// when that Job failed.
@@ -428,6 +434,13 @@ func (s *SBOMJobs) setJobSettings(settings sbomJobSettings) {
 	defer s.mu.Unlock()
 	old := s.options.sbomJobSettings
 	s.options.sbomJobSettings = settings
+	if old.RunAsRoot != settings.RunAsRoot {
+		// Even scans with current findings may need new SBOMs.
+		select {
+		case s.clusterChanges <- event.TypedGenericEvent[struct{}]{}:
+		default:
+		}
+	}
 	if !old.sameJob(settings) {
 		now := s.clock()
 		for _, img := range s.images {
@@ -510,9 +523,7 @@ func (s *SBOMJobs) objectsForJobPod(owner *metav1.OwnerReference) []types.Namesp
 	return sortedObjects(set)
 }
 
-// Scanned records that the scanner has the findings of an image from an
-// SBOM of its own revision: the failures of the Jobs of the image are
-// forgotten, so the next one that fails starts the delays again.
+// Scanned clears Job failures and delays for an image whose findings need no new SBOM.
 func (s *SBOMJobs) Scanned(key scanner.ImageKey) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -528,7 +539,7 @@ func (s *SBOMJobs) Scanned(key scanner.ImageKey) {
 // Request asks for a missing or outdated SBOM. It queues the image if due
 // and returns any failure and retry delay for the requested reference.
 func (s *SBOMJobs) Request(ctx context.Context, key scanner.ImageKey, reference string) (sbomState, error) {
-	state, queued := s.request(key, reference)
+	state, queued := s.request(key, reference, false)
 	if !queued {
 		return state, nil
 	}
@@ -537,10 +548,13 @@ func (s *SBOMJobs) Request(ctx context.Context, key scanner.ImageKey, reference 
 
 // request answers Request from what is in memory,
 // and says whether the image joined the queue.
-func (s *SBOMJobs) request(key scanner.ImageKey, reference string) (state sbomState, queued bool) {
+func (s *SBOMJobs) request(key scanner.ImageKey, reference string, rootOnly bool) (state sbomState, queued bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if rootOnly && !s.options.RunAsRoot {
+		return sbomState{}, false
+	}
 	img := s.image(key)
 	if _, ok := img.references[reference]; !ok {
 		img.references[reference] = make(map[types.NamespacedName]struct{})
@@ -552,17 +566,23 @@ func (s *SBOMJobs) request(key scanner.ImageKey, reference string) (state sbomSt
 			return sbomState{Failure: pull.failure, RetryAfter: wait}, false
 		}
 	}
+	if img.queued && !rootOnly {
+		img.rootOnly = false
+	}
 	if img.job != "" || img.queued {
 		return sbomState{}, false
 	}
 	if wait := img.retryAt.Sub(now); wait > 0 {
-		if img.failure == nil {
+		if img.failure != nil {
+			return sbomState{Failure: img.failure, RetryAfter: wait}, false
+		}
+		if !rootOnly || img.uploadedAsRoot {
 			return sbomState{}, false
 		}
-		return sbomState{Failure: img.failure, RetryAfter: wait}, false
 	}
 
 	img.queued = true
+	img.rootOnly = rootOnly
 	s.queue = append(s.queue, key)
 	return sbomState{}, true
 }
@@ -913,19 +933,8 @@ func (s *SBOMJobs) recordEnd(ctx context.Context, job *batchv1.Job, failure *ima
 	return entry
 }
 
-// sbomUploaded says whether a Job that completed left the SBOM that it
-// was started for: an SBOM of the revision that the scanner takes.
-//
-// The proof is the upload itself, which the upload endpoint saw the
-// scanner acknowledge. A controller that started since has not seen it,
-// and asks the scanner what it has of the image, as a scan round does: the
-// Job did its work when the image no longer needs a Job. Findings of an
-// SBOM of a lower revision prove nothing, as the scanner had them before
-// the Job: they are served until the new SBOM is scanned, and for good when
-// there is no new SBOM.
-//
-// An error is returned when the scanner does not answer in its time, or
-// its status is not known.
+// sbomUploaded checks the acknowledgment of a completed Job, or the scanner's
+// findings after a controller restart. A root Job needs a root SBOM.
 func (s *SBOMJobs) sbomUploaded(ctx context.Context, job *batchv1.Job, key scanner.ImageKey) (bool, error) {
 	s.mu.Lock()
 	_, uploaded := s.uploads[job.UID]
@@ -942,12 +951,19 @@ func (s *SBOMJobs) sbomUploaded(ctx context.Context, job *batchv1.Job, key scann
 		return false, errors.New("the status of the scanner is not known yet")
 	}
 	result, err := s.findings(ctx, key)
-	switch reason := scannerclient.Reason(err); {
-	case err == nil:
-		return result.SBOMRevision >= status.SBOMRevision, nil
-	case reason == scanner.ReasonSBOMNotFound:
+	if err == nil {
+		return result.SBOMRevision >= status.SBOMRevision && (result.SBOMRoot || !adoptedJobSettings(job).RunAsRoot), nil
+	}
+	apiErr, ok := errors.AsType[*scannerclient.Error](err)
+	if !ok {
+		return false, err
+	}
+	switch apiErr.Reason {
+	case scanner.ReasonSBOMNotFound:
 		return false, nil
-	case reason == scanner.ReasonScanPending || reason == scanner.ReasonScanFailed:
+	case scanner.ReasonScanFailed:
+		return !adoptedJobSettings(job).RunAsRoot || (apiErr.SBOMRoot != nil && *apiErr.SBOMRoot), nil
+	case scanner.ReasonScanPending:
 		return true, nil
 	default:
 		return false, err
@@ -1010,6 +1026,7 @@ func (s *SBOMJobs) record(ctx context.Context,
 		img.failure = nil
 		img.failures = 0
 		img.retryAt = now.Add(uploadedDelay)
+		img.uploadedAsRoot = entry.settings.RunAsRoot
 		clear(img.pulls)
 		log.Info("SBOM job completed")
 	case failure.Reason == ReasonImagePullFailed && reference != "":
@@ -1232,7 +1249,7 @@ func (s *SBOMJobs) reserve(nodes imageVolumeNodes) (*sbomJob, SBOMJobOptions) {
 			waiting = append(waiting, key)
 			continue
 		}
-		if !nodes.supports(key.Platform) {
+		if !nodes.supports(key.Platform) || (img.rootOnly && !s.options.RunAsRoot) {
 			img.queued = false
 			s.addObjects(s.changedScans, key)
 			s.wakeChangedScans()

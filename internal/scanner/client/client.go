@@ -40,6 +40,9 @@ type Error struct {
 	// Message says what happened, for a person.
 	Message string
 
+	// SBOMRoot says whether a root Job made the stored SBOM, when known for ScanFailed.
+	SBOMRoot *bool
+
 	// RetryAfter is the wait in Retry-After, zero when absent or invalid.
 	RetryAfter time.Duration
 }
@@ -113,6 +116,9 @@ type Upload struct {
 	// Revision is the SBOM revision of that engine.
 	Revision int
 
+	// Root says the Job made the SBOM as root.
+	Root bool
+
 	// Size is the size of the body in bytes, when it is known. The
 	// scanner then refuses an SBOM over its limit before any of it is
 	// sent. Zero means not known.
@@ -133,6 +139,9 @@ func (c *Client) PutSBOM(ctx context.Context, upload Upload, body io.Reader) err
 		"engine":   []string{upload.Engine},
 		"revision": []string{strconv.Itoa(upload.Revision)},
 	}
+	if upload.Root {
+		query.Set("root", "true")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut,
 		c.url("sboms", upload.Image)+"?"+query.Encode(), io.NopCloser(body))
 	if err != nil {
@@ -148,12 +157,9 @@ func (c *Client) PutSBOM(ctx context.Context, upload Upload, body io.Reader) err
 	return c.do(req, http.StatusCreated, nil)
 }
 
-// Findings returns the findings of an image with the engine name and
-// version, SBOM and scan revisions, and database build that made them.
-// The error has the reason SBOMNotFound when the image needs an SBOM Job,
-// ScanPending when its SBOM is stored and not scanned yet, and ScanFailed
-// when the engine failed on its SBOM. A ScanFailed Error includes the
-// scanner's retry delay when supplied.
+// Findings returns an image's findings and what made them, or an error such as
+// SBOMNotFound, ScanPending or ScanFailed. A ScanFailed Error carries the
+// retry delay and the stored SBOM's root mark when supplied.
 func (c *Client) Findings(ctx context.Context, image scanner.ImageKey) (*scanner.ScanResult, error) {
 	if err := image.Validate(); err != nil {
 		return nil, err
@@ -310,6 +316,7 @@ func readError(resp *http.Response) error {
 	var parsed scanner.APIError
 	if err := json.Unmarshal(body, &parsed); err == nil && parsed.Reason != "" {
 		apiErr.Reason, apiErr.Message = parsed.Reason, parsed.Message
+		apiErr.SBOMRoot = parsed.SBOMRoot
 		return apiErr
 	}
 	// Not an answer of the scanner: a proxy on the way, or another server.

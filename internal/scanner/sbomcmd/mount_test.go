@@ -16,6 +16,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/fake"
 )
 
 func TestRun_ImageMount(t *testing.T) {
@@ -178,10 +179,14 @@ func TestRun_ClosedDirectories(t *testing.T) {
 				g.Expect(os.Mkdir(dir, 0o755)).To(Succeed())
 				closePath(t, dir)
 			}
+			j.cmd.euid = 65532
 			code, message := j.run()
 			g.Expect(code).To(Equal(scanner.ExitOK), message.Message)
 			g.Expect(strings.Count(j.stderr.String(), "\n")).To(Equal(1), "only the JSON is logged")
 			g.Expect(message.HasClosedDirs).To(Equal(count > 0))
+			key := fake.Key(testImage, linuxArm64)
+			j.scanner.Wait()
+			g.Expect(j.scanner.Client.Findings(ctx, key)).To(HaveField("SBOMRoot", false))
 			if count == 0 {
 				g.Expect(message.Message).NotTo(ContainSubstring("could not open"))
 				g.Expect(j.stderr.String()).NotTo(ContainSubstring("hasClosedDirs"))
@@ -189,6 +194,12 @@ func TestRun_ClosedDirectories(t *testing.T) {
 				note := fmt.Sprintf("could not open %d image directories: %q", count, names[:min(20, count)])
 				g.Expect(message.Message).To(HavePrefix(note + "; the SBOM of " + testImage))
 			}
+			j.cmd.euid = 0
+			code, rootMessage := j.run()
+			g.Expect(code).To(Equal(scanner.ExitOK))
+			g.Expect(rootMessage).To(Equal(message))
+			j.scanner.Wait()
+			g.Expect(j.scanner.Client.Findings(ctx, key)).To(HaveField("SBOMRoot", true))
 		})
 	}
 }
