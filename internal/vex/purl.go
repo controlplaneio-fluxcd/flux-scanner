@@ -37,6 +37,21 @@ func splitPURL(id string) rawPURL {
 	return raw
 }
 
+// purlError keeps the failed rule separate from the input and the parser's diagnostic.
+type purlError struct {
+	id, rule string
+	cause    error
+}
+
+func (e *purlError) Error() string {
+	if e.cause != nil {
+		return fmt.Sprintf("%q %s: %v", e.id, e.rule, e.cause)
+	}
+	return fmt.Sprintf("%q %s", e.id, e.rule)
+}
+
+func (e *purlError) Unwrap() error { return e.cause }
+
 // parsePackage parses the package URL of a finding, and the one of a
 // statement before parsePURL checks it further.
 //
@@ -47,10 +62,10 @@ func splitPURL(id string) rawPURL {
 // A slash that is percent-encoded in the type, the namespace, the name or
 // the subpath is refused. Decoded, pkg:generic/a%2Fb/lib and
 // pkg:generic/a/b/lib would compare as the same package.
-func parsePackage(id string) (packageurl.PackageURL, error) {
+func parsePackage(id string) (packageurl.PackageURL, *purlError) {
 	purl, err := packageurl.FromString(id)
 	if err != nil {
-		return packageurl.PackageURL{}, fmt.Errorf("%q is not a package URL: %w", id, err)
+		return packageurl.PackageURL{}, &purlError{id, "is not a package URL", err}
 	}
 
 	raw := splitPURL(id)
@@ -61,7 +76,7 @@ func parsePackage(id string) (packageurl.PackageURL, error) {
 		name = raw.path[:strings.LastIndex(raw.path, "@")]
 	}
 	if hasEncodedSlash(name) || hasEncodedSlash(raw.subpath) {
-		return packageurl.PackageURL{}, fmt.Errorf("%q has a percent-encoded slash in its name or subpath", id)
+		return packageurl.PackageURL{}, &purlError{id, "has a percent-encoded slash in its name or subpath", nil}
 	}
 	return purl, nil
 }
@@ -76,7 +91,7 @@ func parsePackage(id string) (packageurl.PackageURL, error) {
 //
 // The repository_url qualifier of an image is brought to the form in which
 // it is compared, see normalizeRepository.
-func parsePURL(id string) (packageurl.PackageURL, error) {
+func parsePURL(id string) (packageurl.PackageURL, *purlError) {
 	purl, err := parsePackage(id)
 	if err != nil {
 		return packageurl.PackageURL{}, err
@@ -84,17 +99,17 @@ func parsePURL(id string) (packageurl.PackageURL, error) {
 
 	raw := splitPURL(id)
 	if strings.HasSuffix(raw.path, "@") {
-		return packageurl.PackageURL{}, fmt.Errorf("%q has an empty version", id)
+		return packageurl.PackageURL{}, &purlError{id, "has an empty version", nil}
 	}
 	if raw.hasQualifiers {
 		for qualifier := range strings.SplitSeq(raw.qualifiers, "&") {
 			if _, value, _ := strings.Cut(qualifier, "="); value == "" {
-				return packageurl.PackageURL{}, fmt.Errorf("%q has a qualifier without a value", id)
+				return packageurl.PackageURL{}, &purlError{id, "has a qualifier without a value", nil}
 			}
 		}
 	}
 	if raw.hasSubpath && purl.Subpath == "" {
-		return packageurl.PackageURL{}, fmt.Errorf("%q has an empty subpath", id)
+		return packageurl.PackageURL{}, &purlError{id, "has an empty subpath", nil}
 	}
 
 	if purl.Type != packageurl.TypeOCI {
@@ -106,8 +121,7 @@ func parsePURL(id string) (packageurl.PackageURL, error) {
 		}
 		repository, err := normalizeRepository(purl.Qualifiers[i].Value)
 		if err != nil {
-			return packageurl.PackageURL{}, fmt.Errorf("%q has a %s that is not a registry and repository: %w",
-				id, qualifierRepositoryURL, err)
+			return packageurl.PackageURL{}, &purlError{id, "has a " + qualifierRepositoryURL + " that is not a registry and repository", err}
 		}
 		purl.Qualifiers[i].Value = repository
 	}
