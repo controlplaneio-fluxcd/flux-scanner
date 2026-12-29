@@ -125,11 +125,14 @@ type sbomJobSettings struct {
 
 	// Tolerations are the node taints a Job may tolerate, in configuration order.
 	Tolerations []corev1.Toleration
+
+	// RunAsRoot runs the image reader as UID 0 with DAC_OVERRIDE.
+	RunAsRoot bool
 }
 
 // sameJob compares the settings of one Job, excluding how many Jobs may run at once.
 func (s sbomJobSettings) sameJob(other sbomJobSettings) bool {
-	return s.Deadline == other.Deadline &&
+	return s.RunAsRoot == other.RunAsRoot && s.Deadline == other.Deadline &&
 		s.MemoryLimit.Equal(other.MemoryLimit) && s.TempLimit.Equal(other.TempLimit) &&
 		slices.EqualFunc(s.Tolerations, other.Tolerations, sameToleration)
 }
@@ -151,6 +154,7 @@ func adoptedJobSettings(job *batchv1.Job) sbomJobSettings {
 			continue
 		}
 		settings.MemoryLimit = *c.Resources.Limits.Memory()
+		settings.RunAsRoot = c.SecurityContext != nil && ptr.Deref(c.SecurityContext.RunAsUser, -1) == 0
 		for _, arg := range c.Args {
 			if value, ok := strings.CutPrefix(arg, "--"+scanner.FlagDeadline+"="); ok {
 				deadline, err := time.ParseDuration(value)
@@ -347,7 +351,7 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, tem
 		opts.Tolerations[i].DeepCopyInto(&tolerations[i])
 	}
 
-	return &batchv1.Job{
+	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:   opts.Namespace,
 			Name:        sbomJobName(key),
@@ -376,7 +380,7 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, tem
 					ServiceAccountName:           SBOMJobName,
 					AutomountServiceAccountToken: new(false),
 					SecurityContext: &corev1.PodSecurityContext{
-						RunAsNonRoot:   new(true),
+						RunAsNonRoot:   new(!opts.RunAsRoot),
 						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 					},
 					Containers: []corev1.Container{{
@@ -408,7 +412,7 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, tem
 						SecurityContext: &corev1.SecurityContext{
 							// A pod-level group without a user prevents the sandbox from starting.
 							RunAsGroup:               new(int64(0)),
-							RunAsNonRoot:             new(true),
+							RunAsNonRoot:             new(!opts.RunAsRoot),
 							ReadOnlyRootFilesystem:   new(true),
 							AllowPrivilegeEscalation: new(false),
 							Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
@@ -431,6 +435,12 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, tem
 			},
 		},
 	}
+	if opts.RunAsRoot {
+		sc := job.Spec.Template.Spec.Containers[0].SecurityContext
+		sc.RunAsUser = new(int64(0))
+		sc.Capabilities.Add = []corev1.Capability{"DAC_OVERRIDE"}
+	}
+	return job
 }
 
 // JobTemplate resolves the scanner image and pull policy. Without an override

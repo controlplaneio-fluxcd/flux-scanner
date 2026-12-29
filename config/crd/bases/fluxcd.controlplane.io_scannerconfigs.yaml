@@ -174,8 +174,7 @@ spec:
                     minimum: 1
                     type: integer
                   job:
-                    description: Job sets the limits and tolerations of each Job that
-                      builds an SBOM.
+                    description: Job configures the Jobs that build SBOMs.
                     properties:
                       memoryLimit:
                         anyOf:
@@ -188,6 +187,12 @@ spec:
                         x-kubernetes-validations:
                         - message: memoryLimit must be greater than zero
                           rule: quantity(string(self)).isGreaterThan(quantity('0'))
+                      runAsRoot:
+                        description: |-
+                          RunAsRoot reads the image as root with the DAC_OVERRIDE capability. Defaults to false.
+                          The controller's namespace must allow baseline pod security.
+                          Turning it on reads every image again unless a root Job made its SBOM.
+                        type: boolean
                       tempLimit:
                         anyOf:
                         - type: integer

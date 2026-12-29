@@ -36,33 +36,47 @@ func testImageKey(digest string) scanner.ImageKey {
 	return scanner.ImageKey{Digest: digest, Platform: scanner.Platform{OS: "linux", Arch: "arm64"}}
 }
 
-// The golden Job uses the default settings and is accepted by the API server.
 func Test_newSBOMJob(t *testing.T) {
-	g := NewWithT(t)
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
+	for _, tt := range []struct {
+		file string
+		root bool
+	}{
+		{"sbomjob.golden.yaml", false},
+		{"sbomjob-root.golden.yaml", true},
+	} {
+		t.Run(tt.file, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
 
-	opts := testJobOptions("flux-system")
-	key := testImageKey(valkeyDigest)
-	job := newSBOMJob(opts, key, valkeyName+"@"+valkeyDigest, testScannerImage)
+			opts := testJobOptions("flux-system")
+			opts.RunAsRoot = tt.root
+			key := testImageKey(valkeyDigest)
+			job := newSBOMJob(opts, key, valkeyName+"@"+valkeyDigest, testScannerImage)
 
-	// The API version and the kind are those the API server gives.
-	job.TypeMeta = metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"}
-	got, err := yaml.Marshal(job)
-	g.Expect(err).ToNot(HaveOccurred())
-	want, err := os.ReadFile(filepath.Join("testdata", "sbomjob.golden.yaml"))
-	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(string(got)).To(Equal(string(want)))
+			// The API version and the kind are those the API server gives.
+			job.TypeMeta = metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"}
+			got, err := yaml.Marshal(job)
+			g.Expect(err).ToNot(HaveOccurred())
+			want, err := os.ReadFile(filepath.Join("testdata", tt.file))
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(string(got)).To(Equal(string(want)))
 
-	g.Expect(sbomJobImageKey(job)).To(Equal(key))
-	g.Expect(SBOMJobSelector().Matches(labels.Set(job.Spec.Template.Labels))).To(BeTrue())
+			g.Expect(sbomJobImageKey(job)).To(Equal(key))
+			g.Expect(SBOMJobSelector().Matches(labels.Set(job.Spec.Template.Labels))).To(BeTrue())
 
-	// The API server accepts the Job, with strict field validation.
-	ns, err := testEnv.CreateNamespace(ctx, "flux-scanner")
-	g.Expect(err).ToNot(HaveOccurred())
-	job.Namespace = ns.Name
-	strictClient := client.WithFieldValidation(testClient, metav1.FieldValidationStrict)
-	g.Expect(strictClient.Create(ctx, job)).To(Succeed())
+			// The API server accepts the Job, with strict field validation.
+			ns, err := testEnv.CreateNamespace(ctx, "flux-scanner")
+			g.Expect(err).ToNot(HaveOccurred())
+			job.Namespace = ns.Name
+			strictClient := client.WithFieldValidation(testClient, metav1.FieldValidationStrict)
+			g.Expect(strictClient.Create(ctx, job)).To(Succeed())
+			adopted := adoptedJobSettings(job)
+			g.Expect(adopted.sameJob(opts.sbomJobSettings)).To(BeTrue())
+			opts.RunAsRoot = !tt.root
+			g.Expect(adopted.sameJob(opts.sbomJobSettings)).To(BeFalse())
+		})
+	}
 }
 
 // A Job uses the configured limits and tolerations and selects the image platform.

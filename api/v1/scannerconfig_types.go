@@ -81,12 +81,12 @@ type SBOMConfig struct {
 	// +optional
 	Retention *metav1.Duration `json:"retention,omitempty"`
 
-	// Job sets the limits and tolerations of each Job that builds an SBOM.
+	// Job configures the Jobs that build SBOMs.
 	// +optional
 	Job *SBOMJobConfig `json:"job,omitempty"`
 }
 
-// SBOMJobConfig sets the limits and tolerations of one SBOM Job.
+// SBOMJobConfig configures the pod of an SBOM Job.
 type SBOMJobConfig struct {
 	// MemoryLimit is the memory limit of the container. Defaults to 2Gi.
 	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="memoryLimit must be greater than zero"
@@ -113,6 +113,12 @@ type SBOMJobConfig struct {
 	// Defaults to none. The supported operators are Equal (the default) and Exists.
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
+	// RunAsRoot reads the image as root with the DAC_OVERRIDE capability. Defaults to false.
+	// The controller's namespace must allow baseline pod security.
+	// Turning it on reads every image again unless a root Job made its SBOM.
+	// +optional
+	RunAsRoot bool `json:"runAsRoot,omitempty"`
 }
 
 // ScanConfig configures how the SBOMs are scanned for vulnerabilities.

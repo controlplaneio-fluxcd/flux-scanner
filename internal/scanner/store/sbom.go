@@ -4,6 +4,7 @@
 package store
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,30 @@ import (
 // sbomFileRegexp matches the name of an SBOM file,
 // <os>-<arch>.r<revision>.json.zst.
 var sbomFileRegexp = regexp.MustCompile(`^([a-z0-9_]{1,32})-([a-z0-9_]{1,32})\.r([1-9][0-9]{0,8})\.json\.zst$`)
+
+// A zstd skippable frame (magic 0x184D2A50, little-endian payload length)
+// keeps the mark in the atomic SBOM file without changing what it decompresses to.
+const (
+	rootFramePrefix = "\x50\x2a\x4d\x18\x13\x00\x00\x00flux-scanner:root="
+	rootFrame       = rootFramePrefix + "1"
+	nonRootFrame    = rootFramePrefix + "0"
+)
+
+// CreateSBOMTemp opens a temp file marked with whether a root Job made the SBOM.
+func (s *Store) CreateSBOMTemp(root bool) (*Temp, error) {
+	t, err := s.CreateTemp()
+	if err != nil {
+		return nil, err
+	}
+	frame := nonRootFrame
+	if root {
+		frame = rootFrame
+	}
+	if _, err := t.WriteString(frame); err != nil {
+		return nil, errors.Join(err, t.Discard())
+	}
+	return t, nil
+}
 
 // SBOM is one SBOM file of the store.
 type SBOM struct {
@@ -122,6 +147,29 @@ func (s *Store) SBOMRevisions(key scanner.ImageKey) ([]int, error) {
 	return revisions, nil
 }
 
+// SBOMRoot reads the root mark of a stored SBOM without decompressing it.
+func (s *Store) SBOMRoot(key scanner.ImageKey, revision int) (bool, error) {
+	name, err := sbomFile(key, revision)
+	if err != nil {
+		return false, err
+	}
+	f, err := s.root.Open(name)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	return readSBOMRoot(bufio.NewReaderSize(f, len(rootFrame)))
+}
+
+// readSBOMRoot checks the leading frame without consuming it. Unmarked SBOMs predate root Jobs.
+func readSBOMRoot(reader *bufio.Reader) (bool, error) {
+	header, err := reader.Peek(len(rootFrame))
+	if err != nil && err != io.EOF {
+		return false, err
+	}
+	return string(header) == rootFrame, nil
+}
+
 // sbomsOf lists the SBOMs of an image, one per revision.
 func (s *Store) sbomsOf(key scanner.ImageKey) ([]SBOM, error) {
 	dir, err := imageDir(sbomsDir, key)
@@ -164,17 +212,15 @@ func parseSBOMFile(name string) (scanner.Platform, int, bool) {
 	return scanner.Platform{OS: m[1], Arch: m[2]}, revision, true
 }
 
-// ExtractSBOM decompresses the SBOM of an image at a revision into a temp
-// file, for an engine to read. The caller discards the file. It returns
-// the number of the upload that the SBOM came with, which WriteFindings
-// and RemoveSBOM take: it tells them whether the SBOM they are called
-// for is still the stored one.
-//
-// An SBOM that does not decompress is damaged. It is removed, with the
-// findings made from it and without the SBOM of any other revision, and
-// the error is ErrNotFound: the image needs a new SBOM. A file that
-// cannot be read is not damage: the error says so and nothing is removed.
-func (s *Store) ExtractSBOM(key scanner.ImageKey, revision int) (*Temp, uint64, error) {
+// ExtractedSBOM holds the engine's input file and whether a root Job made it.
+type ExtractedSBOM struct {
+	*Temp
+	Root bool
+}
+
+// ExtractSBOM decompresses an SBOM to a temp file and returns its upload number.
+// The caller discards the file. A damaged SBOM is removed and reported as ErrNotFound.
+func (s *Store) ExtractSBOM(key scanner.ImageKey, revision int) (*ExtractedSBOM, uint64, error) {
 	name, err := sbomFile(key, revision)
 	if err != nil {
 		return nil, 0, err
@@ -201,7 +247,12 @@ func (s *Store) ExtractSBOM(key scanner.ImageKey, revision int) (*Temp, uint64, 
 	// volume that cannot be written to are not the SBOM's fault, and
 	// what is left is content that zstd or its checksum refuses.
 	file := &recordingReader{reader: f}
-	dec, err := Decompress(file)
+	reader := bufio.NewReader(file)
+	root, err := readSBOMRoot(reader)
+	if err != nil {
+		return nil, 0, errors.Join(fmt.Errorf("failed to read the SBOM of %s: %w", key, err), t.Discard())
+	}
+	dec, err := Decompress(reader)
 	if err != nil {
 		return nil, 0, errors.Join(err, t.Discard())
 	}
@@ -211,7 +262,7 @@ func (s *Store) ExtractSBOM(key scanner.ImageKey, revision int) (*Temp, uint64, 
 
 	switch {
 	case err == nil:
-		return t, upload, nil
+		return &ExtractedSBOM{Temp: t, Root: root}, upload, nil
 	case file.err != nil:
 		return nil, 0, errors.Join(fmt.Errorf("failed to read the SBOM of %s: %w", key, file.err), t.Discard())
 	case content.err == nil:

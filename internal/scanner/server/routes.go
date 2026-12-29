@@ -170,7 +170,13 @@ func (s *Server) putSBOM(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, scanner.ReasonInvalidRequest, err.Error())
 		return
 	}
-	engine, revision := r.URL.Query().Get("engine"), r.URL.Query().Get("revision")
+	query := r.URL.Query()
+	engine, revision := query.Get("engine"), query.Get("revision")
+	root := query.Get("root")
+	if query.Has("root") && root != "true" && root != "false" {
+		s.writeError(w, http.StatusBadRequest, scanner.ReasonInvalidRequest, "root must be true or false")
+		return
+	}
 	if engine == "" || revision == "" {
 		s.writeError(w, http.StatusBadRequest, scanner.ReasonInvalidRequest,
 			"the upload does not name its engine and its SBOM revision")
@@ -197,7 +203,7 @@ func (s *Server) putSBOM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	file, err := s.store.CreateTemp()
+	file, err := s.store.CreateSBOMTemp(root == "true")
 	if err != nil {
 		s.writeStorageError(w, err)
 		return
@@ -244,8 +250,8 @@ func (s *Server) putSBOM(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusCreated)
 }
 
-// getFindings returns stored findings, or says why there are none and,
-// after a failed scan, when the scanner will try again.
+// getFindings returns stored findings or says why there are none. A failed scan
+// reports the stored SBOM's root mark and when the scanner will try again.
 func (s *Server) getFindings(w http.ResponseWriter, r *http.Request) {
 	key, err := keyFromPath(r)
 	if err != nil {
@@ -274,16 +280,23 @@ func (s *Server) getFindings(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, scanner.ReasonInternal, err.Error())
 		return
 	}
-	if _, ok := scanRevision(revisions, s.info.SBOMRevision); !ok {
+	revision, ok := scanRevision(revisions, s.info.SBOMRevision)
+	if !ok {
 		// What is stored was made by a newer engine, before a rollback.
 		s.writeError(w, http.StatusNotFound, scanner.ReasonSBOMNotFound,
 			"the scanner has no SBOM of the image that its engine can scan")
 		return
 	}
 	if failure := s.failure(key); failure != nil {
+		body := scanner.APIError{Reason: scanner.ReasonScanFailed, Message: failure.message}
+		if root, err := s.store.SBOMRoot(key, revision); err != nil {
+			s.log.Error("failed to read the SBOM root mark", "image", key.String(), "error", err)
+		} else {
+			body.SBOMRoot = &root
+		}
 		seconds := math.Ceil(failure.retryAt.Sub(s.opts.Now()).Seconds())
 		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(seconds))))
-		s.writeError(w, http.StatusConflict, scanner.ReasonScanFailed, failure.message)
+		s.writeJSON(w, http.StatusConflict, body)
 		return
 	}
 

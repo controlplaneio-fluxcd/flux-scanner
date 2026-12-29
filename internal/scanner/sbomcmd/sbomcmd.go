@@ -6,8 +6,9 @@
 // and opens the distribution's package databases for reading. On success its
 // termination message reports directories whose contents may be missing from the SBOM.
 // The engine reads the mounted directory and writes the SBOM in the temp
-// directory. The command compresses it with zstd and uploads it. Java
-// lookups and uploads retry temporary errors until the command's deadline.
+// directory. The command compresses it with zstd and uploads it with a mark
+// when it runs as root. Java lookups and uploads retry temporary errors
+// until the command's deadline.
 //
 // The image, image directory, platform and upload URL are required. Each
 // flag takes its default from its environment variable when set:
@@ -76,6 +77,8 @@ type command struct {
 	// getenv reads an environment variable.
 	getenv func(string) string
 
+	euid int
+
 	// stderr is where the result is logged.
 	stderr io.Writer
 
@@ -96,6 +99,7 @@ func newCommand(engine scanner.Engine) *command {
 	return &command{
 		engine:         engine,
 		getenv:         os.Getenv,
+		euid:           os.Geteuid(),
 		stderr:         os.Stderr,
 		withDeadline:   context.WithTimeout,
 		wait:           wait,
@@ -315,6 +319,7 @@ func (c *command) upload(ctx context.Context, opts options, path string, size in
 		Image:    scanner.ImageKey{Digest: opts.digest, Platform: opts.platform},
 		Engine:   info.Name,
 		Revision: info.SBOMRevision,
+		Root:     c.euid == 0,
 		Size:     size,
 	}
 

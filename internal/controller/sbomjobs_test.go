@@ -120,6 +120,27 @@ func testJobPod(job *batchv1.Job) *corev1.Pod {
 	}
 }
 
+func TestSBOMJobs_RunAsRootRetriesUnreadableImage(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	tc := newTestController(t)
+	image := newTestImages(1)[0]
+	request(ctx, g, tc.Jobs, image)
+	playJob(ctx, g, getSBOMJob(ctx, g, tc.namespace, image.key), "exit-code",
+		exitWith(g, scanner.ExitImageNotReadable, "package database is closed"))
+	g.Expect(tc.Jobs.Sync(ctx)).To(Succeed())
+	state := request(ctx, g, tc.Jobs, image)
+	g.Expect(state.Failure.Reason).To(Equal(scanner.ExitImageNotReadable.Reason()))
+	g.Expect(state.RetryAfter).To(Equal(time.Hour))
+	settings := tc.Jobs.currentOptions().sbomJobSettings
+	settings.RunAsRoot = true
+	tc.Jobs.setJobSettings(settings)
+	g.Expect(request(ctx, g, tc.Jobs, image).RetryAfter).To(Equal(minRetryDelay))
+	tc.clock.Advance(minRetryDelay)
+	request(ctx, g, tc.Jobs, image)
+	job := getSBOMJob(ctx, g, tc.namespace, image.key)
+	g.Expect(job.Spec.Template.Spec.Containers[0].SecurityContext.RunAsUser).To(HaveValue(Equal(int64(0))))
+}
+
 // playJob plays the Job controller and the kubelet for a Job, which
 // envtest does not have: it creates the pod of the Job, from its template,
 // and writes the status of the pod and of the Job that were measured on a
@@ -255,6 +276,31 @@ func request(ctx context.Context, g *WithT, jobs *SBOMJobs, image testImage) sbo
 	state, err := jobs.Request(ctx, image.key, image.reference)
 	g.Expect(err).ToNot(HaveOccurred())
 	return state
+}
+
+func TestSBOMJobs_QueuedRootReplacement(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	tc := newTestController(t)
+	jobs := tc.Jobs
+	image := newTestImages(1)[0]
+	request(ctx, g, jobs, image)
+	job := getSBOMJob(ctx, g, tc.namespace, image.key)
+	jobs.Uploaded(job.UID)
+	playJob(ctx, g, job, "complete")
+	g.Expect(jobs.Sync(ctx)).To(Succeed())
+
+	settings := jobs.currentOptions().sbomJobSettings
+	settings.RunAsRoot = true
+	jobs.setJobSettings(settings)
+	_, queued := jobs.request(image.key, image.reference, true)
+	g.Expect(queued).To(BeTrue(), "a non-root upload does not delay a root replacement")
+	g.Expect(jobs.queue).To(ConsistOf(image.key))
+
+	settings.RunAsRoot = false
+	jobs.setJobSettings(settings)
+	g.Expect(jobs.dispatch(ctx)).To(Succeed())
+	g.Expect(jobs.queue).To(BeEmpty())
+	g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty(), "only a root Job could improve the SBOM")
 }
 
 func TestSBOMJobs_QueuedPlatformLost(t *testing.T) {
@@ -963,9 +1009,13 @@ func TestSBOMJobs_AdoptSchedulingDeadline(t *testing.T) {
 				return
 			}
 			g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
+			var detail string
+			if !tt.pod {
+				detail = "the Job has no pod; its events say why"
+			}
 			for _, ref := range []testImage{image, mirror} {
 				state := request(ctx, g, jobs, ref)
-				g.Expect(state.Failure).To(Equal(&imageFailure{Reason: ReasonUnschedulable, Message: "no node can run the SBOM job"}))
+				g.Expect(state.Failure).To(Equal(&imageFailure{Reason: ReasonUnschedulable, Message: "no node can run the SBOM job", Detail: detail}))
 				g.Expect(state.RetryAfter).To(Equal(time.Minute))
 			}
 		})
@@ -1588,7 +1638,7 @@ func TestSBOMJobs_SetImages_Many(t *testing.T) {
 	obj := types.NamespacedName{Namespace: "apps", Name: fluxcdv1.VulnerabilityScanName}
 	jobs.SetImages(obj, first)
 	for _, image := range first {
-		jobs.request(image.Key, image.Reference)
+		jobs.request(image.Key, image.Reference, false)
 	}
 	g.Expect(len(jobs.queue)).To(Equal(count))
 	done := make(chan struct{})

@@ -479,6 +479,46 @@ func TestStore_SBOM(t *testing.T) {
 	})
 }
 
+func TestStore_SBOMRootFrame(t *testing.T) {
+	const content = `{"packages":[]}`
+	var body bytes.Buffer
+	g := NewWithT(t)
+	g.Expect(Compress(&body, strings.NewReader(content))).To(Succeed())
+	for _, tt := range []struct {
+		name, frame, bodyFrame string
+		root                   bool
+	}{
+		{"root", rootFrame, "", true},
+		{"non-root", nonRootFrame, "", false},
+		{"unmarked", "", "", false},
+		{"body cannot set the mark", nonRootFrame, rootFrame, false},
+		{"body cannot clear the mark", rootFrame, nonRootFrame, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			st := openStore(t)
+			var tmp *Temp
+			var err error
+			if tt.frame == "" {
+				tmp, err = st.CreateTemp()
+			} else {
+				tmp, err = st.CreateSBOMTemp(tt.root)
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			_, err = tmp.WriteString(tt.bodyFrame + body.String())
+			g.Expect(err).NotTo(HaveOccurred())
+			k := key(digestA)
+			g.Expect(st.SaveSBOM(tmp, k, 1)).To(Succeed())
+			g.Expect(st.root.ReadFile(sbomPath(k, 1))).To(Equal([]byte(tt.frame + tt.bodyFrame + body.String())))
+			sbom, _, err := st.ExtractSBOM(k, 1)
+			g.Expect(err).NotTo(HaveOccurred())
+			defer sbom.Discard()
+			g.Expect(sbom.Root).To(Equal(tt.root))
+			g.Expect(os.ReadFile(sbom.Path())).To(Equal([]byte(content)))
+		})
+	}
+}
+
 // A digest, a platform and a revision come from a request. None of them
 // may become a path outside of the directory of its image.
 func TestStore_KeyValidation(t *testing.T) {
@@ -540,6 +580,7 @@ func TestStore_DamagedSBOM(t *testing.T) {
 		content []byte
 	}{
 		{name: "cut short", content: whole.Bytes()[:whole.Len()/2]},
+		{name: "cut inside the root frame", content: []byte(rootFrame[:len(rootFrame)-1])},
 		{name: "a changed byte", content: flipped},
 		{name: "a changed checksum", content: wrongSum},
 		{name: "not zstd", content: []byte(`{"packages":[]}`)},

@@ -39,6 +39,7 @@ func jobSettings(spec fluxcdv1.ScannerConfigSpec) sbomJobSettings {
 		MemoryLimit: ptr.Deref(job.MemoryLimit, resource.MustParse("2Gi")),
 		TempLimit:   ptr.Deref(job.TempLimit, resource.MustParse("1Gi")),
 		Tolerations: job.Tolerations,
+		RunAsRoot:   job.RunAsRoot,
 	}
 }
 

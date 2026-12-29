@@ -169,7 +169,7 @@ func earlyFailure(job *batchv1.Job, pod *corev1.Pod, now time.Time) (reason, det
 	}
 	if !now.Before(job.CreationTimestamp.Add(schedulingTimeout)) {
 		if pod == nil {
-			return ReasonUnschedulable, ""
+			return ReasonUnschedulable, "the Job has no pod; its events say why"
 		}
 		if pod.Spec.NodeName == "" {
 			if scheduled := podScheduled(pod); scheduled.Status == corev1.ConditionFalse {

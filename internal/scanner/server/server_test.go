@@ -168,12 +168,46 @@ func TestServer_UploadAndFindings(t *testing.T) {
 	second := sbomOf(t, imageA, fake.Packages(imageA, linuxArm64)[1])
 	g.Expect(put(s, key, second)).To(Succeed())
 	s.Wait()
-	g.Expect(os.ReadFile(sbomFile(s, hexA, "1"))).To(Equal(second))
+	g.Expect(os.ReadFile(sbomFile(s, hexA, "1"))).To(HaveSuffix(string(second)))
 	result, err = s.Client.Findings(ctx, key)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.Findings).To(HaveLen(1))
 	g.Expect(result.Findings[0].ID).To(Equal("GO-2026-0002"))
 	g.Expect(os.ReadDir(s.Store().TempDir())).To(BeEmpty(), "no file is left in tmp")
+}
+
+func TestServer_RootSBOMAfterRestart(t *testing.T) {
+	g := NewWithT(t)
+	s := fake.Start(t)
+	root := fake.Key(imageA, linuxArm64)
+	body, err := fake.CompressedSBOM(imageA, linuxArm64)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(s.Client.PutSBOM(ctx, client.Upload{Image: root, Engine: "fake", Revision: 1, Root: true},
+		bytes.NewReader(body))).To(Succeed())
+	s.Wait()
+	g.Expect(s.Client.Findings(ctx, root)).To(HaveField("SBOMRoot", true))
+
+	// Force the scanner to rebuild findings from the marked file and a plain, pre-marking SBOM.
+	g.Expect(os.Remove(findingsFile(s, hexA))).To(Succeed())
+	legacy := fake.Key(imageB, linuxArm64)
+	file := sbomFile(s, hexB, "1")
+	g.Expect(os.MkdirAll(filepath.Dir(file), 0o755)).To(Succeed())
+	body, err = fake.CompressedSBOM(imageB, linuxArm64)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(os.WriteFile(file, body, 0o644)).To(Succeed())
+	s.Restart()
+	s.Wait()
+	g.Expect(s.Client.Findings(ctx, root)).To(HaveField("SBOMRoot", true))
+	g.Expect(s.Client.Findings(ctx, legacy)).To(HaveField("SBOMRoot", false))
+
+	old := s.Clock.Now().Add(-40 * day)
+	g.Expect(s.Store().Touch([]scanner.ImageKey{root, legacy}, old)).To(Succeed())
+	g.Expect(s.Client.SetImagesInUse(ctx, []scanner.ImageKey{root})).To(Equal(1))
+	g.Expect(s.Client.Findings(ctx, root)).To(HaveField("SBOMRoot", true))
+	s.Clock.Advance(40 * day)
+	g.Expect(s.Client.SetImagesInUse(ctx, []scanner.ImageKey{})).To(Equal(1))
+	g.Expect(sbomFile(s, hexA, "1")).NotTo(BeAnExistingFile())
+	g.Expect(findingsFile(s, hexA)).NotTo(BeAnExistingFile())
 }
 
 // An upload names its engine and its SBOM revision, and one that is not
