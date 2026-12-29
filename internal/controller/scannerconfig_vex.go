@@ -34,6 +34,7 @@ import (
 const maxVEXRevisionChars = 256
 
 // prepareVEX restores or removes the stored set before settings can enable scans.
+// It starts a fresh backoff for each new source reference.
 func (r *ScannerConfigReconciler) prepareVEX(ctx context.Context, obj *fluxcdv1.ScannerConfig) *fluxcdv1.VEXSourceReference {
 	s := r.VEX
 	if obj.Spec.VEX == nil || obj.Spec.VEX.SourceRef == nil {
@@ -48,6 +49,7 @@ func (r *ScannerConfigReconciler) prepareVEX(ctx context.Context, obj *fluxcdv1.
 	ref := obj.Spec.VEX.SourceRef
 	key := cleanVEXRef(*ref)
 	if s.attemptedRef != key {
+		r.sourceLimiter = scannerConfigRateLimiter(2 * time.Minute)
 		s.attemptedRef = key
 		s.attemptedRevision = ""
 	}

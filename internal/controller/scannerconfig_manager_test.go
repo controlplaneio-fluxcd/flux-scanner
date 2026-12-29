@@ -24,7 +24,7 @@ import (
 
 func TestScannerConfigRetryDelay(t *testing.T) {
 	g := NewWithT(t)
-	limiter := scannerConfigRateLimiter()
+	limiter := scannerConfigRateLimiter(scannerConfigInterval)
 	var req ctrl.Request
 	for failures := range 20 {
 		want := min(750*time.Millisecond<<failures, 10*time.Minute)
