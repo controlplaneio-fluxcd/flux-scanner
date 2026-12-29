@@ -189,7 +189,7 @@ func TestManifests_Overlays(t *testing.T) {
 				}
 			}
 			g.Expect(kinds).ToNot(HaveKey("Namespace"))
-			g.Expect(kinds).To(HaveKeyWithValue("CustomResourceDefinition", 1))
+			g.Expect(kinds).To(HaveKeyWithValue("CustomResourceDefinition", 2))
 
 			// The scanner is the one of the engine, next to the controller.
 			deployment := findManifest[appsv1.Deployment](g, objects, "Deployment", "flux-scanner")
@@ -416,8 +416,8 @@ func TestManifests_Release(t *testing.T) {
 	}
 }
 
-// The base of the install names no engine: it deploys the controller with
-// a :devel placeholder that no registry has, which an overlay replaces.
+// The base install names no engine outside the ScannerConfig schema.
+// Each overlay replaces the base's placeholder scanner image.
 func TestManifests_BaseNamesNoEngine(t *testing.T) {
 	g := NewWithT(t)
 
@@ -426,7 +426,19 @@ func TestManifests_BaseNamesNoEngine(t *testing.T) {
 	deployment := findManifest[appsv1.Deployment](g, objects, "Deployment", "flux-scanner")
 	g.Expect(deployment.Spec.Template.Spec.Containers[1].Image).To(Equal("scanner.invalid/flux-scanner-engine:devel"))
 
-	for _, engine := range []string{"grype", "trivy"} {
-		g.Expect(strings.ToLower(string(base))).ToNot(ContainSubstring(engine))
+	for _, obj := range objects {
+		// The ScannerConfig schema describes the settings of both engines.
+		if obj.GetKind() == "CustomResourceDefinition" && obj.GetName() == "scannerconfigs.fluxcd.controlplane.io" {
+			obj = obj.DeepCopy()
+			spec := obj.Object["spec"].(map[string]any)
+			for _, version := range spec["versions"].([]any) {
+				delete(version.(map[string]any), "schema")
+			}
+		}
+		data, err := yaml.Marshal(obj.Object)
+		g.Expect(err).NotTo(HaveOccurred())
+		for _, engine := range []string{"grype", "trivy"} {
+			g.Expect(strings.ToLower(string(data))).ToNot(ContainSubstring(engine))
+		}
 	}
 }

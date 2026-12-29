@@ -17,4 +17,12 @@ resources:
   kind: VulnerabilityScan
   path: github.com/controlplaneio-fluxcd/flux-scanner/api/v1
   version: v1
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: controlplane.io
+  group: fluxcd
+  kind: ScannerConfig
+  path: github.com/controlplaneio-fluxcd/flux-scanner/api/v1
+  version: v1
 version: "3"
