@@ -56,8 +56,7 @@ merges it.
 Flux source-controller pulls and verifies the repository, and `ScannerConfig`
 points Flux Scanner at that source. Flux Scanner applies the documents to every
 namespace: suppressed findings leave the severity counts and stay recorded with
-their reason. See [VEX](docs/api/v1/scannerconfig.md#vex) in the ScannerConfig
-API.
+their reason. See the [VEX guide](docs/vex.md).
 
 Statements for a single namespace can also be written inline in its
 `VulnerabilityScan`.
@@ -70,6 +69,7 @@ Follow the [install guide](docs/install.md) to run your first scan.
 ## Documentation
 
 - [Install guide](docs/install.md): install and configure Flux Scanner.
+- [VEX guide](docs/vex.md): keep OpenVEX documents in Git and apply them to every namespace.
 - [VulnerabilityScan API](docs/api/v1/vulnerabilityscan.md): scan spec and status.
 - [ScannerConfig API](docs/api/v1/scannerconfig.md): registries, databases and the VEX source.
 - [Artifact format](docs/api/v1/artifact.md): CSV files and columns in the result.

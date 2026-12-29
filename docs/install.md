@@ -284,8 +284,9 @@ spec:
               path: security/vex
 ```
 
-For the other source kinds and the documents that are accepted, see the
-[VEX settings](api/v1/scannerconfig.md#vex).
+The [VEX guide](vex.md) covers the workflow from the pull request to the
+suppressed finding. For the other source kinds and the documents that are
+accepted, see the [VEX settings](api/v1/scannerconfig.md#vex).
 
 ## Verify the release
 
