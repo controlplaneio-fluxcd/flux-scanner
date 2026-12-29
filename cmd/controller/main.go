@@ -4,12 +4,14 @@
 package main
 
 import (
+	"cmp"
 	"crypto/fips140"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
+	"time"
 
 	artifactconfig "github.com/fluxcd/pkg/artifact/config"
 	"github.com/fluxcd/pkg/artifact/storage"
@@ -57,22 +59,35 @@ func main() {
 	const controllerName = "flux-scanner"
 
 	var (
-		concurrent            int
-		metricsAddr           string
-		healthAddr            string
-		scannerURL            string
-		scannerImage          string
-		uploadAddr            string
-		uploadAdvAddr         string
-		artifactOptions       artifactconfig.Options
-		leaderElectionOptions leaderelection.Options
-		logOptions            logger.Options
-		rateLimiterOptions    runtimeCtrl.RateLimiterOptions
-		intervalJitterOptions jitter.IntervalOptions
+		concurrent    int
+		metricsAddr   string
+		healthAddr    string
+		scannerURL    string
+		scannerImage  string
+		uploadAddr    string
+		uploadAdvAddr string
 	)
+
+	artifactOptions := artifactconfig.Options{
+		ArtifactDigestAlgo:       "sha256",
+		ArtifactRetentionRecords: 2,
+		ArtifactRetentionTTL:     time.Minute,
+	}
+	leaderElectionOptions := leaderelection.Options{
+		LeaseDuration:   35 * time.Second,
+		RenewDeadline:   30 * time.Second,
+		RetryPeriod:     5 * time.Second,
+		ReleaseOnCancel: true,
+	}
+	logOptions := logger.Options{LogEncoding: "json"}
+	intervalJitterOptions := jitter.IntervalOptions{Percentage: 5}
 
 	flag.IntVar(&concurrent, "concurrent", 10,
 		"The number of concurrent resource reconciles.")
+	flag.BoolVar(&leaderElectionOptions.Enable, "enable-leader-election", true,
+		"Enable leader election for the controller manager.")
+	flag.StringVar(&logOptions.LogLevel, "log-level", "info",
+		"Log verbosity level. Can be one of 'trace', 'debug', 'info', 'error'.")
 	flag.StringVar(&metricsAddr, "metrics-addr", ":8080",
 		"The address the metric endpoint binds to.")
 	flag.StringVar(&healthAddr, "health-addr", ":8081",
@@ -82,36 +97,22 @@ func main() {
 	flag.StringVar(&scannerImage, "scanner-image", "",
 		"The image that the SBOM Jobs run. "+
 			"When not set, it is the image that the scanner container of the pod of the controller runs, by its digest.")
+	flag.StringVar(&artifactOptions.StorageAddress, "storage-addr", cmp.Or(os.Getenv("STORAGE_ADDRESS"), ":9091"),
+		"The address the artifact server will bind to.")
+	flag.StringVar(&artifactOptions.StorageAdvAddress, "storage-adv-addr", os.Getenv("STORAGE_ADV_ADDR"),
+		"The in-cluster address the artifact server will advertise to clients.")
+	flag.StringVar(&artifactOptions.StoragePath, "storage-path", cmp.Or(os.Getenv("STORAGE_PATH"), "/data"),
+		"The path to the directory where artifacts will be stored.")
 	flag.StringVar(&uploadAddr, "upload-addr", ":9292",
 		"The address the unauthenticated SBOM upload endpoint binds to.")
 	flag.StringVar(&uploadAdvAddr, "upload-adv-addr", "",
 		"The address of the upload endpoint as the SBOM Jobs reach it. "+
 			"When not set, it is the flux-scanner service of the namespace of the controller, on the port of --upload-addr.")
 
-	artifactOptions.BindFlags(flag.CommandLine)
-	// The library's default port, 9090, belongs to the scanner in this pod.
-	if os.Getenv("STORAGE_ADDRESS") == "" {
-		artifactOptions.StorageAddress = ":9091"
-		flag.Lookup("storage-addr").DefValue = artifactOptions.StorageAddress
-	}
-	logOptions.BindFlags(flag.CommandLine)
-	rateLimiterOptions.BindFlags(flag.CommandLine)
-	intervalJitterOptions.BindFlags(flag.CommandLine)
-	leaderElectionOptions.BindFlags(flag.CommandLine)
-
 	flag.Parse()
-
-	// Enable leader election by default.
-	if !flag.CommandLine.Changed("enable-leader-election") {
-		leaderElectionOptions.Enable = true
-	}
 
 	logger.SetLogger(logger.NewLogger(logOptions))
 
-	if artifactOptions.ArtifactDigestAlgo != "sha256" {
-		setupLog.Error(errors.New("scan archives require sha256"), "invalid --artifact-digest-algo")
-		os.Exit(1)
-	}
 	artifactStorage, err := storage.New(&artifactOptions)
 	if err != nil {
 		setupLog.Error(err, "unable to configure artifact storage")
@@ -252,7 +253,7 @@ func main() {
 		Jobs:           jobs,
 	}).SetupWithManager(ctx, mgr,
 		controller.VulnerabilityScanReconcilerOptions{
-			RateLimiter:    runtimeCtrl.GetRateLimiter(rateLimiterOptions),
+			RateLimiter:    runtimeCtrl.GetDefaultRateLimiter(),
 			ArtifactServer: artifactOptions,
 		}); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", fluxcdv1.VulnerabilityScanKind)
@@ -283,8 +284,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Start the manager. This will block until the manager stops,
-	// which happens when ctx is done.
 	setupLog.Info("starting manager", "version", VERSION)
 	if err := mgr.Start(ctx); err != nil {
 		setupLog.Error(err, "unable to start manager")

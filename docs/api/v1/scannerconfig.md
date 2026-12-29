@@ -28,9 +28,8 @@ namespace, create a [VulnerabilityScan](vulnerabilityscan.md) there.
 ## Writing a ScannerConfig spec
 
 All fields of `.spec` are optional. Changes take effect without restarting the
-controller or scanner. Durations use seconds (`s`), minutes (`m`) or hours
-(`h`), alone or in combination. For example, `1.5h` and `1h30m` both mean
-90 minutes. Write one day as `24h`.
+controller or scanner. Durations are written with `s`, `m` and `h`, such as `90s` or
+`1h30m`. There is no unit for days: one day is `24h`.
 
 ### Registry
 
@@ -41,12 +40,13 @@ workload images from. The OCI repositories of the Trivy databases have
 | Field | Meaning |
 |---|---|
 | `provider` | `generic` (the default), `aws`, `azure` or `gcp`. With `generic`, Jobs use the `imagePullSecrets` of the `flux-scanner-sbom` service account. The other providers also use the cloud workload identity of that service account. |
-| `certSecretRef.name` | Name of the [certificate Secret](#certificate-secret) mounted by each Job. Omit it to use the system CAs without a client certificate. |
-| `proxySecretRef.name` | Name of the [proxy Secret](#proxy-secret) mounted by each Job. Without it, no registry proxy is configured. The proxy applies to registry connections and cloud login. The Job sends its SBOM directly to the controller. |
+| `certSecretRef.name` | Name of the [certificate Secret](#certificate-secret) for the registries. |
+| `proxySecretRef.name` | Name of the [proxy Secret](#proxy-secret) for the registries and the cloud login. |
 
-A new Job uses the current Secrets. Rotating a registry Secret does not restart
-a running Job. An image that failed before the rotation is tried again on its
-next retry, or on a reconcile request on its VulnerabilityScan.
+Each Job mounts the two Secrets, so a rotated Secret is used by the Jobs that start
+after it. An image that failed before the rotation is tried again at its next retry, or
+on a [reconcile request](vulnerabilityscan.md#images-whose-scan-failed) of its
+VulnerabilityScan.
 
 ### SBOM
 
@@ -57,8 +57,8 @@ scanner keeps SBOMs and findings.
 |---|---|---|
 | `concurrency` | `4` | From 1 to 64. Maximum number of SBOM Jobs running at once across all namespaces. |
 | `retention` | `720h` (30 days) | At least `1h`. How long to keep the SBOM and findings of an image after no scanned pod runs it. A change applies at the next hourly check of the images in use. |
-| `job.memoryLimit` | `2Gi` | Memory limit of the Job container. A positive Kubernetes quantity, such as `4Gi`, or a positive integer number of bytes. |
-| `job.tempLimit` | `12Gi` | Size limit of the Job's `emptyDir` volume for image layers. A positive Kubernetes quantity, such as `24Gi`, or a positive integer number of bytes. |
+| `job.memoryLimit` | `2Gi` | Memory limit of the Job container, as a Kubernetes quantity. |
+| `job.tempLimit` | `12Gi` | Size limit of the Job's `emptyDir` volume, which holds the pulled image layers. |
 | `job.timeout` | `15m` | From `2m` to `24h`. Time to pull the image, build its SBOM and upload it. |
 
 Running Jobs finish with their original settings. Raising `concurrency` allows
@@ -82,18 +82,16 @@ running engine.
 |---|---|---|
 | `interval` | `2h` | At least `1m`. Time to wait after a successful check for a newer database. A failed check retries sooner. |
 | `maxAge` | `120h` (5 days) | At least `1h`. Maximum age of the vulnerability database, counted from when the publisher built it. Scanning stops once the database is older. |
-| `certSecretRef.name` | Omitted | Name of the [certificate Secret](#certificate-secret) for database downloads. Without it, the scanner uses the system CAs without a client certificate. |
-| `proxySecretRef.name` | Omitted | Name of the [proxy Secret](#proxy-secret) for database downloads. Without it, no database proxy is configured. |
+| `certSecretRef.name` | | Name of the [certificate Secret](#certificate-secret) for database downloads. |
+| `proxySecretRef.name` | | Name of the [proxy Secret](#proxy-secret) for database downloads. |
 
 **Grype.** `.spec.database.grype.url` is the HTTP or HTTPS URL of a
 `latest.json` listing, or the base URL that holds `v6/latest.json`. The
-default is `https://grype.anchore.io/databases`. A port and path are allowed.
-The URL can have at most 2048 characters and cannot contain a username,
+default is `https://grype.anchore.io/databases`. The URL cannot contain a username,
 password, query or fragment.
 
-**Trivy.** Each of the following fields lists tagged OCI repository references
-in the order the scanner tries them. If set, a list must hold 1 to 8 entries
-of 1 to 512 characters each.
+**Trivy.** Each of the following fields lists up to 8 OCI repositories with their tag,
+in the order the scanner tries them.
 
 | Field under `.spec.database.trivy` | Default repositories, in order |
 |---|---|
@@ -109,8 +107,7 @@ older build does not replace the one in use.
 ### Certificate Secret
 
 `certSecretRef` names a Secret of type `Opaque` or `kubernetes.io/tls` in the
-controller's namespace. The name must not be empty. The Secret holds one or
-both of the following:
+controller's namespace. The Secret holds one or both of the following:
 
 - `ca.crt`: a PEM-encoded CA certificate for verifying the server. The CA is
   added to the system CAs.
@@ -121,20 +118,32 @@ One Secret applies to all servers of its group: all workload registries under
 `registry`, or all database servers under `database`, including Trivy's Java
 repositories. Use a database client key that grants access only to the mirror.
 
+```sh
+kubectl -n flux-system create secret generic database-mirror-tls \
+  --from-file=ca.crt --from-file=tls.crt --from-file=tls.key
+```
+
 ### Proxy Secret
 
-`proxySecretRef` names a Secret in the controller's namespace. The name must
-not be empty. Its keys are:
+`proxySecretRef` names a Secret in the controller's namespace. Its keys are:
 
 | Key | Required | Meaning |
 |---|---|---|
-| `address` | Yes | Proxy URL with scheme `http`, `https` or `socks5`, such as `http://proxy.internal:3128`. At most 2048 bytes. |
+| `address` | Yes | Proxy URL with scheme `http`, `https` or `socks5`, such as `http://proxy.internal:3128`. |
 | `username` | No | Username for proxy authentication. |
 | `password` | No | Password for proxy authentication with `username`. |
-| `noProxy` | No | Comma-separated exceptions in `NO_PROXY` format, such as `.svc,.cluster.local,registry.internal`. |
+| `noProxy` | No | Comma-separated exceptions in `NO_PROXY` format, such as `registry.internal,10.0.0.0/8`. |
 
-A registry proxy applies to all workload registries except those it bypasses.
-A database proxy applies to all database servers except those it bypasses.
+A Job sends its SBOM to the controller directly, never through the proxy,
+so cluster addresses need no exception for it.
+
+```sh
+kubectl -n flux-system create secret generic egress-proxy \
+  --from-literal=address=http://proxy.internal:3128 \
+  --from-literal=username=scanner \
+  --from-literal=password="$PROXY_PASSWORD" \
+  --from-literal=noProxy=registry.internal,10.0.0.0/8
+```
 
 ### Reconciliation
 
@@ -150,18 +159,15 @@ kubectl -n flux-system annotate --overwrite scannerconfig/flux-scanner \
 ```
 
 The controller records the value it handled in `.status.lastHandledReconcileAt`.
-Each new value requests one check.
 
 ### Invalid settings and a missing object
 
-The API server rejects a name other than `flux-scanner`, an unknown provider,
-an empty Secret name, an out-of-range limit or duration, a Grype URL or Trivy
-list outside the limits above, and a spec with both engine sections.
+The API server rejects a name other than `flux-scanner` and a value outside the
+limits above.
 
-If the API server accepts a spec that the scanner cannot use, such as settings
-for the other engine, a malformed database URL or an invalid OCI reference,
-the controller sets `Ready=False` and `Stalled=True` with reason `InvalidSpec`
-and emits a `Warning` event. Correct the spec to apply it.
+If the scanner cannot use a spec that the API server accepted, such as settings for
+the other engine or an invalid OCI reference, the controller sets `Ready=False` and
+`Stalled=True` with reason `InvalidSpec` and emits a `Warning` event.
 
 A missing or unusable **database** Secret or an unreachable scanner sets
 `Ready=False` (`ReconciliationFailed`) and `Reconciling=True`
@@ -214,10 +220,12 @@ A missing index makes `DatabaseReady` false and a failed index download sets
 
 ## Examples
 
-### Grype
+### Grype with a database mirror
 
-This configuration uses AWS workload identity for image pulls and an HTTPS
-mirror for the Grype database. The status shows the build in use:
+This configuration is for a cluster without direct internet access. Images
+come from an internal registry with a private CA or, for public registries,
+through the egress proxy. The Grype database comes from an HTTPS mirror. The
+status shows the build in use:
 
 ```yaml
 apiVersion: fluxcd.controlplane.io/v1
@@ -227,14 +235,12 @@ metadata:
   namespace: flux-system
 spec:
   registry:
-    provider: aws
     certSecretRef:
       name: registry-tls
     proxySecretRef:
       name: egress-proxy
   sbom:
     concurrency: 6
-    retention: 720h
     job:
       memoryLimit: 4Gi
       tempLimit: 24Gi
@@ -246,8 +252,6 @@ spec:
     maxAge: 168h
     certSecretRef:
       name: database-mirror-tls
-    proxySecretRef:
-      name: egress-proxy
     grype:
       url: https://mirror.internal/grype/databases
 status:
@@ -272,41 +276,16 @@ status:
     builtAt: "2026-12-29T01:31:22Z"
 ```
 
-### Trivy
+### Trivy with database mirrors
 
-This configuration uses Azure workload identity for image pulls. Trivy tries
-the internal registry first for both its vulnerability database and its Java
-index:
+Trivy tries the internal registry first for both its vulnerability database and
+its index of Java archives:
 
 ```yaml
-apiVersion: fluxcd.controlplane.io/v1
-kind: ScannerConfig
-metadata:
-  name: flux-scanner
-  namespace: flux-system
 spec:
-  registry:
-    provider: azure
-    certSecretRef:
-      name: registry-tls
-    proxySecretRef:
-      name: egress-proxy
-  sbom:
-    concurrency: 6
-    retention: 720h
-    job:
-      memoryLimit: 4Gi
-      tempLimit: 24Gi
-      timeout: 20m
-  scan:
-    concurrency: 2
   database:
-    interval: 4h
-    maxAge: 168h
     certSecretRef:
       name: database-mirror-tls
-    proxySecretRef:
-      name: egress-proxy
     trivy:
       repositories:
         - registry.internal/aquasec/trivy-db:2
@@ -314,33 +293,13 @@ spec:
       javaRepositories:
         - registry.internal/aquasec/trivy-java-db:1
         - mirror.gcr.io/aquasec/trivy-java-db:1
-status:
-  conditions:
-    - type: Ready
-      status: "True"
-      reason: ReconciliationSucceeded
-      message: Configuration applied
-      observedGeneration: 1
-      lastTransitionTime: "2026-12-29T08:00:05Z"
-    - type: DatabaseReady
-      status: "True"
-      reason: Succeeded
-      message: Databases are ready
-      observedGeneration: 1
-      lastTransitionTime: "2026-12-29T08:03:41Z"
-  engine:
-    name: trivy
-    version: 0.77.0
-  database:
-    build: sha256-4f1c2d8e9ab07c35d6e1f08b72a94c5310de6b7f8a29c4e35b061d7f92e8ac14
-    builtAt: "2026-12-29T00:42:10Z"
 ```
 
-### Flux Kustomization patches
+### Flux Kustomization patch
 
-Use `.spec.patches` on the Flux Kustomization that installs the scanner. The
-following patch enables AWS workload identity on EKS, gives Jobs room for
-larger images and limits the scanner to two scans at once:
+Use `.spec.patches` on the Flux Kustomization that installs the scanner. This
+patch enables AWS workload identity on EKS, gives Jobs room for larger images
+and limits the scanner to two scans at once:
 
 ```yaml
 spec:
@@ -362,52 +321,4 @@ spec:
               tempLimit: 24Gi
           scan:
             concurrency: 2
-```
-
-For an air-gapped cluster with a Grype HTTPS mirror that requires mutual TLS:
-
-```yaml
-spec:
-  patches:
-    - target:
-        kind: ScannerConfig
-        name: flux-scanner
-      patch: |
-        apiVersion: fluxcd.controlplane.io/v1
-        kind: ScannerConfig
-        metadata:
-          name: flux-scanner
-        spec:
-          database:
-            maxAge: 336h
-            certSecretRef:
-              name: database-mirror-tls
-            grype:
-              url: https://mirror.internal/grype/databases
-```
-
-For an air-gapped cluster with Trivy OCI mirrors that require mutual TLS,
-set both repository lists:
-
-```yaml
-spec:
-  patches:
-    - target:
-        kind: ScannerConfig
-        name: flux-scanner
-      patch: |
-        apiVersion: fluxcd.controlplane.io/v1
-        kind: ScannerConfig
-        metadata:
-          name: flux-scanner
-        spec:
-          database:
-            maxAge: 336h
-            certSecretRef:
-              name: database-mirror-tls
-            trivy:
-              repositories:
-                - registry.internal/aquasec/trivy-db:2
-              javaRepositories:
-                - registry.internal/aquasec/trivy-java-db:1
 ```
