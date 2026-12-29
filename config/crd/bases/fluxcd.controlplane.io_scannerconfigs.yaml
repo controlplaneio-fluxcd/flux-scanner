@@ -284,7 +284,7 @@ spec:
               conditions:
                 description: |-
                   Conditions contains the conditions of the configuration and of the scanner:
-                  Ready, Reconciling, Stalled, DatabaseReady, FetchFailed and DiskPressure.
+                  Ready, Reconciling, Stalled, DatabaseReady, DatabaseFetchFailed and DiskPressure.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

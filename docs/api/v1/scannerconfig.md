@@ -205,18 +205,18 @@ to check which spec it describes.
 | `Reconciling` | `True` with `ProgressingWithRetry` while the controller retries applying the settings. |
 | `Stalled` | `True` with `InvalidSpec` when the settings cannot be applied until the spec is corrected. |
 | `DatabaseReady` | `True` (`Succeeded`) when scanning can run. `False` if a required database is missing (`DatabaseMissing`) or the vulnerability database exceeds `maxAge` (`DatabaseTooOld`). `Unknown` (`ScannerNotReady`) while the scanner is unreachable or unconfigured. |
-| `FetchFailed` | `True` (`DownloadFailed`) while a database check or download has failed. The message names the database. A successful check clears it. |
+| `DatabaseFetchFailed` | `True` (`DownloadFailed`) while a database check or download has failed. The message names the database. A successful check clears it. |
 | `DiskPressure` | `True` (`VolumeFull`) while the scanner refuses SBOMs because its volume is low on space. |
 
 The three scanner conditions do not change `Ready`. For example, if a mirror
-goes down while its database is still fresh, both `FetchFailed` and
+goes down while its database is still fresh, both `DatabaseFetchFailed` and
 `DatabaseReady` are `True` and scanning continues. If the database grows
 too old, `DatabaseReady` becomes `False` and scanning stops, even though
 `Ready` remains `True`.
 
 Trivy needs the index of Java archives as well as the vulnerability database.
 A missing index makes `DatabaseReady` false and a failed index download sets
-`FetchFailed`. The index has no age limit and no field in `.status.database`.
+`DatabaseFetchFailed`. The index has no age limit and no field in `.status.database`.
 
 ## Examples
 

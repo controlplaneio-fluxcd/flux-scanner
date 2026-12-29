@@ -236,7 +236,7 @@ func TestScannerConfig_Status(t *testing.T) {
 		Conditions: []metav1.Condition{
 			{Type: fluxcdv1.DatabaseReadyCondition, Status: metav1.ConditionTrue, Reason: "Succeeded",
 				Message: "Databases are ready", LastTransitionTime: now, ObservedGeneration: obj.Generation},
-			{Type: fluxcdv1.FetchFailedCondition, Status: metav1.ConditionTrue, Reason: "DownloadFailed",
+			{Type: fluxcdv1.DatabaseFetchFailedCondition, Status: metav1.ConditionTrue, Reason: "DownloadFailed",
 				Message: "The database mirror does not answer", LastTransitionTime: now, ObservedGeneration: obj.Generation},
 			{Type: fluxcdv1.DiskPressureCondition, Status: metav1.ConditionTrue, Reason: "VolumeFull",
 				Message: "The volume is too full to take SBOMs", LastTransitionTime: now, ObservedGeneration: obj.Generation},

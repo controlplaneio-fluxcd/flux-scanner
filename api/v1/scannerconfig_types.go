@@ -23,9 +23,9 @@ const (
 	// and the vulnerability database is fresh enough to scan with.
 	DatabaseReadyCondition = "DatabaseReady"
 
-	// FetchFailedCondition is present while the last check or download of
+	// DatabaseFetchFailedCondition is present while the last check or download of
 	// a database failed.
-	FetchFailedCondition = "FetchFailed"
+	DatabaseFetchFailedCondition = "DatabaseFetchFailed"
 
 	// DiskPressureCondition is present while the scanner refuses SBOMs
 	// because its volume is low on space.
@@ -223,7 +223,7 @@ type ScannerConfigStatus struct {
 	meta.ReconcileRequestStatus `json:",inline"`
 
 	// Conditions contains the conditions of the configuration and of the scanner:
-	// Ready, Reconciling, Stalled, DatabaseReady, FetchFailed and DiskPressure.
+	// Ready, Reconciling, Stalled, DatabaseReady, DatabaseFetchFailed and DiskPressure.
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 

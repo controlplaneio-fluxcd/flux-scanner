@@ -49,9 +49,9 @@ func setScannerStatus(obj *fluxcdv1.ScannerConfig, status *scanner.Status) {
 		conditions.MarkTrue(obj, ready, "Succeeded", "Databases are ready")
 	}
 	if msg := fetchFailure(status); msg != "" {
-		conditions.MarkTrue(obj, fluxcdv1.FetchFailedCondition, "DownloadFailed", "%s", msg)
+		conditions.MarkTrue(obj, fluxcdv1.DatabaseFetchFailedCondition, "DownloadFailed", "%s", msg)
 	} else {
-		conditions.Delete(obj, fluxcdv1.FetchFailedCondition)
+		conditions.Delete(obj, fluxcdv1.DatabaseFetchFailedCondition)
 	}
 	if status != nil && status.Volume.Full {
 		conditions.MarkTrue(obj, fluxcdv1.DiskPressureCondition, scanner.ReasonVolumeFull, "The scanner volume is full")
