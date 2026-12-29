@@ -6,6 +6,7 @@ package scanner
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 )
 
@@ -38,6 +39,22 @@ type Engine interface {
 
 	// Database returns the vulnerability database of the engine.
 	Database() Database
+}
+
+// Configurable applies settings without contacting the source. The server asks
+// for Database and JavaIndex once and keeps them; Configure changes those handles.
+type Configurable interface {
+	// Configure may run during an update. It reports a changed source or transport,
+	// or a secret-free validation error that leaves the engine unchanged.
+	Configure(EngineConfig) (changed bool, err error)
+}
+
+// EngineConfig holds the settings for the engine's database downloads.
+type EngineConfig struct {
+	TLS   *TLSConfig
+	Proxy *ProxyConfig
+	Grype *GrypeConfig
+	Trivy *TrivyConfig
 }
 
 // EngineScan is what the scan of an SBOM by an engine gives. An engine
@@ -136,6 +153,17 @@ type SBOMRequest struct {
 	// Auth holds the credentials for the registry of the image. The engine
 	// uses these and no others, such as the ones of a Docker config file.
 	Auth RegistryAuth
+
+	// Transport is the transport for registry requests. A nil transport
+	// uses the registry client's defaults.
+	Transport *http.Transport
+
+	// CAFile is the optional file of CA certificates to trust for registry requests.
+	CAFile string
+
+	// ClientCertFile and ClientKeyFile are the optional client certificate and key for registry requests.
+	ClientCertFile string
+	ClientKeyFile  string
 
 	// TempDir is the one directory the engine can write to.
 	TempDir string

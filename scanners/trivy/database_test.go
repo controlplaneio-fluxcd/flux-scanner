@@ -23,6 +23,8 @@ import (
 	trivydb "github.com/aquasecurity/trivy-db/pkg/db"
 	"github.com/aquasecurity/trivy-db/pkg/metadata"
 	javaindex "github.com/aquasecurity/trivy-java-db/pkg/db"
+	ociname "github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
 	. "github.com/onsi/gomega"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
@@ -34,45 +36,48 @@ func TestDatabase_Latest(t *testing.T) {
 	build := publishDatabase(t, registry, "trivy-db:2", metadataTime)
 	mirrorBuild := publishDatabase(t, registry, "mirror/trivy-db:2", metadataTime.Add(time.Hour))
 	indexBuild := publishJavaIndex(t, registry, metadataTime)
-	image := registry.push(t, "debian", debianImage(t, linuxAMD64))
 	repository := func(name string) string { return registry.host + "/" + name }
+	image, err := ociname.NewTag(repository("debian:test"))
+	g := NewWithT(t)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(remote.Write(image, debianImage(t, linuxAMD64))).To(Succeed())
 
 	tests := []struct {
 		name    string
-		options Options
+		config  scanner.TrivyConfig
 		java    bool
 		want    string
 		wantErr string
 	}{
 		{
-			name:    "the first repository",
-			options: Options{DatabaseRepositories: []string{repository("trivy-db:2"), repository("mirror/trivy-db:2")}},
-			want:    build,
+			name:   "the first repository",
+			config: scanner.TrivyConfig{Repositories: []string{repository("trivy-db:2"), repository("mirror/trivy-db:2")}},
+			want:   build,
 		},
 		{
-			name:    "the second repository when the first has no such artifact",
-			options: Options{DatabaseRepositories: []string{repository("none/trivy-db:2"), repository("mirror/trivy-db:2")}},
-			want:    mirrorBuild,
+			name:   "the second repository when the first has no such artifact",
+			config: scanner.TrivyConfig{Repositories: []string{repository("none/trivy-db:2"), repository("mirror/trivy-db:2")}},
+			want:   mirrorBuild,
 		},
 		{
-			name:    "the index of Java archives",
-			options: Options{JavaIndexRepositories: []string{repository(javaIndexRepository)}},
-			java:    true,
-			want:    indexBuild,
+			name:   "the index of Java archives",
+			config: scanner.TrivyConfig{JavaRepositories: []string{repository(javaIndexRepository)}},
+			java:   true,
+			want:   indexBuild,
 		},
 		{
 			name:    "no repository answers",
-			options: Options{DatabaseRepositories: []string{repository("none/trivy-db:2"), repository("trivy-db:3")}},
+			config:  scanner.TrivyConfig{Repositories: []string{repository("none/trivy-db:2"), repository("trivy-db:3")}},
 			wantErr: "no repository of the vulnerability database answered",
 		},
 		{
 			name:    "an artifact of another kind",
-			options: Options{DatabaseRepositories: []string{repository(javaIndexRepository)}},
+			config:  scanner.TrivyConfig{Repositories: []string{repository(javaIndexRepository)}},
 			wantErr: "the layer of the artifact has the media type",
 		},
 		{
 			name:    "an image with two layers",
-			options: Options{JavaIndexRepositories: []string{image}},
+			config:  scanner.TrivyConfig{JavaRepositories: []string{image.String()}},
 			java:    true,
 			wantErr: "the artifact has 2 layers and not one",
 		},
@@ -80,7 +85,8 @@ func TestDatabase_Latest(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
-			engine := newEngine(t, tt.options)
+			engine := newEngine(t, Options{})
+			g.Expect(engine.Configure(scanner.EngineConfig{Trivy: &tt.config})).To(BeTrue())
 			database := engine.Database()
 			if tt.java {
 				database = engine.JavaIndex()
@@ -105,10 +111,11 @@ func TestDatabase_Download(t *testing.T) {
 	g := NewWithT(t)
 	registry := newRegistry(t)
 	repositories := []string{registry.host + "/none/trivy-db:2", registry.host + "/trivy-db:2"}
-	engine := newEngine(t, Options{
-		DatabaseRepositories:  repositories,
-		JavaIndexRepositories: []string{registry.host + "/" + javaIndexRepository},
-	})
+	engine := newEngine(t, Options{})
+	g.Expect(engine.Configure(scanner.EngineConfig{Trivy: &scanner.TrivyConfig{
+		Repositories:     repositories,
+		JavaRepositories: []string{registry.host + "/" + javaIndexRepository},
+	}})).To(BeTrue())
 	database, index := engine.Database(), engine.JavaIndex()
 
 	// The vulnerability database, from the second repository.
@@ -217,7 +224,10 @@ func TestDatabase_Limits(t *testing.T) {
 			g := NewWithT(t)
 			registry := newRegistry(t)
 			build := publishDatabase(t, registry, "trivy-db:2", metadataTime)
-			engine := newEngine(t, Options{DatabaseRepositories: []string{registry.host + "/trivy-db:2"}})
+			engine := newEngine(t, Options{})
+			g.Expect(engine.Configure(scanner.EngineConfig{Trivy: &scanner.TrivyConfig{
+				Repositories: []string{registry.host + "/trivy-db:2"},
+			}})).To(BeTrue())
 			tt.limit(engine.database)
 			layers := 0
 			registry.watch(func(r *http.Request) {

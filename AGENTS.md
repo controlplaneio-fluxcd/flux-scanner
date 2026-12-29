@@ -6,7 +6,6 @@
 - Never change the number of an `sbom` exit code.
 - Import Grype and Syft only in `scanners/grype`, and Trivy only in
   `scanners/trivy`.
-- Never give the controller access to Secrets.
 - Never put what a Job, the kubelet or the scanner said about a failed
   image in the status, an event or the artifact. It goes to the log.
 - Never send the scanner a partial list of the images in use: it deletes
@@ -28,8 +27,10 @@
 
 Update in the same pull request:
 
-- `docs/api/v1/vulnerabilityscan.md` for the API, conditions, reasons and
-  what starts a reconciliation
+- `docs/api/v1/vulnerabilityscan.md` for the VulnerabilityScan API, its
+  conditions, reasons and what starts a reconciliation
+- `docs/api/v1/scannerconfig.md` for the ScannerConfig API, its Secrets,
+  conditions and reasons
 - `docs/api/v1/artifact.md` for the files of the artifact
 - `internal/scanner/server/doc.go` for the scanner API
 

@@ -9,26 +9,29 @@
 //
 //  1. It sets the Go memory limit to 80% of the memory limit of the
 //     container.
-//  2. It gets the registry credentials of the Job: the identity of the
+//  2. It reads the mounted registry certificate and proxy Secrets when
+//     configured. If either is missing or unusable, it exits with
+//     Credentials before making any request.
+//  3. It gets the registry credentials of the Job: the identity of the
 //     cloud, through the Flux libraries, and the mounted pull secrets,
 //     matched to the image as the kubelet matches them.
-//  3. It reads the manifest of the image, with each credential in turn
+//  4. It reads the manifest of the image, with each credential in turn
 //     until the registry accepts one. A registry that takes none of them
 //     is tried without. In an index it looks for the image of the
 //     platform, also in an index that the index holds.
-//  4. It ends at once when four times the size of the config and of the
+//  5. It ends at once when four times the size of the config and of the
 //     compressed layers is over the limit of the temp directory: a pull
 //     that cannot finish is not started. Sizes that cannot be true,
 //     negative ones and ones that add up to more than a number holds, are
 //     an error of the registry.
-//  5. It has the engine make the SBOM in the temp directory, with the
+//  6. It has the engine make the SBOM in the temp directory, with the
 //     credential that worked and the number of CPUs of the container. A
 //     file that is at the path of the SBOM already is removed first. A
 //     missing manifest means the image was not found; a missing layer
 //     after that manifest was read is a retryable registry error. Java
 //     lookups retry temporary errors until the command ends, with the
 //     same waits as the upload.
-//  6. It compresses the SBOM and uploads it, and tries again until the
+//  7. It compresses the SBOM and uploads it, and tries again until the
 //     upload is acknowledged with a 201, refused for good, or the
 //     deadline passes.
 //
@@ -42,10 +45,11 @@
 // pod, so that the command is the one to say why it gave up. Every way of
 // giving up has an exit code of its own, a scanner.ExitCode, and writes a
 // scanner.TerminationMessage as JSON to the termination message path and
-// to the standard error. The error of a registry can repeat the
-// credentials it was sent, so the values of the credentials that the
-// command used are replaced with *** in every message. A value of fewer
-// than four characters is left as it is, a known limit: replacing it
+// to the standard error. A registry or proxy can echo credentials in its
+// error. The command replaces registry passwords, tokens and encoded
+// credentials, and the proxy username, password and Basic credential,
+// with *** in these messages. They retain the host and error details.
+// A value of fewer than four characters is left as it is: replacing it
 // would cut up the words of a message and show the value by where the
 // stars are. On SIGTERM and SIGINT the command exits with
 // scanner.ExitTerminated: a command that exits 0 while its pod is evicted
@@ -63,12 +67,20 @@
 //	--deadline                  SBOM_DEADLINE                  the time the command has, 14m when not set
 //	--provider                  SBOM_PROVIDER                  the cloud to get registry credentials from: aws, azure, gcp or generic for none
 //	--pull-secrets-dir          SBOM_PULL_SECRETS_DIR          the directory the pull secrets are mounted in
+//	--registry-cert-dir         SBOM_REGISTRY_CERT_DIR         the directory the registry certificate Secret is mounted in
+//	--registry-proxy-dir        SBOM_REGISTRY_PROXY_DIR        the directory the registry proxy Secret is mounted in
 //	--termination-message-path  SBOM_TERMINATION_MESSAGE_PATH  the file the result is written to, /dev/termination-log when not set
 //
 // The sizes are Kubernetes quantities, so a Job can pass its own resource
 // limits as they are written. The pull secrets directory holds one
 // directory per secret, each with the .dockerconfigjson or the .dockercfg
 // file of the secret. The secrets are tried in the order of their names.
+//
+// The registry certificate directory holds ca.crt, a pair of tls.crt and
+// tls.key, or both. The registry proxy directory holds address and may
+// also hold username, password and noProxy. The cloud login uses these
+// settings too, reaching the node's metadata address directly. Uploads
+// and Java lookups connect directly with the system's trust settings.
 //
 // The upload URL is the address of the two routes that a Job uses, which
 // the controller passes on to the scanner: PUT /v1/sboms/... and POST
@@ -80,6 +92,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -157,8 +170,7 @@ type command struct {
 	// setMemoryLimit sets the Go memory limit of the process.
 	setMemoryLimit func(limit int64)
 
-	// secrets holds the credential values that the command has sent to
-	// the registry. None of them is written to a message.
+	// secrets holds the registry and proxy credentials to redact from messages.
 	secrets []string
 }
 
@@ -197,7 +209,12 @@ func wait(ctx context.Context, attempt int) error {
 // run runs the command and reports how it ended.
 func (c *command) run(ctx context.Context, args []string) scanner.ExitCode {
 	c.secrets = nil
-	opts, err := c.parse(args)
+	// Uploads and Java lookups go directly to the controller, even if the
+	// registry proxy is also in the environment.
+	direct := http.DefaultTransport.(*http.Transport).Clone()
+	direct.Proxy = nil
+	defer direct.CloseIdleConnections()
+	opts, err := c.parse(args, &http.Client{Transport: direct})
 	if err != nil {
 		return c.report(opts.messagePath, scanner.ExitUsage, err.Error())
 	}
@@ -221,11 +238,27 @@ func (c *command) execute(ctx context.Context, opts options) (int64, error) {
 	ctx, cancel := c.withDeadline(signalCtx, opts.deadline)
 	defer cancel()
 
+	req := scanner.SBOMRequest{
+		Image:       opts.image,
+		Platform:    opts.platform,
+		TempDir:     opts.tempDir,
+		Output:      filepath.Join(opts.tempDir, sbomFile),
+		Parallelism: runtime.GOMAXPROCS(0),
+	}
+	if err := c.configureRegistry(opts, &req); err != nil {
+		return 0, failf(scanner.ExitCredentials, "%w", err)
+	}
+	if req.Transport != nil {
+		// Cloud clients and stereoscope clone the process default. The
+		// controller client already has its own direct transport.
+		http.DefaultTransport = req.Transport
+		defer req.Transport.CloseIdleConnections()
+	}
 	candidates, err := c.credentials(ctx, opts)
 	if err != nil {
 		return 0, interrupted(ctx, opts, "getting the registry credentials", err)
 	}
-	manifest, err := c.readManifest(ctx, opts, candidates)
+	manifest, err := c.readManifest(ctx, opts, candidates, req.Transport)
 	if err != nil {
 		return 0, interrupted(ctx, opts, "reading the manifest of the image", err)
 	}
@@ -237,19 +270,12 @@ func (c *command) execute(ctx context.Context, opts options) (int64, error) {
 			manifest.size, tempFactor, opts.tempLimit)
 	}
 
-	sbomPath := filepath.Join(opts.tempDir, sbomFile)
-	if err := c.createSBOM(ctx, opts.api, scanner.SBOMRequest{
-		Image:       opts.image,
-		Platform:    opts.platform,
-		Auth:        manifest.auth,
-		TempDir:     opts.tempDir,
-		Output:      sbomPath,
-		Parallelism: runtime.GOMAXPROCS(0),
-	}); err != nil {
+	req.Auth = manifest.auth
+	if err := c.createSBOM(ctx, opts.api, req); err != nil {
 		return 0, interrupted(ctx, opts, "making the SBOM", err)
 	}
 
-	compressed, size, err := compress(ctx, sbomPath)
+	compressed, size, err := compress(ctx, req.Output)
 	if err != nil {
 		return 0, interrupted(ctx, opts, "compressing the SBOM", err)
 	}

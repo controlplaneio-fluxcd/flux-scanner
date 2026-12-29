@@ -247,8 +247,7 @@ func (c *failingLister) List(ctx context.Context, list client.ObjectList, opts .
 	return c.Client.List(ctx, list, opts...)
 }
 
-// The leader waits for filled caches and the first scanner answer, even one
-// without a database. It sends the first list then and the next at the tick.
+// The first list waits for filled caches and scanner settings, but not for a database.
 func Test_imagesInUseSender(t *testing.T) {
 	g := NewWithT(t)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -258,9 +257,10 @@ func Test_imagesInUseSender(t *testing.T) {
 
 	// A scanner that says what it is sent.
 	lists := make(chan scanner.ImagesInUse)
+	var configured atomic.Bool
 	recorder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/status" {
-			_, _ = w.Write([]byte(`{"engine":"fake","ready":false}`))
+			_ = json.NewEncoder(w).Encode(scanner.Status{Engine: "fake", Configured: configured.Load()})
 			return
 		}
 		g.Expect(r.Method + " " + r.URL.Path).To(Equal("PUT /v1/images"))
@@ -309,15 +309,17 @@ func Test_imagesInUseSender(t *testing.T) {
 	defer stop()
 	go func() { stopped <- sender.Start(runCtx) }()
 
-	// The scanner now answers but cannot scan. No hourly tick is needed.
 	s.ScannerMonitor.Scanner = s.Scanner
+	s.ScannerMonitor.Poll(ctx)
+	g.Consistently(lists, 100*time.Millisecond).ShouldNot(Receive())
+	configured.Store(true)
 	s.ScannerMonitor.Poll(ctx)
 	g.Expect(s.ScannerMonitor.Ready()).To(BeFalse())
 	select {
 	case list := <-lists:
 		g.Expect(list.Images).To(Equal(s.want))
 	case <-ctx.Done():
-		t.Fatal("the first scanner answer did not send the list")
+		t.Fatal("the first scanner settings did not release the list")
 	}
 	ticks <- time.Now()
 	g.Expect((<-lists).Images).To(Equal(s.want))

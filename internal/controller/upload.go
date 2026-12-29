@@ -46,8 +46,7 @@ const (
 )
 
 const (
-	// uploadRequestsPerJob scales the global limit with the number of Jobs
-	// that can run. A retry can arrive before the previous request ends.
+	// uploadRequestsPerJob allows a retry to arrive before the previous request ends.
 	uploadRequestsPerJob = 2
 
 	// uploadRetryAfter is the Retry-After header, in seconds,
@@ -92,31 +91,9 @@ const (
 	uploadContinueTimeout = 10 * time.Second
 )
 
-// UploadServer is the endpoint of the controller that the SBOM Jobs call.
-// It has the two routes of the API of the scanner that a Job needs, with
-// the same paths, and passes them on to the scanner, which listens on the
-// loopback address of the pod:
-//
-//	PUT  /v1/sboms/{digest}/{os}/{arch}   the SBOM of an image
-//	POST /v1/java/lookups                 questions about Java archives
-//
-// A request is streamed to the scanner and its answer is streamed back:
-// the status, the header and the body are the scanner's, and no copy of
-// an SBOM is kept. The size limits are the scanner's too.
-//
-// The endpoint does not authenticate requests. It accepts an SBOM only for
-// the digest and platform of an active Job. Java lookups name no image and
-// are accepted while any Job is active. The global request limit is twice
-// the maximum number of Jobs.
-//
-// Every request has a time limit, whatever its path and its method: a
-// short one until it is let through to the scanner, and then the one of
-// its route. A client that stops sending is cut off at the limit.
-//
-// The server runs on every replica, so that the port answers, and only
-// the leader passes requests on: the scanner of another replica is not
-// the one that the Jobs were started for. A nonleader answers 503, which
-// the sbom command tries again.
+// UploadServer forwards SBOM uploads and Java lookups from active Jobs to the
+// leader's scanner. Its request limit allows for Jobs still running after a
+// concurrency decrease or a controller restart.
 type UploadServer struct {
 	// Addr is the address the server listens on, such as :9292.
 	Addr string
@@ -142,8 +119,8 @@ type UploadServer struct {
 	lookupTimeout  time.Duration
 	refusalTimeout time.Duration
 
-	// slots holds a value for every request that is being served.
-	slots chan struct{}
+	// active is the number of admitted requests, guarded by Jobs.mu with MaxJobs.
+	active int
 }
 
 // NeedLeaderElection says that the server runs on every replica.
@@ -193,13 +170,11 @@ func (s *UploadServer) Start(ctx context.Context) error {
 
 // Handler serves the two Job routes with a shared request limit and deadlines.
 func (s *UploadServer) Handler() http.Handler {
-	s.slots = make(chan struct{}, max(1, s.Jobs.Options.MaxJobs)*uploadRequestsPerJob)
-
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(s.ScannerURL)
 		},
-		Transport: scannerTransport(cap(s.slots)),
+		Transport: scannerTransport(),
 		// An SBOM is passed on as it comes, and so is its answer.
 		FlushInterval: -1,
 		// The scanner acknowledges an upload with 201 and with no other
@@ -242,19 +217,10 @@ func setDeadline(w http.ResponseWriter, deadline time.Time) {
 	_ = rc.SetWriteDeadline(deadline)
 }
 
-// scannerTransport returns the transport of the requests that are passed
-// on to the scanner, which keeps at most the given number of connections.
-// It uses no proxy of the environment, as the scanner is in the pod.
-//
-// A Job announces an upload with "Expect: 100-continue". The header is
-// passed on, and the body is asked of the Job only when the scanner asks
-// for it: an SBOM that the scanner refuses by its size, its engine or its
-// revision is never sent, neither to the controller nor to the scanner.
-func scannerTransport(conns int) *http.Transport {
+// scannerTransport connects directly to the scanner and supports Expect: 100-continue.
+func scannerTransport() *http.Transport {
 	return &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: uploadDialTimeout}).DialContext,
-		MaxIdleConns:          conns,
-		MaxIdleConnsPerHost:   conns,
 		IdleConnTimeout:       uploadIdleTimeout,
 		ExpectContinueTimeout: uploadContinueTimeout,
 	}
@@ -278,15 +244,21 @@ func (s *UploadServer) guard(next http.Handler, timeout time.Duration) http.Hand
 			return
 		}
 
-		select {
-		case s.slots <- struct{}{}:
-			defer func() { <-s.slots }()
-		default:
+		s.Jobs.mu.Lock()
+		if s.active >= max(s.Jobs.options.MaxJobs, len(s.Jobs.jobs))*uploadRequestsPerJob {
+			s.Jobs.mu.Unlock()
 			w.Header().Set("Retry-After", uploadRetryAfter)
 			refuse(http.StatusTooManyRequests, ReasonTooManyRequests,
 				"the upload endpoint serves as many requests as it takes")
 			return
 		}
+		s.active++
+		s.Jobs.mu.Unlock()
+		defer func() {
+			s.Jobs.mu.Lock()
+			s.active--
+			s.Jobs.mu.Unlock()
+		}()
 
 		var key *scanner.ImageKey
 		if r.Method == http.MethodPut {
@@ -330,7 +302,7 @@ func (s *UploadServer) guard(next http.Handler, timeout time.Duration) http.Hand
 // jobForRequest reads the cached Job by image key, or looks for any active
 // SBOM Job for a Java lookup. An empty UID means there is no matching Job.
 func (s *UploadServer) jobForRequest(ctx context.Context, key *scanner.ImageKey) (types.UID, error) {
-	namespace := s.Jobs.Options.Namespace
+	namespace := s.Jobs.options.Namespace
 	if key != nil {
 		job, err := readSBOMJob(ctx, s.Jobs.Client, namespace, *key)
 		if job == nil {

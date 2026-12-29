@@ -79,7 +79,10 @@ func startScanner(t *testing.T, p *publisher) *testScanner {
 // open opens the store and starts a server on it, with a new engine.
 func (s *testScanner) open() {
 	s.t.Helper()
-	s.server, s.store = fake.StartServer(s.t, s.dir, newTestEngine(s.publisher), s.clock.Now)
+	config := fake.DefaultConfig()
+	config.Digest = "local-mirror"
+	config.Grype = &scanner.GrypeConfig{URL: s.publisher.url()}
+	s.server, s.store = fake.StartServer(s.t, s.dir, mustEngine(Options{Version: "1.2.3"}), s.clock.Now, config)
 }
 
 // close stops the server and closes the store.

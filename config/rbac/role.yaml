@@ -88,6 +88,7 @@ rules:
   - ""
   resources:
   - pods
+  - secrets
   verbs:
   - get
 - apiGroups:
@@ -108,3 +109,18 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - fluxcd.controlplane.io
+  resources:
+  - scannerconfigs
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - fluxcd.controlplane.io
+  resources:
+  - scannerconfigs/status
+  verbs:
+  - get
+  - patch

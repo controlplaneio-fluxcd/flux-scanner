@@ -23,6 +23,8 @@ var (
 	// errDatabaseTooOld is the error of a scan that finds a vulnerability
 	// database past the maximum age.
 	errDatabaseTooOld = errors.New("the vulnerability database is too old to scan with")
+
+	errSourceChanged = errors.New("the database source changed")
 )
 
 // maxBuildAhead is how far after now the time of a build can be. The
@@ -38,8 +40,10 @@ type database struct {
 	// title names the database in logs and errors.
 	title string
 
-	// source is the engine's side of the database.
-	source scanner.Database
+	// getSource is called after configuration, when the store directory opens.
+	getSource func() scanner.Database
+	name      string
+	source    scanner.Database
 
 	// builds is its directory on the volume.
 	builds *store.Builds
@@ -47,6 +51,8 @@ type database struct {
 	// failedChecks remembers downloaded builds that failed their check.
 	// Only the update holding Server.updateMu reads or writes it.
 	failedChecks map[string]failedCheck
+	// refused is the older build this source offered. updateMu guards it.
+	refused string
 
 	// mu guards the fields below.
 	mu sync.Mutex
@@ -59,19 +65,13 @@ type database struct {
 	built time.Time
 	size  int64
 
-	// lastError says why the last update failed or was skipped.
+	// lastError says why the last check for or switch to a build failed.
 	lastError string
 
 	// rescanned is the name of the build that every stored SBOM was
 	// last scanned with. While it is not the build in use, a rescan is
 	// due: one that was interrupted is done again.
 	rescanned string
-
-	// refused is the name of a build that was downloaded and not put in
-	// use because it is older than the one in use, and refusedWhy the
-	// error that says so. It is not downloaded a second time.
-	refused    string
-	refusedWhy string
 
 	// readers counts the scans and lookups that read each build,
 	// and released is closed when a build loses its last reader.
@@ -86,24 +86,16 @@ type failedCheck struct {
 	retryAt time.Time
 }
 
-// newDatabase opens the directory of a database on the volume, which
-// removes what a kill during an update left there.
-func newDatabase(title, dir string, source scanner.Database, st *store.Store) (*database, error) {
-	if source == nil {
-		return nil, fmt.Errorf("the engine has no %s", title)
-	}
-	builds, err := st.Builds(dir)
-	if err != nil {
-		return nil, err
-	}
+// newDatabase records the database the server will open once it has settings.
+func newDatabase(title, name string, source func() scanner.Database) *database {
 	return &database{
 		title:        title,
-		source:       source,
-		builds:       builds,
+		name:         name,
+		getSource:    source,
 		failedChecks: make(map[string]failedCheck),
 		readers:      make(map[string]int),
 		released:     make(chan struct{}),
-	}, nil
+	}
 }
 
 // use is one build of a database while a scan or a lookup reads it.
@@ -262,21 +254,26 @@ func (s *Server) check(ctx context.Context, d *database, dir string) (time.Time,
 	return built, nil
 }
 
-// open puts the build that the link on the volume points at in use, once
-// it passes the engine's check. A build that fails the check is removed:
-// the database is then missing and the next update downloads it. A check
-// that was cut short says nothing about the build, which is left alone.
-// The error is the one of a volume that does not say which build is in
-// use: nothing is known about the database then, and nothing is to be
-// downloaded over it or removed.
+// open checks the linked build and puts it in use, or removes it if it
+// fails verification. An interrupted check leaves the build on the volume.
 func (s *Server) open(ctx context.Context, d *database) error {
+	if d.builds == nil {
+		d.source = d.getSource()
+		if d.source == nil {
+			return fmt.Errorf("the engine has no %s", d.title)
+		}
+		builds, err := s.store.Builds(d.name)
+		if err != nil {
+			return err
+		}
+		d.builds = builds
+	}
 	build, dir, err := d.builds.Current()
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		s.log.Error("failed to read the build in use", "database", d.title, "error", err)
-		d.setError(err.Error())
 		return err
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, s.opts.DatabaseDownloadTimeout)
@@ -285,14 +282,12 @@ func (s *Server) open(ctx context.Context, d *database) error {
 	if err != nil && checkCtx.Err() != nil {
 		s.log.Error("the check of the build on the volume was cut short",
 			"database", d.title, "build", build, "error", err)
-		d.setError(fmt.Sprintf("the check of build %s was cut short: %v", build, err))
 		_ = d.source.Close(dir)
 		return nil
 	}
 	if err != nil {
 		s.log.Error("the build on the volume failed its check and is removed",
 			"database", d.title, "build", build, "error", err)
-		d.setError(fmt.Sprintf("build %s failed its check and was removed: %v", build, err))
 		if err := errors.Join(d.source.Close(dir), d.builds.RemoveCurrent()); err != nil {
 			s.log.Error("failed to remove the build", "database", d.title, "build", build, "error", err)
 		}
@@ -303,38 +298,92 @@ func (s *Server) open(ctx context.Context, d *database) error {
 	return nil
 }
 
-// UpdateDatabases checks each database of the engine for a newer build
-// and switches to it: the build is downloaded into an empty directory,
-// checked, and only then put in use. After a switch of the vulnerability
-// database every stored SBOM is scanned again, and a build that is not in
-// use is removed once nothing reads it. A build that fails its check does
-// not replace the one in use. The update reports an error if any database
-// fails, including one whose download is held. What an earlier call left
-// undone after a switch, because it was interrupted, is done by the next
-// one. It returns when all of that is done.
+// UpdateDatabases checks for newer builds, switches to verified downloads,
+// rescans stale SBOMs and removes unused builds.
 func (s *Server) UpdateDatabases(ctx context.Context) error {
+	select {
+	case <-s.configured:
+	default:
+		return errors.New("the scanner is not configured")
+	}
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
 
 	var errs []error
+	var interrupted error
 	for _, d := range s.databases() {
-		// The work that follows a switch does not depend on this
-		// pass having made one, nor on it having found the publisher.
-		err := errors.Join(s.switchToLatest(ctx, d), s.finishSwitch(ctx, d))
-		if err != nil {
-			d.setError(err.Error())
+		if err := s.updateSource(ctx, d); errors.Is(err, errSourceChanged) {
+			interrupted = err
+		} else if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", d.title, err))
-			continue
 		}
-		d.setError("")
+		// A previous switch can still need a rescan or cleanup even if the
+		// publisher could not be reached this time.
+		if d.builds != nil && ctx.Err() == nil {
+			if err := s.finishSwitch(ctx, d); err != nil {
+				errs = append(errs, fmt.Errorf("failed to finish the switch of the %s: %w", d.title, err))
+			}
+		}
+		if ctx.Err() != nil {
+			return errors.Join(append(errs, context.Cause(ctx))...)
+		}
 	}
-	return errors.Join(errs...)
+	if len(errs) != 0 {
+		return errors.Join(errs...)
+	}
+	return interrupted
+}
+
+// updateSource checks one database and records failures from its current
+// source. Replacing that source interrupts only this part of the update.
+func (s *Server) updateSource(ctx context.Context, d *database) error {
+	s.configMu.Lock()
+	sourceCtx, cancel := context.WithCancelCause(ctx)
+	s.cancelUpdate = func() { cancel(errSourceChanged) }
+	for _, db := range s.databases() {
+		if s.clearChecks {
+			clear(db.failedChecks)
+		}
+		if s.clearRefused {
+			db.refused = ""
+		}
+	}
+	s.clearChecks, s.clearRefused = false, false
+	s.configMu.Unlock()
+
+	err := s.switchToLatest(sourceCtx, d)
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	defer cancel(nil)
+	s.cancelUpdate = nil
+	switch {
+	case err == nil:
+		d.setError("")
+	case context.Cause(sourceCtx) == errSourceChanged:
+		return errors.Join(err, errSourceChanged)
+	case sourceCtx.Err() == nil:
+		d.setError(err.Error())
+	}
+	return err
+}
+
+// fetchError removes proxy credentials from errors reported by the source.
+func (s *Server) fetchError(ctx context.Context, err error) error {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if msg := scanner.Redact(err.Error(), s.proxySecrets); msg != err.Error() {
+		return errors.New(msg)
+	}
+	return err
 }
 
 // switchToLatest downloads the newest build of a database, when it is not
 // the one in use, and puts it in use. After two failed checks of a download
 // of the same build, it waits a check interval before downloading it again.
-func (s *Server) switchToLatest(ctx context.Context, d *database) error {
+func (s *Server) switchToLatest(ctx context.Context, d *database) (err error) {
 	if d.currentBuild() == "" {
 		// The build on the volume may not have been opened at start,
 		// when its check was cut short.
@@ -344,10 +393,12 @@ func (s *Server) switchToLatest(ctx context.Context, d *database) error {
 	}
 	latestCtx, cancel := context.WithTimeout(ctx, latestTimeout)
 	latest, err := d.source.Latest(latestCtx)
-	cancel()
 	if err != nil {
+		err = s.fetchError(ctx, err)
+		cancel()
 		return fmt.Errorf("failed to find the newest build: %w", err)
 	}
+	cancel()
 	if err := store.ValidateBuild(latest); err != nil {
 		return err
 	}
@@ -363,15 +414,15 @@ func (s *Server) switchToLatest(ctx context.Context, d *database) error {
 			return fmt.Errorf("build %s is on the volume and its check did not finish", latest)
 		}
 	}
-	d.mu.Lock()
-	refused, refusedWhy := d.refused, d.refusedWhy
-	d.mu.Unlock()
-	if latest == refused {
-		return errors.New(refusedWhy)
+	if latest == d.refused {
+		return nil
 	}
 	if failure := d.failedChecks[latest]; !failure.retryAt.IsZero() && s.opts.Now().Before(failure.retryAt) {
 		return fmt.Errorf("build %s failed its check repeatedly: %s; download deferred until %s",
 			latest, failure.why, failure.retryAt.UTC().Format(time.RFC3339))
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	room, err := s.roomFor(d)
 	if err != nil {
@@ -382,11 +433,19 @@ func (s *Server) switchToLatest(ctx context.Context, d *database) error {
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, d.builds.DiscardNext())
+		}
+	}()
 	s.log.Info("downloading a database build", "database", d.title, "build", latest)
 	downloadCtx, cancel := context.WithTimeout(ctx, s.opts.DatabaseDownloadTimeout)
 	defer cancel()
 	if err := d.source.Download(downloadCtx, latest, next, room); err != nil {
-		return errors.Join(fmt.Errorf("failed to download build %s: %w", latest, err), d.builds.DiscardNext())
+		return fmt.Errorf("failed to download build %s: %w", latest, s.fetchError(ctx, err))
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	// The check reads the whole build, which on a slow volume takes as
 	// long as its download: it gets the same time.
@@ -398,7 +457,7 @@ func (s *Server) switchToLatest(ctx context.Context, d *database) error {
 	} else if ctx.Err() == nil {
 		failure := failedCheck{why: err.Error()}
 		if _, failed := d.failedChecks[latest]; failed {
-			failure.retryAt = s.opts.Now().Add(s.opts.DatabaseCheckInterval)
+			failure.retryAt = s.opts.Now().Add(s.currentSettings().interval)
 		}
 		d.failedChecks[latest] = failure
 	}
@@ -411,37 +470,45 @@ func (s *Server) switchToLatest(ctx context.Context, d *database) error {
 		err = errors.Join(err, fmt.Errorf("failed to close build %s: %w", latest, closeErr))
 	}
 	if err != nil {
-		return errors.Join(err, d.builds.DiscardNext())
+		return err
 	}
 	if old != "" && built.Before(oldBuilt) {
 		// A publisher that names an older build as its newest has gone
 		// back. The newer advisories of the build in use are kept.
-		why := fmt.Sprintf("build %s was built at %s, before build %s in use, which was built at %s: it is not used",
-			latest, built.UTC().Format(time.RFC3339), old, oldBuilt.UTC().Format(time.RFC3339))
-		d.mu.Lock()
-		d.refused, d.refusedWhy = latest, why
-		d.mu.Unlock()
-		return errors.Join(errors.New(why), d.builds.DiscardNext())
+		d.refused = latest
+		s.log.Info("keeping the newer database build in use", "database", d.title,
+			"build", old, "built", oldBuilt, "offered", latest, "offeredBuilt", built)
+		return d.builds.DiscardNext()
 	}
 	// The publisher can name a build again that the scanner has left and
 	// that is still on the volume, because a scan reads it. The switch
 	// replaces that directory, so it waits as a removal does: a build
 	// with a reader is never removed. It gets no new reader meanwhile.
 	if err := d.closeUnused(ctx, latest); err != nil {
-		return errors.Join(fmt.Errorf("build %s cannot be replaced: %w", latest, err), d.builds.DiscardNext())
+		return fmt.Errorf("build %s cannot be replaced: %w", latest, err)
 	}
-	if err := d.builds.Switch(latest); err != nil {
-		// A switch can fail after the link was moved. What is in memory
-		// follows the volume, or every later update would be refused.
-		if current, dir, currentErr := d.builds.Current(); currentErr == nil && current == latest {
-			d.set(latest, dir, built)
-			s.log.Info("database switched", "database", d.title, "build", latest, "built", built, "previous", old)
+	err = d.builds.PrepareSwitch(latest)
+	s.configMu.Lock()
+	// A download from a replaced source must not commit, even if the
+	// engine returned a checked build after its context was cancelled.
+	if ctx.Err() != nil {
+		s.configMu.Unlock()
+		return ctx.Err()
+	}
+	if err == nil {
+		err = d.builds.Switch(latest)
+	}
+	if err != nil {
+		// The last directory sync can fail after the link was moved.
+		if current, _, currentErr := d.builds.Current(); currentErr != nil || current != latest {
+			s.configMu.Unlock()
+			return err
 		}
-		return errors.Join(err, d.builds.DiscardNext())
 	}
 	d.set(latest, d.builds.Dir(latest), built)
+	s.configMu.Unlock()
 	s.log.Info("database switched", "database", d.title, "build", latest, "built", built, "previous", old)
-	return nil
+	return err
 }
 
 // finishSwitch does what follows a switch, and what an earlier call that

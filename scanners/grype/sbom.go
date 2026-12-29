@@ -65,9 +65,9 @@ const (
 // The settings of Syft are the same in every environment: see sbomConfig.
 //
 // The image is unpacked to the temp directory of the request, which the
-// TMPDIR of the process is set to for the time of the call, as is the name
-// of the program that stereoscope gives the registry (setProgramName). So
-// one process makes one SBOM at a time, as the sbom command does. The pull
+// TMPDIR of the process is set to for the time of the call. The call also
+// sets the program name that stereoscope sends to the registry (setProgramName).
+// One process makes one SBOM at a time, as the sbom command does. The pull
 // ends when ctx does. The cataloging that follows does not watch ctx: the
 // call returns with the error of ctx once the step that runs is done.
 func (e *Engine) CreateSBOM(ctx context.Context, req scanner.SBOMRequest) error {
@@ -79,13 +79,8 @@ func (e *Engine) CreateSBOM(ctx context.Context, req scanner.SBOMRequest) error 
 	return writeSBOM(req.Output, result)
 }
 
-// catalogImage pulls the first manifest of the platform from the index
-// (or the image itself for an image digest) and names the requested
-// reference as the source. It reads the config first because stereoscope
-// drops the type of manifest and config errors. It returns the SBOM as
-// Syft makes it with the settings of sbomConfig, with the files that mark
-// a distribution and without the relationships of the files. The image
-// is removed from the temp directory of the request before it returns.
+// catalogImage pulls the selected platform image and catalogs it with
+// Syft. The source names the requested digest, even for an index.
 func (e *Engine) catalogImage(ctx context.Context, req scanner.SBOMRequest) (*sbom.SBOM, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -105,45 +100,11 @@ func (e *Engine) catalogImage(ctx context.Context, req scanner.SBOMRequest) (*sb
 	// stereoscope reads the layers it has fetched with one worker per CPU
 	// of the node, unless it is told how many to use.
 	pullCtx := gosync.SetContextExecutor(ctx, image.LayerIndexExecutor, gosync.NewExecutor(parallelism))
-
-	ref, err := name.NewDigest(req.Image)
-	if err != nil {
-		return nil, fmt.Errorf("failed to pull the image: %w", err)
-	}
-	auth := sbomcmd.Authenticator(req.Auth)
-	userAgent := scanner.UserAgentFor(e.version)
-	images, err := sbomcmd.PlatformImages(ref, req.Platform,
-		remote.WithContext(ctx),
-		remote.WithUserAgent(userAgent),
-		remote.WithAuth(auth),
-	)
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to pull the image: %w", err), ctx.Err())
-	}
-	selected, err := images[0].Image()
-	if err != nil {
-		return nil, fmt.Errorf("failed to open the image: %w", err)
-	}
-	if _, err := selected.RawConfigFile(); err != nil {
-		return nil, fmt.Errorf("failed to read the image config: %w", err)
-	}
-	leaf := ref.Context().Digest(images[0].Digest.String())
 	temp := stereofile.NewTempDirGenerator("stereoscope")
 	defer temp.Cleanup() // A failed pull has no source to close.
-	defer setProgramName(userAgent)()
-	provider := oci.NewRegistryProvider(temp, image.RegistryOptions{
-		Credentials: []image.RegistryCredentials{{Authenticator: auth}},
-	}, leaf.Name(), &image.Platform{OS: req.Platform.OS, Architecture: req.Platform.Arch})
-	img, err := provider.Provide(image.WithLazyLayerSquashes(pullCtx))
+	img, err := pullImage(image.WithLazyLayerSquashes(pullCtx), req, temp, scanner.UserAgentFor(e.version))
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("failed to pull the image: %w", err), ctx.Err())
-	}
-	// The registry provider reports its effective repository (which can be
-	// redirected) and the digest it was asked for. Keep that repository
-	// but name the requested digest, as when pulling the index directly.
-	for i, digest := range img.Metadata.RepoDigests {
-		repo, _, _ := strings.Cut(digest, "@")
-		img.Metadata.RepoDigests[i] = repo + "@" + ref.DigestStr()
 	}
 	src := stereoscopesource.New(img, stereoscopesource.ImageConfig{Reference: req.Image})
 	defer src.Close()
@@ -163,6 +124,54 @@ func (e *Engine) catalogImage(ctx context.Context, req scanner.SBOMRequest) (*sb
 	}
 	keepPackageRelationships(result)
 	return result, nil
+}
+
+// pullImage reads the first image for the requested platform, keeping the
+// requested repository digest and the manifest of the selected image.
+func pullImage(ctx context.Context, req scanner.SBOMRequest, temp *stereofile.TempDirGenerator, userAgent string) (*image.Image, error) {
+	ref, err := name.NewDigest(req.Image)
+	if err != nil {
+		return nil, err
+	}
+	auth := sbomcmd.Authenticator(req.Auth)
+	images, err := sbomcmd.PlatformImages(ref, req.Platform,
+		remote.WithContext(ctx),
+		remote.WithTransport(sbomcmd.RegistryTransport{Base: req.Transport}),
+		remote.WithUserAgent(userAgent),
+		remote.WithAuth(auth),
+	)
+	if err != nil {
+		return nil, err
+	}
+	selected, err := images[0].Image()
+	if err != nil {
+		return nil, fmt.Errorf("failed to open the image: %w", err)
+	}
+	// The registry provider drops the type of errors reading a config.
+	if _, err := selected.ConfigFile(); err != nil {
+		return nil, fmt.Errorf("failed to read the image config: %w", err)
+	}
+
+	leaf := ref.Context().Digest(images[0].Digest.String())
+	defer setProgramName(userAgent)()
+	provider := oci.NewRegistryProvider(temp, image.RegistryOptions{
+		CAFileOrDir: req.CAFile,
+		Credentials: []image.RegistryCredentials{{
+			Authenticator: auth,
+			ClientCert:    req.ClientCertFile,
+			ClientKey:     req.ClientKeyFile,
+		}},
+	}, leaf.Name(), &image.Platform{OS: req.Platform.OS, Architecture: req.Platform.Arch})
+	img, err := provider.Provide(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Keep the effective repository after redirects, but name the requested index.
+	for i, digest := range img.Metadata.RepoDigests {
+		repo, _, _ := strings.Cut(digest, "@")
+		img.Metadata.RepoDigests[i] = repo + "@" + ref.DigestStr()
+	}
+	return img, nil
 }
 
 // setTempDir points the temp directory of the process at dir and returns

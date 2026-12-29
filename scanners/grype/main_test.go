@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/fake"
 )
 
 // logWriter is where the program writes its log in a test. A test waits
@@ -80,15 +82,25 @@ func (w *logWriter) waitFor(t *testing.T, message string) map[string]any {
 	}
 }
 
-// nowhere returns a database URL that no server answers. A test of a
-// command that must be refused gives it one, and a context that ends: a
-// command that is not refused then finds no database and fails the test,
-// where it would download the database of Anchore and run for good.
+// nowhere returns a URL that no server answers.
 func nowhere(t *testing.T) string {
 	t.Helper()
 	server := httptest.NewServer(http.NotFoundHandler())
 	server.Close()
 	return server.URL
+}
+
+func TestServe_EngineError(t *testing.T) {
+	g := NewWithT(t)
+	var stderr bytes.Buffer
+	exit := serve(ctx, nil, &stderr, func(Options) (*Engine, error) {
+		return nil, errors.New("engine initialization failed")
+	})
+	g.Expect(exit).To(Equal(1))
+	var entry map[string]any
+	g.Expect(json.Unmarshal(stderr.Bytes(), &entry)).To(Succeed())
+	g.Expect(entry).To(HaveKeyWithValue("level", "ERROR"))
+	g.Expect(entry).To(HaveKeyWithValue("error", "engine initialization failed"))
 }
 
 func TestRun_Usage(t *testing.T) {
@@ -102,26 +114,25 @@ func TestRun_Usage(t *testing.T) {
 	}{
 		{name: "no command", want: scanner.ExitUsage, wantStderr: "flux-scanner-grype serve [flags]"},
 		{name: "unknown command", args: []string{"scan"}, want: scanner.ExitUsage, wantStderr: `unknown command "scan"`},
-		{name: "help of serve", args: []string{"serve", "--help"}, want: scanner.ExitOK, wantStderr: "successful check for a newer vulnerability database. Failed updates are retried sooner."},
 		{name: "health of a stopped scanner", args: []string{"health", "--addr", strings.TrimPrefix(noDatabase, "http://")}, want: 1, wantStderr: "health: the scanner at "},
 		{name: "unknown flag of serve", args: []string{"serve", "--bogus"}, want: scanner.ExitUsage, wantStderr: "unknown flag: --bogus"},
 		{
 			name:       "log level that is none",
-			args:       []string{"serve", "--data-dir", dir, "--database-url", noDatabase, "--log-level", "loud"},
+			args:       []string{"serve", "--data-dir", dir, "--log-level", "loud"},
 			want:       scanner.ExitUsage,
 			wantStderr: `--log-level "loud" is not a log level`,
 		},
 		{
 			name:       "argument of serve that is no flag",
-			args:       []string{"serve", "--data-dir", dir, "--database-url", noDatabase, "--listen-addr", "127.0.0.1:0", "now"},
+			args:       []string{"serve", "--data-dir", dir, "--listen-addr", "127.0.0.1:0", "now"},
 			want:       scanner.ExitUsage,
 			wantStderr: `serve takes flags only, and got ["now"]`,
 		},
 		{
-			name:       "database URL that is none",
+			name:       "removed database URL flag",
 			args:       []string{"serve", "--data-dir", dir, "--database-url", "ftp://flux:hunter2@mirror.example.com/grype"},
 			want:       scanner.ExitUsage,
-			wantStderr: "--database-url: the database URL is not valid: it has to be an http or https URL",
+			wantStderr: "unknown flag: --database-url",
 		},
 		{
 			// The sbom command has no list of its flags: the usage
@@ -147,6 +158,21 @@ func TestRun_Usage(t *testing.T) {
 			// temp directory.
 			g.Expect(entries(t, dir)).NotTo(ContainElement("grype"))
 		})
+	}
+}
+
+func TestRun_ServeFlags(t *testing.T) {
+	g := NewWithT(t)
+	var stderr bytes.Buffer
+	g.Expect(run(ctx, []string{"serve", "--help"}, &stderr)).To(Equal(int(scanner.ExitOK)))
+	for _, name := range []string{"listen-addr", "data-dir", "log-level"} {
+		g.Expect(stderr.String()).To(ContainSubstring("--" + name))
+	}
+	g.Expect(strings.Count(stderr.String(), "--")).To(Equal(3))
+	for _, name := range []string{"database-ca-file", "database-check-interval", "database-max-age", "scan-concurrency"} {
+		stderr.Reset()
+		g.Expect(run(ctx, []string{"serve", "--" + name}, &stderr)).To(Equal(int(scanner.ExitUsage)))
+		g.Expect(stderr.String()).To(ContainSubstring("unknown flag: --" + name))
 	}
 }
 
@@ -188,21 +214,24 @@ func TestRun_Serve(t *testing.T) {
 			"serve",
 			"--listen-addr", "127.0.0.1:0",
 			"--data-dir", dataDir,
-			"--database-url", p.url(),
-			"--database-check-interval", "1h",
-			"--database-max-age", "48h",
-			"--scan-concurrency", "2",
 			"--log-level", "debug",
 		}, logs)
 	}()
 
-	// The program serves the API of the scanner on the loopback
-	// address and downloads the database at once.
 	starting := logs.waitFor(t, "starting scanner")
 	g.Expect(starting["version"]).To(Equal(VERSION))
 	started := logs.waitFor(t, "scanner started")
 	g.Expect(started["engine"]).To(Equal("grype"))
 	g.Expect(started["address"]).To(HavePrefix("127.0.0.1:"))
+	api, err := client.New("http://"+started["address"].(string), nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	status, err := api.Status(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(status.Configured).To(BeFalse())
+	g.Expect(status.Ready).To(BeFalse())
+	config := fake.DefaultConfig()
+	config.Grype = &scanner.GrypeConfig{URL: p.url()}
+	g.Expect(api.PutConfig(ctx, config)).To(Succeed())
 	switched := logs.waitFor(t, "database switched")
 	g.Expect(switched["build"]).To(Equal(build))
 
@@ -211,10 +240,9 @@ func TestRun_Serve(t *testing.T) {
 	libraryLogger{state: libraryLog, library: "grype"}.Warn("a warning of the library")
 	g.Expect(logs.waitFor(t, "a warning of the library")).To(HaveKeyWithValue("library", "grype"))
 
-	api, err := client.New("http://"+started["address"].(string), nil)
+	status, err = api.Status(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
-	status, err := api.Status(ctx)
-	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(status.Configured).To(BeTrue())
 	g.Expect(status.Engine).To(Equal("grype"))
 	g.Expect(status.EngineVersion).To(Equal(grypeVersion()))
 	g.Expect(status.Ready).To(BeTrue())
@@ -240,7 +268,6 @@ func TestRun_ServeFails(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	noDatabase := nowhere(t)
 	tests := []struct {
 		name       string
 		args       []string
@@ -256,11 +283,6 @@ func TestRun_ServeFails(t *testing.T) {
 			args:       []string{"--data-dir", file},
 			wantStderr: "scanner failed",
 		},
-		{
-			name:       "a negative database check interval",
-			args:       []string{"--data-dir", t.TempDir(), "--database-check-interval", "-1h"},
-			wantStderr: "is negative",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -269,7 +291,7 @@ func TestRun_ServeFails(t *testing.T) {
 			logs := newLogWriter()
 			runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			g.Expect(run(runCtx, append([]string{"serve", "--database-url", noDatabase}, tt.args...), logs)).To(Equal(1))
+			g.Expect(run(runCtx, append([]string{"serve"}, tt.args...), logs)).To(Equal(1))
 			g.Expect(logs.String()).To(ContainSubstring(tt.wantStderr))
 		})
 	}

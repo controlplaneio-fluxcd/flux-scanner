@@ -1,0 +1,6 @@
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ScannerConfig
+metadata:
+  name: flux-scanner
+spec: {}

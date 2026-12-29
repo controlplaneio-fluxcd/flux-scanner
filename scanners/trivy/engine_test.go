@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
 
 func TestEngine_Info(t *testing.T) {
@@ -41,11 +43,79 @@ func TestNewEngine(t *testing.T) {
 
 // repositoriesOf returns the repositories of a database as they are written.
 func repositoriesOf(database *Database) []string {
-	repositories := make([]string, 0, len(database.repositories))
-	for _, repository := range database.repositories {
+	source := database.currentSource()
+	repositories := make([]string, 0, len(source.repositories))
+	for _, repository := range source.repositories {
 		repositories = append(repositories, repository.String())
 	}
 	return repositories
+}
+
+func TestEngine_Configure(t *testing.T) {
+	g := NewWithT(t)
+	engine := newEngine(t, Options{})
+	repos := scanner.TrivyConfig{Repositories: repositoriesOf(engine.database), JavaRepositories: repositoriesOf(engine.javaIndex)}
+	g.Expect(engine.Configure(scanner.EngineConfig{Trivy: &repos})).To(BeFalse())
+	repos.JavaRepositories = []string{}
+	g.Expect(engine.Configure(scanner.EngineConfig{Trivy: &repos})).To(BeFalse())
+	repos.Repositories[0], repos.Repositories[1] = repos.Repositories[1], repos.Repositories[0]
+	g.Expect(engine.Configure(scanner.EngineConfig{Trivy: &repos})).To(BeTrue())
+	g.Expect(engine.Configure(scanner.EngineConfig{Trivy: &repos})).To(BeFalse())
+	g.Expect(repositoriesOf(engine.database)).To(Equal(repos.Repositories))
+	repos.JavaRepositories = repositoriesOf(engine.javaIndex)
+	repos.JavaRepositories[0], repos.JavaRepositories[1] = repos.JavaRepositories[1], repos.JavaRepositories[0]
+	g.Expect(engine.Configure(scanner.EngineConfig{Trivy: &repos})).To(BeTrue())
+	g.Expect(repositoriesOf(engine.javaIndex)).To(Equal(repos.JavaRepositories))
+	g.Expect(engine.Configure(scanner.EngineConfig{})).To(BeTrue())
+	g.Expect(engine.Configure(scanner.EngineConfig{Trivy: &scanner.TrivyConfig{}})).To(BeFalse())
+
+	repos = scanner.TrivyConfig{Repositories: []string{"trivy-db:2"}}
+	g.Expect(engine.Configure(scanner.EngineConfig{Trivy: &repos})).To(BeTrue())
+	repos.Repositories[0] = "docker.io/library/trivy-db:2"
+	g.Expect(engine.Configure(scanner.EngineConfig{Trivy: &repos})).To(BeFalse())
+	repos.Repositories[0] = "registry-1.docker.io/library/trivy-db:2"
+	g.Expect(engine.Configure(scanner.EngineConfig{Trivy: &repos})).To(BeTrue())
+	g.Expect(repositoriesOf(engine.database)).To(Equal(repos.Repositories))
+}
+
+func TestEngine_ConfigureRefused(t *testing.T) {
+	engine := newEngine(t, Options{})
+	valid := scanner.EngineConfig{
+		Trivy: &scanner.TrivyConfig{Repositories: []string{"mirror.internal/db:2"}, JavaRepositories: []string{"mirror.internal/java:1"}},
+		Proxy: &scanner.ProxyConfig{Address: "http://proxy.internal", Password: "proxy-secret"},
+	}
+	NewWithT(t).Expect(engine.Configure(valid)).To(BeTrue())
+	transport := engine.database.currentSource().transport
+	for name, config := range map[string]scanner.EngineConfig{
+		"Grype settings":        {Grype: &scanner.GrypeConfig{}},
+		"bad repository":        {Trivy: &scanner.TrivyConfig{Repositories: []string{"mirror.internal/db:2", "https://user:proxy-secret@mirror.internal/db:2"}}},
+		"missing tag":           {Trivy: &scanner.TrivyConfig{Repositories: []string{"mirror.internal:5000/db"}}},
+		"empty tag":             {Trivy: &scanner.TrivyConfig{Repositories: []string{"db:"}}},
+		"digest":                {Trivy: &scanner.TrivyConfig{JavaRepositories: []string{"db@sha256:" + strings.Repeat("a", 64)}}},
+		"bad Java repository":   {Trivy: &scanner.TrivyConfig{Repositories: []string{"other:2"}, JavaRepositories: []string{""}}},
+		"too many repositories": {Trivy: &scanner.TrivyConfig{Repositories: strings.Fields(strings.Repeat("db:2 ", 9))}},
+		"long repository":       {Trivy: &scanner.TrivyConfig{JavaRepositories: []string{strings.Repeat("long.", 102) + "net/db:1"}}},
+		"empty TLS":             {TLS: &scanner.TLSConfig{}},
+		"invalid CA":            {TLS: &scanner.TLSConfig{CA: "not a certificate"}},
+		"missing certificate":   {TLS: &scanner.TLSConfig{Key: "private-key-text"}},
+		"invalid pair":          {TLS: &scanner.TLSConfig{Cert: "not a certificate", Key: "private-key-text"}},
+		"invalid proxy":         {Proxy: &scanner.ProxyConfig{Address: "ftp://invalid/proxy-secret", Password: "proxy-secret"}},
+		"invalid noProxy":       {Proxy: &scanner.ProxyConfig{Address: "http://proxy.internal", NoProxy: ":443"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			changed, err := engine.Configure(config)
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(err.Error()).NotTo(ContainSubstring("private-key-text"))
+			g.Expect(err.Error()).NotTo(ContainSubstring("proxy-secret"))
+			g.Expect(changed).To(BeFalse())
+			g.Expect(engine.Configure(valid)).To(BeFalse())
+			g.Expect(engine.database.currentSource().transport == transport).To(BeTrue())
+			g.Expect(engine.javaIndex.currentSource().transport == transport).To(BeTrue())
+			g.Expect(repositoriesOf(engine.database)).To(Equal(valid.Trivy.Repositories))
+			g.Expect(repositoriesOf(engine.javaIndex)).To(Equal(valid.Trivy.JavaRepositories))
+		})
+	}
 }
 
 func TestEngine_RunChild(t *testing.T) {

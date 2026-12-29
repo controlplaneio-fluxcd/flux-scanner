@@ -470,7 +470,16 @@ func mustEngine(opts Options) *Engine {
 
 // newTestEngine returns an engine that gets its database from p.
 func newTestEngine(p *publisher) *Engine {
-	return mustEngine(Options{Version: "1.2.3", DatabaseURL: p.url()})
+	p.t.Helper()
+	e := mustEngine(Options{Version: "1.2.3"})
+	if _, err := e.Configure(mirrorConfig(p.url())); err != nil {
+		p.t.Fatal(err)
+	}
+	return e
+}
+
+func mirrorConfig(url string) scanner.EngineConfig {
+	return scanner.EngineConfig{Grype: &scanner.GrypeConfig{URL: url}}
 }
 
 // download downloads the build of the listing of the engine's publisher

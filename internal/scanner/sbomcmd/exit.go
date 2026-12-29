@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
@@ -69,36 +68,13 @@ func interrupted(ctx context.Context, opts options, step string, err error) erro
 // and to the standard error, and returns the exit code.
 func (c *command) report(path string, code scanner.ExitCode, text string) scanner.ExitCode {
 	// The error of a registry can repeat what it was sent.
-	data := terminationMessage(code, redact(text, c.secrets))
+	data := terminationMessage(code, scanner.Redact(text, c.secrets))
 	// The standard error has nowhere to report its own failure to.
 	_, _ = fmt.Fprintln(c.stderr, string(data))
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		_, _ = fmt.Fprintf(c.stderr, "failed to write the termination message: %v\n", err)
 	}
 	return code
-}
-
-// minSecretLength is the length from which a credential value is taken
-// out of a message. A shorter one is part of too many words.
-const minSecretLength = 4
-
-// redacted is what stands for a credential value in a message.
-const redacted = "***"
-
-// redact returns text with every credential value in it replaced. A
-// value shorter than minSecretLength is left in the text, a known limit:
-// replacing it wherever its few characters occur would make the message
-// unreadable and show the value by the pattern of the replacements.
-func redact(text string, secrets []string) string {
-	// The longest goes first: one value can be the start of another.
-	secrets = slices.Clone(secrets)
-	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
-	for _, secret := range secrets {
-		if len(secret) >= minSecretLength {
-			text = strings.ReplaceAll(text, secret, redacted)
-		}
-	}
-	return text
 }
 
 // terminationMessage returns the termination message as JSON, with its

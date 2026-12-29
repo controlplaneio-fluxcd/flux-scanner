@@ -332,6 +332,23 @@ func TestSBOMJobOptions_Validate(t *testing.T) {
 			change:  func(opts *SBOMJobOptions) { opts.MaxJobs = 0 },
 			wantErr: "the number of SBOM jobs at once must be at least 1",
 		},
+		{
+			name: "maximum deadline and concurrency",
+			change: func(opts *SBOMJobOptions) {
+				opts.Deadline = 24 * time.Hour
+				opts.MaxJobs = 64
+			},
+		},
+		{
+			name:    "deadline over 24h",
+			change:  func(opts *SBOMJobOptions) { opts.Deadline = 24*time.Hour + time.Second },
+			wantErr: "the deadline of an SBOM job must be at most 24h",
+		},
+		{
+			name:    "more than 64 jobs",
+			change:  func(opts *SBOMJobOptions) { opts.MaxJobs = 65 },
+			wantErr: "the number of SBOM jobs at once must be at most 64",
+		},
 	}
 
 	for _, tt := range tests {

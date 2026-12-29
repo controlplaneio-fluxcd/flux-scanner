@@ -890,7 +890,7 @@ func TestServer_DamagedDatabaseAtStart(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(status.Ready).To(BeFalse())
 	g.Expect(status.Database.Downloaded).To(BeFalse())
-	g.Expect(status.Database.Error).To(ContainSubstring("build db-1 failed its check and was removed"))
+	g.Expect(status.Database.Error).To(BeEmpty())
 	g.Expect(filepath.Join(s.Dir, "fake", "db", "db-1")).ToNot(BeADirectory())
 	// The findings that were made with it are still served.
 	_, err = s.Client.Findings(ctx, keyA)
@@ -1136,9 +1136,9 @@ func TestServer_ScanFails(t *testing.T) {
 // retention period, with its findings.
 func TestServer_Retention(t *testing.T) {
 	g := NewWithT(t)
-	s := fake.Start(t, fake.WithServerOptions(func(o *server.Options) {
+	s := fake.Start(t, fake.WithConfig(func(c *scanner.Config) {
 		// The database of this test never gets too old.
-		o.DatabaseMaxAge = 1000 * day
+		c.DatabaseMaxAgeSeconds = int64(1000 * day / time.Second)
 	}))
 	keyA := s.Upload(imageA, linuxArm64)
 	keyB := s.Upload(imageB, linuxArm64)
@@ -1321,7 +1321,7 @@ func TestServer_JavaLookups(t *testing.T) {
 // The number of scans that run at once is bounded.
 func TestServer_ScanConcurrency(t *testing.T) {
 	g := NewWithT(t)
-	s := fake.Start(t, fake.WithServerOptions(func(o *server.Options) { o.ScanConcurrency = 2 }))
+	s := fake.Start(t, fake.WithConfig(func(c *scanner.Config) { c.ScanConcurrency = 2 }))
 
 	var mu sync.Mutex
 	running, highest := 0, 0
@@ -1451,12 +1451,13 @@ func newServer(t *testing.T, dir string, opts server.Options) (*server.Server, *
 	return srv, st
 }
 
-// readyClient waits until the scanner on addr answers with a ready status.
+// readyClient configures the scanner on addr and waits until it can scan.
 func readyClient(t *testing.T, addr net.Addr) *client.Client {
 	t.Helper()
 	g := NewWithT(t)
 	c, err := client.New("http://"+addr.String(), nil)
 	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(c.PutConfig(ctx, fake.DefaultConfig())).To(Succeed())
 	g.Eventually(func() (bool, error) {
 		status, err := c.Status(ctx)
 		if err != nil {
@@ -1477,7 +1478,7 @@ func TestServer_Run(t *testing.T) {
 	}{
 		{time.Hour, []time.Duration{m, 2 * m, 4 * m, 8 * m, 16 * m, 30 * m, 30 * m}},
 		{3 * m, []time.Duration{m, 2 * m, 3 * m, 3 * m}},
-		{20 * time.Second, []time.Duration{20 * time.Second, 20 * time.Second}},
+		{m, []time.Duration{m, m}},
 	} {
 		t.Run(tt.interval.String(), func(t *testing.T) {
 			g := NewWithT(t)
@@ -1486,8 +1487,11 @@ func TestServer_Run(t *testing.T) {
 			clock := fake.NewClock()
 			g.Expect(engine.PublishJavaIndex("java-1", clock.Now(), nil)).To(Succeed())
 			srv, st := newServer(t, dir, server.Options{
-				Engine: fake.JavaEngine{Engine: engine}, DatabaseCheckInterval: tt.interval, Now: clock.Now,
+				Engine: fake.JavaEngine{Engine: engine}, Now: clock.Now,
 			})
+			config := fake.DefaultConfig()
+			config.DatabaseIntervalSeconds = int64(tt.interval / time.Second)
+			fake.ConfigureServer(t, srv, config)
 			ticks := make(chan time.Time)
 			waits := make(chan time.Duration, 1)
 			stopped := false
@@ -1617,7 +1621,6 @@ func TestNew(t *testing.T) {
 		{name: "no engine", options: func(o *server.Options) { o.Engine = nil }, wantErr: "an engine is required"},
 		{name: "no store", options: func(o *server.Options) { o.Store = nil }, wantErr: "a store is required"},
 		{name: "a negative limit", options: func(o *server.Options) { o.MaxUploadSize = -1 }, wantErr: "is negative"},
-		{name: "a negative concurrency", options: func(o *server.Options) { o.ScanConcurrency = -1 }, wantErr: "is negative"},
 		{
 			name:    "an engine without a version",
 			options: func(*server.Options) {},

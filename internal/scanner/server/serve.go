@@ -25,19 +25,13 @@ type ServeFlags struct {
 
 	listenAddr string
 	dataDir    string
-	options    Options
 }
 
-// Bind adds the common flags. Each program supplies the help for the flags
-// whose descriptions depend on the engine.
-func (f *ServeFlags) Bind(flags *pflag.FlagSet, dataDirHelp, checkIntervalHelp, concurrencyHelp string) {
+// Bind adds the listen address, data directory and log level flags.
+func (f *ServeFlags) Bind(flags *pflag.FlagSet, dataDirHelp string) {
 	flags.StringVar(&f.listenAddr, "listen-addr", client.DefaultAddr,
 		"The address the API binds to. It has to be a loopback address: the API has no authentication.")
 	flags.StringVar(&f.dataDir, "data-dir", "/data", dataDirHelp)
-	flags.DurationVar(&f.options.DatabaseCheckInterval, "database-check-interval", DefaultDatabaseCheckInterval, checkIntervalHelp)
-	flags.DurationVar(&f.options.DatabaseMaxAge, "database-max-age", DefaultDatabaseMaxAge,
-		"The age of the vulnerability database, counted from when it was built, past which nothing is scanned with it.")
-	flags.IntVar(&f.options.ScanConcurrency, "scan-concurrency", 0, concurrencyHelp)
 	flags.StringVar(&f.LogLevel, "log-level", "info", "The log level: debug, info, warn or error.")
 }
 
@@ -56,9 +50,7 @@ func (f *ServeFlags) Run(ctx context.Context, engine scanner.Engine, log *slog.L
 	if err := os.Setenv(scanner.TempDirEnv, st.TempDir()); err != nil {
 		return err
 	}
-	opts := f.options
-	opts.Engine, opts.Logger, opts.Store = engine, log, st
-	srv, err := New(opts)
+	srv, err := New(Options{Engine: engine, Logger: log, Store: st})
 	if err != nil {
 		return err
 	}

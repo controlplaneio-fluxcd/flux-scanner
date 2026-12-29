@@ -37,3 +37,10 @@ func (s *Server) SetUploadFile(wrap func(io.Writer) io.Writer) {
 // LatestTimeout is the timeout that a test compares with what an engine
 // is given.
 const LatestTimeout = latestTimeout
+
+// LockedImages counts distinct images with scans running or waiting for a slot.
+func (s *Server) LockedImages() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.locks)
+}

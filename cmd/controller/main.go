@@ -25,7 +25,6 @@ import (
 	flag "github.com/spf13/pflag"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -38,7 +37,6 @@ import (
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/controller"
-	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 	scannerclient "github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
 	// +kubebuilder:scaffold:imports
 )
@@ -61,27 +59,35 @@ func main() {
 	const controllerName = "flux-scanner"
 
 	var (
-		concurrent            int
-		metricsAddr           string
-		healthAddr            string
-		scannerURL            string
-		scannerImage          string
-		uploadAddr            string
-		uploadAdvAddr         string
-		provider              string
-		sbomJobs              int
-		sbomMemoryLimit       string
-		sbomTempLimit         string
-		sbomDeadline          time.Duration
-		artifactOptions       artifactconfig.Options
-		leaderElectionOptions leaderelection.Options
-		logOptions            logger.Options
-		rateLimiterOptions    runtimeCtrl.RateLimiterOptions
-		intervalJitterOptions jitter.IntervalOptions
+		concurrent    int
+		metricsAddr   string
+		healthAddr    string
+		scannerURL    string
+		scannerImage  string
+		uploadAddr    string
+		uploadAdvAddr string
 	)
+
+	artifactOptions := artifactconfig.Options{
+		ArtifactDigestAlgo:       "sha256",
+		ArtifactRetentionRecords: 2,
+		ArtifactRetentionTTL:     time.Minute,
+	}
+	leaderElectionOptions := leaderelection.Options{
+		LeaseDuration:   35 * time.Second,
+		RenewDeadline:   30 * time.Second,
+		RetryPeriod:     5 * time.Second,
+		ReleaseOnCancel: true,
+	}
+	logOptions := logger.Options{LogEncoding: "json"}
+	intervalJitterOptions := jitter.IntervalOptions{Percentage: 5}
 
 	flag.IntVar(&concurrent, "concurrent", 10,
 		"The number of concurrent resource reconciles.")
+	flag.BoolVar(&leaderElectionOptions.Enable, "enable-leader-election", true,
+		"Enable leader election for the controller manager.")
+	flag.StringVar(&logOptions.LogLevel, "log-level", "info",
+		"Log verbosity level. Can be one of 'trace', 'debug', 'info', 'error'.")
 	flag.StringVar(&metricsAddr, "metrics-addr", ":8080",
 		"The address the metric endpoint binds to.")
 	flag.StringVar(&healthAddr, "health-addr", ":8081",
@@ -91,46 +97,22 @@ func main() {
 	flag.StringVar(&scannerImage, "scanner-image", "",
 		"The image that the SBOM Jobs run. "+
 			"When not set, it is the image that the scanner container of the pod of the controller runs, by its digest.")
+	flag.StringVar(&artifactOptions.StorageAddress, "storage-addr", cmp.Or(os.Getenv("STORAGE_ADDRESS"), ":9091"),
+		"The address the artifact server will bind to.")
+	flag.StringVar(&artifactOptions.StorageAdvAddress, "storage-adv-addr", os.Getenv("STORAGE_ADV_ADDR"),
+		"The in-cluster address the artifact server will advertise to clients.")
+	flag.StringVar(&artifactOptions.StoragePath, "storage-path", cmp.Or(os.Getenv("STORAGE_PATH"), "/data"),
+		"The path to the directory where artifacts will be stored.")
 	flag.StringVar(&uploadAddr, "upload-addr", ":9292",
 		"The address the unauthenticated SBOM upload endpoint binds to.")
 	flag.StringVar(&uploadAdvAddr, "upload-adv-addr", "",
 		"The address of the upload endpoint as the SBOM Jobs reach it. "+
 			"When not set, it is the flux-scanner service of the namespace of the controller, on the port of --upload-addr.")
-	flag.StringVar(&provider, "provider", scanner.ProviderGeneric,
-		"Where the SBOM Jobs get registry credentials besides the image pull secrets: generic, aws, azure or gcp.")
-	flag.IntVar(&sbomJobs, "sbom-jobs", 4,
-		"The number of SBOM Jobs that run at once.")
-	flag.StringVar(&sbomMemoryLimit, "sbom-memory-limit", "2Gi",
-		"The memory limit of an SBOM Job.")
-	flag.StringVar(&sbomTempLimit, "sbom-temp-limit", "12Gi",
-		"The size limit of the temp directory of an SBOM Job, which holds the image it pulls.")
-	flag.DurationVar(&sbomDeadline, "sbom-deadline", 15*time.Minute,
-		"The time an SBOM Job has to make and upload the SBOM of an image.")
-
-	artifactOptions.BindFlags(flag.CommandLine)
-	// The library's default port, 9090, belongs to the scanner in this pod.
-	if os.Getenv("STORAGE_ADDRESS") == "" {
-		artifactOptions.StorageAddress = ":9091"
-		flag.Lookup("storage-addr").DefValue = artifactOptions.StorageAddress
-	}
-	logOptions.BindFlags(flag.CommandLine)
-	rateLimiterOptions.BindFlags(flag.CommandLine)
-	intervalJitterOptions.BindFlags(flag.CommandLine)
-	leaderElectionOptions.BindFlags(flag.CommandLine)
 
 	flag.Parse()
 
-	// Enable leader election by default.
-	if !flag.CommandLine.Changed("enable-leader-election") {
-		leaderElectionOptions.Enable = true
-	}
-
 	logger.SetLogger(logger.NewLogger(logOptions))
 
-	if artifactOptions.ArtifactDigestAlgo != "sha256" {
-		setupLog.Error(errors.New("scan archives require sha256"), "invalid --artifact-digest-algo")
-		os.Exit(1)
-	}
 	artifactStorage, err := storage.New(&artifactOptions)
 	if err != nil {
 		setupLog.Error(err, "unable to configure artifact storage")
@@ -172,17 +154,6 @@ func main() {
 		Namespace:    runtimeNamespace,
 		PodName:      os.Getenv("POD_NAME"),
 		ScannerImage: scannerImage,
-		Provider:     provider,
-		Deadline:     sbomDeadline,
-		MaxJobs:      sbomJobs,
-	}
-	if jobOptions.MemoryLimit, err = resource.ParseQuantity(sbomMemoryLimit); err != nil {
-		setupLog.Error(err, "the memory limit of an SBOM Job is not a quantity", "sbom-memory-limit", sbomMemoryLimit)
-		os.Exit(1)
-	}
-	if jobOptions.TempLimit, err = resource.ParseQuantity(sbomTempLimit); err != nil {
-		setupLog.Error(err, "the temp directory limit of an SBOM Job is not a quantity", "sbom-temp-limit", sbomTempLimit)
-		os.Exit(1)
 	}
 	if uploadAdvAddr == "" {
 		_, port, err := net.SplitHostPort(uploadAddr)
@@ -215,6 +186,9 @@ func main() {
 		},
 		Cache: ctrlcache.Options{
 			ByObject: map[ctrlclient.Object]ctrlcache.ByObject{
+				&fluxcdv1.ScannerConfig{}: {
+					Namespaces: map[string]ctrlcache.Config{runtimeNamespace: {}},
+				},
 				// The pods and the nodes of the whole cluster are watched,
 				// to know the images that run in the scanned namespaces and
 				// their platform. They are trimmed to what the controller
@@ -249,16 +223,6 @@ func main() {
 		setupLog.Error(err, message)
 		os.Exit(1)
 	}
-	if err := jobOptions.Validate(); err != nil {
-		setupLog.Error(err, "the settings of the SBOM Jobs are not valid")
-		os.Exit(1)
-	}
-	setupLog.Info("SBOM Jobs configured",
-		"namespace", jobOptions.Namespace,
-		"image", cmp.Or(jobOptions.ScannerImage, "the image of the scanner container"),
-		"uploadURL", jobOptions.UploadURL,
-		"provider", jobOptions.Provider,
-		"jobs", jobOptions.MaxJobs)
 
 	scannerMonitor := controller.NewScannerMonitor(scannerClient, controller.DefaultScannerPollInterval)
 
@@ -266,6 +230,17 @@ func main() {
 	jobs := controller.NewSBOMJobs(mgr.GetClient(), mgr.GetAPIReader(),
 		scannerClient, scannerMonitor, jobOptions)
 
+	if err = (&controller.ScannerConfigReconciler{
+		Client:         mgr.GetClient(),
+		APIReader:      mgr.GetAPIReader(),
+		EventRecorder:  mgr.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events
+		Namespace:      runtimeNamespace,
+		ScannerMonitor: scannerMonitor,
+		Jobs:           jobs,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", fluxcdv1.ScannerConfigKind)
+		os.Exit(1)
+	}
 	if err = (&controller.VulnerabilityScanReconciler{
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
@@ -278,7 +253,7 @@ func main() {
 		Jobs:           jobs,
 	}).SetupWithManager(ctx, mgr,
 		controller.VulnerabilityScanReconcilerOptions{
-			RateLimiter:    runtimeCtrl.GetRateLimiter(rateLimiterOptions),
+			RateLimiter:    runtimeCtrl.GetDefaultRateLimiter(),
 			ArtifactServer: artifactOptions,
 		}); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", fluxcdv1.VulnerabilityScanKind)
@@ -309,8 +284,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Start the manager. This will block until the manager stops,
-	// which happens when ctx is done.
 	setupLog.Info("starting manager", "version", VERSION)
 	if err := mgr.Start(ctx); err != nil {
 		setupLog.Error(err, "unable to start manager")

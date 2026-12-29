@@ -136,12 +136,16 @@ type Scanner struct {
 	mu     sync.Mutex
 	server *server.Server
 	store  *store.Store
+	stop   context.CancelFunc
+	done   chan struct{}
 }
 
 // config holds the options of Start.
 type config struct {
 	javaIndex  bool
 	noDatabase bool
+	noConfig   bool
+	settings   scanner.Config
 	options    []func(*server.Options)
 }
 
@@ -162,17 +166,25 @@ func WithoutDatabase() Option {
 	return func(c *config) { c.noDatabase = true }
 }
 
+// WithoutConfig runs the update loop waiting for its first PUT /v1/config.
+func WithoutConfig() Option {
+	return func(c *config) { c.noConfig = true }
+}
+
+// WithConfig edits the configuration the scanner sends at each start.
+func WithConfig(fn func(*scanner.Config)) Option {
+	return func(c *config) { fn(&c.settings) }
+}
+
 // WithServerOptions changes the options of the server, such as its size
 // limits. The engine, the store and the clock are set already.
 func WithServerOptions(fn func(*server.Options)) Option {
 	return func(c *config) { c.options = append(c.options, fn) }
 }
 
-// Start runs a scanner with the made-up engine and returns it with a
-// client. Unless told otherwise the vulnerability database is downloaded,
-// with the advisories of DefaultAdvisories, so the scanner is ready. The
-// scanner checks for database builds only when the test calls Update,
-// and it stops when the test ends.
+// Start serves a scanner with the made-up engine. By default it applies
+// settings, downloads a database with DefaultAdvisories and leaves later
+// checks to the test. WithoutConfig lets the controller drive the scanner.
 func Start(t testing.TB, opts ...Option) *Scanner {
 	t.Helper()
 	dir := t.TempDir()
@@ -181,6 +193,7 @@ func Start(t testing.TB, opts ...Option) *Scanner {
 		Clock:  NewClock(),
 		Dir:    filepath.Join(dir, "volume"),
 		t:      t,
+		config: config{settings: DefaultConfig()},
 	}
 	for _, opt := range opts {
 		opt(&s.config)
@@ -217,7 +230,7 @@ func Start(t testing.TB, opts ...Option) *Scanner {
 	if err != nil {
 		t.Fatalf("failed to create the client: %v", err)
 	}
-	if !s.config.noDatabase {
+	if !s.config.noDatabase && !s.config.noConfig {
 		s.Update()
 	}
 	return s
@@ -230,23 +243,37 @@ func (s *Scanner) open() {
 	if s.config.javaIndex {
 		engine = JavaEngine{Engine: s.Engine}
 	}
-	srv, st := StartServer(s.t, s.Dir, engine, s.Clock.Now, s.config.options...)
+	srv, st := startServer(s.t, s.Dir, engine, s.Clock.Now, s.config)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.server, s.store = srv, st
+	if s.config.noConfig {
+		ctx, stop := context.WithCancel(context.Background())
+		s.stop, s.done = stop, make(chan struct{})
+		go func() {
+			defer close(s.done)
+			_ = srv.Run(ctx)
+		}()
+	}
 }
 
-// StartServer opens a store and starts a server with the given test engine
-// and clock. The caller closes the server and then the store.
+// StartServer opens a store and starts a configured server with the given test
+// engine and clock. The caller closes the server and then the store.
 func StartServer(t testing.TB, dir string, engine scanner.Engine, now func() time.Time,
-	configure ...func(*server.Options)) (*server.Server, *store.Store) {
+	settings scanner.Config) (*server.Server, *store.Store) {
+	t.Helper()
+	return startServer(t, dir, engine, now, config{settings: settings})
+}
+
+func startServer(t testing.TB, dir string, engine scanner.Engine, now func() time.Time,
+	c config) (*server.Server, *store.Store) {
 	t.Helper()
 	st, err := store.Open(dir, engine.Info().Name)
 	if err != nil {
 		t.Fatalf("failed to open the store: %v", err)
 	}
 	options := server.Options{Engine: engine, Store: st, Now: now}
-	for _, fn := range configure {
+	for _, fn := range c.options {
 		fn(&options)
 	}
 	srv, err := server.New(options)
@@ -254,6 +281,10 @@ func StartServer(t testing.TB, dir string, engine scanner.Engine, now func() tim
 		_ = st.Close()
 		t.Fatalf("failed to create the server: %v", err)
 	}
+	if c.noConfig {
+		return srv, st
+	}
+	ConfigureServer(t, srv, c.settings)
 	if err := srv.Start(context.Background()); err != nil {
 		srv.Close()
 		_ = st.Close()
@@ -262,10 +293,38 @@ func StartServer(t testing.TB, dir string, engine scanner.Engine, now func() tim
 	return srv, st
 }
 
+// ConfigureServer sends settings to a test server before it has a listener.
+func ConfigureServer(t testing.TB, srv *server.Server, config scanner.Config) {
+	t.Helper()
+	body, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodPut, "/v1/config", bytes.NewReader(body)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("failed to configure the scanner: HTTP %d", response.Code)
+	}
+}
+
+// DefaultConfig returns the resolved settings of a scanner with an empty spec.
+func DefaultConfig() scanner.Config {
+	return scanner.Config{
+		Digest:                  "default",
+		RetentionSeconds:        int64(server.DefaultRetention / time.Second),
+		DatabaseIntervalSeconds: int64(server.DefaultDatabaseCheckInterval / time.Second),
+		DatabaseMaxAgeSeconds:   int64(server.DefaultDatabaseMaxAge / time.Second),
+	}
+}
+
 // close stops the server and closes the store.
 func (s *Scanner) close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stop != nil {
+		s.stop()
+		<-s.done
+	}
 	s.server.Close()
 	_ = s.store.Close()
 }

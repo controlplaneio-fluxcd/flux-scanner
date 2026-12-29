@@ -23,6 +23,10 @@ const (
 	FlagProvider = "provider"
 	// FlagPullSecretsDir names the directory of the mounted pull secrets.
 	FlagPullSecretsDir = "pull-secrets-dir"
+	// FlagRegistryCertDir names the mounted registry certificate Secret.
+	FlagRegistryCertDir = "registry-cert-dir"
+	// FlagRegistryProxyDir names the mounted registry proxy Secret.
+	FlagRegistryProxyDir = "registry-proxy-dir"
 	// FlagTerminationMessagePath names the file that receives the result.
 	FlagTerminationMessagePath = "termination-message-path"
 )

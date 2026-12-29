@@ -7,8 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -122,39 +121,9 @@ func parseSchemaVersion(s string) (schemaVersion, error) {
 // becomes the name of a file. Anchore's names have a time with colons.
 var archiveRegexp = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+-]{0,254}$`)
 
-// Database is the vulnerability database of Grype: one SQLite file that
-// Anchore builds about daily and publishes as an archive, next to a
-// listing that names the newest archive and its checksum. It implements
-// scanner.Database.
-//
-// A build is in a directory of its own, as Grype lays a database out
-// under its root directory:
-//
-//	<dir>/6/vulnerability.db   the database, with the indexes that Grype adds
-//	<dir>/6/import.json        the checksum of that file
-//
-// Grype's own update is not used: it removes the database in use before
-// it moves the new one into place. The listing and the archive are
-// downloaded here, so that the downloads end with the context of the call,
-// and the archive is unpacked and indexed by Grype's own import.
-//
-// The URL of the listing can hold a password, or a token in its query,
-// which is sent with the request for the archive too. No error names a
-// URL with either: see redacted. When the URL is an HTTPS one, a redirect
-// to anything else is refused. A redirect is followed to the URL it gives
-// and with nothing of the URL before it: no user, no password, no query,
-// and no Referer header. The archive is next to the listing that was
-// read, so after a redirect it is asked for in the same way.
+// Database downloads and verifies Grype database builds. Each build has
+// its own directory so an update cannot replace a database in use.
 type Database struct {
-	// listingURL is the URL of the listing file.
-	listingURL *url.URL
-
-	// caFile is the path of the CA certificates of the server, or empty.
-	caFile string
-
-	// userAgent is what the program calls itself to the server.
-	userAgent string
-
 	// maxArchiveSize is the size limit of the archive, in bytes, and
 	// maxUnpackedSize the one of its files when they are unpacked.
 	maxArchiveSize  int64
@@ -163,11 +132,20 @@ type Database struct {
 	// mu guards the fields below.
 	mu sync.Mutex
 
-	// client is the HTTP client, made at the first download.
-	client *http.Client
+	source *databaseSource
 
 	// open holds the builds that are open, by their directory.
 	open map[string]*openBuild
+}
+
+// databaseSource holds the immutable settings shared by the listing and
+// archive requests of a download.
+type databaseSource struct {
+	listingURL *url.URL
+	client     *http.Client
+	userAgent  string
+	tls        scanner.TLSConfig
+	proxy      scanner.ProxyConfig
 }
 
 // openBuild is a database build that is open.
@@ -276,44 +254,76 @@ func (f *readFailures) watch(db *gorm.DB) error {
 
 var _ scanner.Database = (*Database)(nil)
 
-// newDatabase returns the database for the options of the engine. The
-// error of a database URL that is not valid does not repeat the URL.
-func newDatabase(opts Options) (*Database, error) {
-	listingURL, err := parseListingURL(opts.DatabaseURL)
-	if err != nil {
-		return nil, err
+// Configure validates and replaces the database source for future downloads.
+func (e *Engine) Configure(config scanner.EngineConfig) (bool, error) {
+	if config.Trivy != nil {
+		return false, errors.New("the Grype engine does not take Trivy database settings")
 	}
-	return &Database{
-		listingURL:      listingURL,
-		caFile:          opts.DatabaseCAFile,
-		userAgent:       scanner.UserAgentFor(opts.Version),
-		maxArchiveSize:  maxArchiveSize,
-		maxUnpackedSize: maxUnpackedSize,
-		open:            make(map[string]*openBuild),
-	}, nil
+	var setting string
+	if config.Grype != nil {
+		setting = config.Grype.URL
+	}
+	listingURL, err := parseListingURL(setting)
+	if err != nil {
+		return false, err
+	}
+	transport, err := scanner.NewTransport(config.TLS, config.Proxy)
+	if err != nil {
+		return false, err
+	}
+	transport.ResponseHeaderTimeout = responseTimeout
+	next := &databaseSource{
+		listingURL: listingURL,
+		client:     &http.Client{Transport: transport, CheckRedirect: checkRedirect},
+		userAgent:  scanner.UserAgentFor(e.version),
+	}
+	if config.TLS != nil {
+		next.tls = *config.TLS
+	}
+	if config.Proxy != nil {
+		next.proxy = *config.Proxy
+	}
+	d := e.database
+	d.mu.Lock()
+	old := d.source
+	if old != nil && old.listingURL.String() == listingURL.String() && old.tls == next.tls && old.proxy == next.proxy {
+		d.mu.Unlock()
+		return false, nil
+	}
+	d.source = next
+	d.mu.Unlock()
+	if old != nil {
+		old.client.CloseIdleConnections()
+	}
+	return true, nil
 }
 
-// parseListingURL returns the URL of the listing for the database URL of
-// the options. As Grype takes it, the setting is the listing file itself,
-// with a path that ends in .json, or the URL that the listing of each
-// schema is under. Empty means the listing of Anchore.
+func (d *Database) currentSource() *databaseSource {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.source
+}
+
+// parseListingURL resolves a listing file or base URL, defaulting to Anchore.
 func parseListingURL(setting string) (*url.URL, error) {
 	if setting == "" {
 		setting = DefaultDatabaseURL
 	}
 	u, err := url.Parse(setting)
 	if err != nil {
-		// The error of the parser repeats the URL as it was given.
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			err = urlErr.Err
-		}
-		return nil, fmt.Errorf("the database URL is not valid: %w", err)
+		return nil, errors.New("the database URL is not valid")
 	}
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return nil, errors.New("the database URL is not valid: it has to be an http or https URL")
 	}
-	u.Fragment = ""
+	if u.User != nil || strings.ContainsAny(setting, "?#") {
+		return nil, errors.New("the database URL cannot have credentials, a query or a fragment")
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return nil, errors.New("the database URL has an invalid port")
+		}
+	}
 	if !strings.HasSuffix(u.Path, ".json") {
 		u = u.JoinPath(fmt.Sprintf("v%d", v6.ModelVersion), distribution.LatestFileName)
 	}
@@ -324,6 +334,7 @@ func parseListingURL(setting string) (*url.URL, error) {
 // its user and password, and without its query, which can hold a token.
 func redacted(u *url.URL) string {
 	shown := *u
+	shown.Opaque = ""
 	shown.User = nil
 	shown.RawQuery, shown.ForceQuery = "", false
 	shown.Fragment = ""
@@ -333,7 +344,7 @@ func redacted(u *url.URL) string {
 // Latest reads the listing and returns the name of the newest build,
 // which is the time it was built, such as 20261227T013122Z.
 func (d *Database) Latest(ctx context.Context) (string, error) {
-	archive, _, err := d.listing(ctx)
+	archive, _, err := d.currentSource().listing(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -348,10 +359,10 @@ func buildName(built time.Time) string {
 // listing downloads the listing and returns the archive it names, with
 // the URL that served the listing, which is not the URL of the setting
 // when the server redirects.
-func (d *Database) listing(ctx context.Context) (*distribution.Archive, *url.URL, error) {
+func (s *databaseSource) listing(ctx context.Context) (*distribution.Archive, *url.URL, error) {
 	ctx, cancel := context.WithTimeout(ctx, listingTimeout)
 	defer cancel()
-	resp, err := d.get(ctx, d.listingURL)
+	resp, err := s.get(ctx, s.listingURL)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to download the database listing: %w", err)
 	}
@@ -377,35 +388,19 @@ func (d *Database) listing(ctx context.Context) (*distribution.Archive, *url.URL
 	case latest.Built.IsZero():
 		return nil, nil, errors.New("the database listing has no build time")
 	case !archiveRegexp.MatchString(path.Base(latest.Path)):
-		return nil, nil, fmt.Errorf("the database listing names an archive that cannot be a file name: %q", latest.Path)
-	case !strings.HasPrefix(latest.Checksum, checksumPrefix):
-		return nil, nil, fmt.Errorf("the database listing has no sha256 checksum of the archive: %q", latest.Checksum)
+		return nil, nil, errors.New("the database listing names an archive that cannot be a file name")
+	case !strings.HasPrefix(latest.Checksum, checksumPrefix) || scanner.ValidateDigest(latest.Checksum) != nil:
+		return nil, nil, errors.New("the database listing has no sha256 checksum of the archive")
 	}
 	return &latest.Archive, resp.Request.URL, nil
 }
 
-// Download downloads the archive of the build into dir, checks it against
-// the checksum of the listing, and has Grype unpack it and add its
-// indexes. It leaves the build in dir as Check and Scan read it.
-// The build has to be the newest of the listing still: the
-// listing names no other. The database in the archive has to be the build
-// that the listing says it is.
-//
-// The download ends when ctx does. The import that follows cannot be
-// interrupted, and takes under a minute for a database of 4 GB: a call
-// whose ctx ends during the import returns the error of ctx after it.
-// Grype unpacks the archive with no limit on what comes out of it, so
-// the size of its files is checked before: see unpackedSize.
-//
-// maxBytes is the room that the volume has for the download. The archive
-// can have that, or the limit of an archive when it is lower, and the
-// files that are unpacked from it can have what the archive leaves of the
-// room, or their own limit: the archive is in dir until the import is
-// done. The indexes that the import adds to the database are not
-// counted, as their size is not known before they are made: about 1.2 GB
-// for the database of Anchore, which unpacks to 3 GB.
+// Download fetches the listed build, checks its checksum and imports it
+// into dir. The archive and its unpacked files must fit together in maxBytes.
+// Indexes added by the import are not counted: about 1.2 GB for Anchore's database.
 func (d *Database) Download(ctx context.Context, build, dir string, maxBytes int64) error {
-	archive, listingURL, err := d.listing(ctx)
+	source := d.currentSource()
+	archive, listingURL, err := source.listing(ctx)
 	if err != nil {
 		return err
 	}
@@ -415,7 +410,7 @@ func (d *Database) Download(ctx context.Context, build, dir string, maxBytes int
 
 	archivePath := filepath.Join(dir, path.Base(archive.Path))
 	archiveLimit := min(d.maxArchiveSize, maxBytes)
-	if err := d.fetch(ctx, archiveURL(listingURL, archive), archivePath, archive.Checksum, archiveLimit); err != nil {
+	if err := source.fetch(ctx, archiveURL(listingURL, archive), archivePath, archive.Checksum, archiveLimit); err != nil {
 		if archiveLimit < d.maxArchiveSize {
 			err = overRoom(err, "which is the room that the volume has for the build")
 		}
@@ -532,12 +527,9 @@ func unpackedSize(ctx context.Context, archivePath string, limit int64) (int64, 
 	return size, err
 }
 
-// fetch downloads a URL to a file and checks the file against a sha256
-// checksum, written as sha256:<hex>. It fails with a sizeError when the
-// file is over the limit, without writing more than the limit and one
-// byte, which is how it knows.
-func (d *Database) fetch(ctx context.Context, u *url.URL, dst, checksum string, limit int64) error {
-	resp, err := d.get(ctx, u)
+// fetch downloads an archive to dst and verifies its size and SHA-256 checksum.
+func (s *databaseSource) fetch(ctx context.Context, u *url.URL, dst, checksum string, limit int64) error {
+	resp, err := s.get(ctx, u)
 	if err != nil {
 		return err
 	}
@@ -568,34 +560,35 @@ func (d *Database) fetch(ctx context.Context, u *url.URL, dst, checksum string, 
 // get starts the download of a URL and returns the answer, whose body
 // the caller closes. The URL of the request of the answer is the one that
 // served it, after the redirects.
-func (d *Database) get(ctx context.Context, u *url.URL) (*http.Response, error) {
-	client, err := d.httpClient()
-	if err != nil {
-		return nil, err
-	}
+func (s *databaseSource) get(ctx context.Context, u *url.URL) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: not a request", redacted(u))
 	}
-	req.Header.Set("User-Agent", d.userAgent)
-	resp, err := client.Do(req)
+	req.Header.Set("User-Agent", s.userAgent)
+	resp, err := s.client.Do(req)
 	if err != nil {
-		// The error of the client names the URL of the request that
-		// failed, with its query: the URL of this request, or the one
-		// that a redirect gave, which can be a path.
+		// A redirected request can have a token in its URL.
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
-			failed := u
-			if parsed, parseErr := url.Parse(urlErr.URL); parseErr == nil {
-				failed = u.ResolveReference(parsed)
+			if resp != nil {
+				// Only our CheckRedirect returns both a response and an error.
+				return nil, fmt.Errorf("GET %s: %w", redacted(resp.Request.URL), urlErr.Err)
 			}
-			return nil, fmt.Errorf("GET %s: %w", redacted(failed), urlErr.Err)
+			if failed, parseErr := url.Parse(urlErr.URL); parseErr == nil && failed.Host != "" {
+				u = failed
+			}
+			err = urlErr.Err
+			// net/http embeds the entire malformed Location in an untyped error.
+			if strings.HasPrefix(err.Error(), "failed to parse Location header ") {
+				err = errors.New("invalid redirect Location header")
+			}
 		}
-		return nil, fmt.Errorf("GET %s failed", redacted(u))
+		return nil, fmt.Errorf("GET %s: %w", redacted(u), err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("GET %s: %s", redacted(resp.Request.URL), resp.Status)
+		return nil, fmt.Errorf("GET %s: %d %s", redacted(resp.Request.URL), resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 	return resp, nil
 }
@@ -617,36 +610,6 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 	}
 	req.Header.Del("Referer")
 	return nil
-}
-
-// httpClient returns the HTTP client of the downloads. With a CA file,
-// the server is verified with the certificates of the file and the ones
-// of the system.
-func (d *Database) httpClient() (*http.Client, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.client != nil {
-		return d.client, nil
-	}
-
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.ResponseHeaderTimeout = responseTimeout
-	if d.caFile != "" {
-		pem, err := os.ReadFile(d.caFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read the CA file: %w", err)
-		}
-		pool, err := x509.SystemCertPool()
-		if err != nil {
-			pool = x509.NewCertPool()
-		}
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("CA file %s has no certificate", d.caFile)
-		}
-		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
-	}
-	d.client = &http.Client{Transport: transport, CheckRedirect: checkRedirect}
-	return d.client, nil
 }
 
 // curatorConfig returns the settings of Grype's curator for the build in

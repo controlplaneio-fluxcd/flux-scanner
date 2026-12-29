@@ -4,14 +4,17 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -47,6 +50,7 @@ func TestServer_StartInterrupted(t *testing.T) {
 	srv, err := server.New(server.Options{Engine: s.Engine, Store: s.Store(), Now: s.Clock.Now})
 	g.Expect(err).ToNot(HaveOccurred())
 	defer srv.Close()
+	fake.ConfigureServer(t, srv, fake.DefaultConfig())
 	build := func() string {
 		recorder := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/status", nil))
@@ -97,6 +101,7 @@ func TestServer_BuildInUseCannotBeRead(t *testing.T) {
 	srv, err := server.New(server.Options{Engine: s.Engine, Store: s.Store(), Now: s.Clock.Now})
 	g.Expect(err).ToNot(HaveOccurred())
 	defer srv.Close()
+	fake.ConfigureServer(t, srv, fake.DefaultConfig())
 	status := func() scanner.Status {
 		recorder := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/status", nil))
@@ -151,6 +156,7 @@ func TestServer_SwitchFailsAfterTheLinkMoved(t *testing.T) {
 	next, err := builds.Next()
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(s.Engine.Database().Download(ctx, "db-2", next, math.MaxInt64)).To(Succeed())
+	g.Expect(builds.PrepareSwitch("db-2")).To(Succeed())
 	g.Expect(builds.Switch("db-2")).To(Succeed())
 	g.Expect(databaseBuild(g, s)).To(Equal("db-1"))
 
@@ -181,7 +187,7 @@ func TestServer_SwitchFailsAfterTheLinkMoved(t *testing.T) {
 func TestServer_UpdateInterruptedAfterSwitch(t *testing.T) {
 	t.Run("the update is cancelled while a scan reads the old build", func(t *testing.T) {
 		g := NewWithT(t)
-		s := fake.Start(t)
+		s := fake.Start(t, fake.WithConfig(func(c *scanner.Config) { c.ScanConcurrency = 1 }))
 		keyA := s.Upload(imageA, linuxArm64)
 		keyB := fake.Key(imageB, linuxArm64)
 		oldDir := filepath.Join(s.Dir, "fake", "db", "db-1")
@@ -243,8 +249,10 @@ func TestServer_UpdateInterruptedAfterSwitch(t *testing.T) {
 		g.Expect(s.Engine.PublishDatabase("db-2", s.Clock.Now(), fake.DefaultAdvisories()...)).To(Succeed())
 		g.Expect(os.Chmod(sboms, 0o000)).To(Succeed())
 		t.Cleanup(func() { _ = os.Chmod(sboms, 0o755) })
-		err := s.Server().UpdateDatabases(ctx)
-		g.Expect(err).To(MatchError(ContainSubstring("the scan of the stored SBOMs did not finish")))
+		g.Expect(s.Server().UpdateDatabases(ctx)).To(MatchError(ContainSubstring("the scan of the stored SBOMs did not finish")))
+		status, err := s.Client.Status(ctx)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(status.Database.Error).To(BeEmpty())
 		g.Expect(databaseBuild(g, s)).To(Equal("db-2"))
 
 		// Also when the publisher cannot be reached, the rescan is done.
@@ -262,21 +270,21 @@ func TestServer_UpdateInterruptedAfterSwitch(t *testing.T) {
 // build in use has the newer advisories and stays.
 func TestServer_DatabaseOlderThanTheOneInUse(t *testing.T) {
 	g := NewWithT(t)
-	s := fake.Start(t)
+	var logs bytes.Buffer
+	s := fake.Start(t, fake.WithServerOptions(func(o *server.Options) {
+		o.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	}))
 	keyA := s.Upload(imageA, linuxArm64)
 	db := filepath.Join(s.Dir, "fake", "db")
 	built := s.Clock.Now().Add(-2 * time.Hour)
 	g.Expect(s.Engine.PublishDatabase("db-0", built)).To(Succeed())
 
-	err := s.Server().UpdateDatabases(ctx)
-
-	g.Expect(err).To(MatchError(ContainSubstring("build db-0 was built at " + built.UTC().Format(time.RFC3339) +
-		", before build db-1 in use")))
+	g.Expect(s.Server().UpdateDatabases(ctx)).To(Succeed())
 	status, err := s.Client.Status(ctx)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(status.Ready).To(BeTrue())
 	g.Expect(status.Database.Build).To(Equal("db-1"))
-	g.Expect(status.Database.Error).To(ContainSubstring("it is not used"))
+	g.Expect(status.Database.Error).To(BeEmpty())
 	g.Expect(os.Readlink(filepath.Join(db, "current"))).To(Equal("db-1"))
 	g.Expect(filepath.Join(db, "db-0")).ToNot(BeADirectory())
 	g.Expect(filepath.Join(db, "next")).ToNot(BeADirectory())
@@ -284,9 +292,17 @@ func TestServer_DatabaseOlderThanTheOneInUse(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.Database).To(Equal("db-1"))
 
-	// It is reported at every check and downloaded once.
-	g.Expect(s.Server().UpdateDatabases(ctx)).To(MatchError(ContainSubstring("it is not used")))
+	g.Expect(s.Server().UpdateDatabases(ctx)).To(Succeed())
 	g.Expect(s.Engine.FakeDatabase().Downloads()).To(Equal([]string{"db-1", "db-0"}))
+	g.Expect(strings.Count(logs.String(), "keeping the newer database build")).To(Equal(1))
+
+	// A different source can offer a different build under the refused name.
+	config := fake.DefaultConfig()
+	config.DatabaseProxy = &scanner.ProxyConfig{Address: "http://new-proxy"}
+	g.Expect(s.Client.PutConfig(ctx, config)).To(Succeed())
+	g.Expect(s.Engine.PublishDatabase("db-0", s.Clock.Now().Add(-time.Hour))).To(Succeed())
+	s.Update()
+	g.Expect(databaseBuild(g, s)).To(Equal("db-0"))
 
 	// A build of the same time as the one in use is not older.
 	g.Expect(s.Engine.PublishDatabase("db-1b", s.Clock.Now().Add(-time.Hour))).To(Succeed())
@@ -294,13 +310,44 @@ func TestServer_DatabaseOlderThanTheOneInUse(t *testing.T) {
 	g.Expect(databaseBuild(g, s)).To(Equal("db-1b"))
 }
 
+func TestServer_DatabaseCleanupError(t *testing.T) {
+	g := NewWithT(t)
+	var logs bytes.Buffer
+	s := fake.Start(t, fake.WithServerOptions(func(o *server.Options) {
+		o.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	}))
+	old := filepath.Join(s.Dir, "fake", "db", "old")
+	g.Expect(os.Mkdir(old, 0o755)).To(Succeed())
+	s.Engine.FakeDatabase().FailClose(errors.New("cannot close old build"))
+	g.Expect(s.Server().UpdateDatabases(ctx)).To(MatchError(ContainSubstring("cannot close old build")))
+	status, err := s.Client.Status(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(status.Database.Error).To(BeEmpty())
+	g.Expect(old).To(BeADirectory())
+	waits, tick := make(chan time.Duration, 1), make(chan time.Time, 1)
+	s.Server().SetTicks(func(wait time.Duration) (<-chan time.Time, func()) {
+		waits <- wait
+		return tick, func() {}
+	})
+	run, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- s.Server().Run(run) }()
+	defer func() { cancel(); g.Eventually(done).Should(Receive(BeNil())) }()
+	g.Eventually(waits).Should(Receive(Equal(time.Minute)))
+	g.Expect(logs.String()).To(ContainSubstring("cannot close old build"))
+	s.Engine.FakeDatabase().FailClose(nil)
+	tick <- s.Clock.Now()
+	g.Eventually(waits).Should(Receive(Equal(server.DefaultDatabaseCheckInterval)))
+	g.Expect(old).NotTo(BeADirectory())
+}
+
 // Two failed checks of a downloaded build hold that name for one check
 // interval. A further failed check renews the hold; a new name has its own.
 func TestServer_DatabaseCheckHold(t *testing.T) {
 	g := NewWithT(t)
 	const interval = 45 * time.Minute
-	s := fake.Start(t, fake.WithoutDatabase(), fake.WithServerOptions(func(o *server.Options) {
-		o.DatabaseCheckInterval = interval
+	s := fake.Start(t, fake.WithoutDatabase(), fake.WithConfig(func(c *scanner.Config) {
+		c.DatabaseIntervalSeconds = int64(interval / time.Second)
 	}))
 	db := s.Engine.FakeDatabase()
 	db.FailCheck(errors.New("missing table"))
@@ -431,8 +478,7 @@ func TestServer_DatabaseBuiltInTheFuture(t *testing.T) {
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(status.Ready).To(BeFalse())
 		g.Expect(status.Database.Downloaded).To(BeFalse())
-		g.Expect(status.Database.Error).To(ContainSubstring(
-			"build db-1 failed its check and was removed: it says it was built at " + built.UTC().Format(time.RFC3339)))
+		g.Expect(status.Database.Error).To(BeEmpty())
 		g.Expect(filepath.Join(s.Dir, "fake", "db", "db-1")).ToNot(BeADirectory())
 	})
 }

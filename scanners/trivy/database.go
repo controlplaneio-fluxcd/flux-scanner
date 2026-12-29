@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	trivydb "github.com/aquasecurity/trivy-db/pkg/db"
@@ -65,22 +67,15 @@ const (
 	maxMetadataSize = 1 << 20
 )
 
-// Database is one of the two databases of Trivy, the vulnerability
-// database or the index of Java archives. Both are published the same
-// way: an OCI artifact with one layer, a compressed archive of the
-// database file and a metadata.json that holds the time of the build. It
-// implements scanner.Database.
-//
-// A build is named after the digest of that layer, such as
-// sha256-1789cb99..., and not after the digest of the manifest: the
-// registries that publish one build give its manifest different digests.
+// Database downloads and checks builds of the vulnerability database or Java
+// index. A build is named after its OCI layer digest, which mirrors share
+// even when their manifests differ.
 type Database struct {
+	mu     *sync.Mutex
+	source databaseSource
+
 	// title names the database in an error.
 	title string
-
-	// repositories are the OCI repositories that publish the database,
-	// each with its tag, tried in their order.
-	repositories []name.Reference
 
 	// mediaType is the media type that the layer has to have.
 	mediaType string
@@ -105,11 +100,33 @@ type published struct {
 	image v1.Image
 }
 
-// find asks a repository for the build it holds. It reads the manifest
-// and no layer, and refuses a layer that the manifest says is over the
-// size limit. The registry is asked without credentials.
-func (d *Database) find(ctx context.Context, repository name.Reference) (*published, error) {
-	image, err := remote.Image(repository, remote.WithContext(ctx), remote.WithUserAgent(userAgent()))
+// databaseSource holds the mirrors and transport for one database update.
+type databaseSource struct {
+	repositories []name.Tag
+	transport    *http.Transport
+}
+
+// currentSource snapshots the repositories and transport for one check or download.
+func (d *Database) currentSource() databaseSource {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.source
+}
+
+// databaseTransport refuses HTTPS downgrades on manifest and layer redirects.
+type databaseTransport struct{ *http.Transport }
+
+func (t databaseTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Scheme == "http" && r.Response != nil && r.Response.Request.URL.Scheme == "https" {
+		return nil, errors.New("refused a database redirect from HTTPS to HTTP")
+	}
+	return t.Transport.RoundTrip(r)
+}
+
+// find reads the build's manifest and checks its layer type and size. The
+// returned image uses the same transport to fetch the layer.
+func (d *Database) find(ctx context.Context, repository name.Tag, transport *http.Transport) (*published, error) {
+	image, err := remote.Image(repository, remote.WithContext(ctx), remote.WithTransport(databaseTransport{transport}), remote.WithUserAgent(userAgent()))
 	if err != nil {
 		return nil, err
 	}
@@ -134,11 +151,15 @@ func (d *Database) find(ctx context.Context, repository name.Reference) (*publis
 // Latest asks the repositories in their order for the build they hold
 // and returns the name of the first that answers.
 func (d *Database) Latest(ctx context.Context) (string, error) {
+	source := d.currentSource()
 	var errs []error
-	for _, repository := range d.repositories {
-		found, err := d.find(ctx, repository)
+	for _, repository := range source.repositories {
+		found, err := d.find(ctx, repository, source.transport)
 		if err == nil {
 			return found.build, nil
+		}
+		if ctx.Err() != nil {
+			return "", context.Cause(ctx)
 		}
 		errs = append(errs, fmt.Errorf("%s: %w", repository, err))
 	}
@@ -146,23 +167,14 @@ func (d *Database) Latest(ctx context.Context) (string, error) {
 }
 
 // Download downloads a build from the first repository that holds it
-// and unpacks it into dir. A repository that has moved
-// on to another build is not downloaded from.
-//
-// Trivy's own download is not used: it keeps the compressed layer in the
-// temp directory, unpacks it with no limit on what comes out, writes
-// whatever the archive names, links included, and does not stop when the
-// context ends. The layer is unpacked here as it arrives, so it is
-// written once: the files that come out of it are all that a download
-// writes. They can have maxBytes bytes together, the room that the
-// volume has for them, or the limit of the database when that is lower.
-// What is left in dir of a download that failed is removed, before the
-// next repository is tried and after the last.
+// and unpacks its layer as it arrives, within the volume and archive limits.
+// It removes partial downloads before unpacking another layer or returning.
 func (d *Database) Download(ctx context.Context, build, dir string, maxBytes int64) error {
 	limit := min(d.maxUnpackedSize, maxBytes)
+	source := d.currentSource()
 	var errs []error
-	for _, repository := range d.repositories {
-		found, err := d.find(ctx, repository)
+	for _, repository := range source.repositories {
+		found, err := d.find(ctx, repository, source.transport)
 		if err == nil && found.build != build {
 			err = fmt.Errorf("the repository holds build %s", found.build)
 		}

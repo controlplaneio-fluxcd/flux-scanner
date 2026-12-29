@@ -11,10 +11,10 @@
 //	flux-scanner-trivy health   the command of the probes of the scanner container
 //
 // The first two are the shared code of internal/scanner with the Trivy
-// engine: the server package documents the API that serve offers, and the
-// sbomcmd package the flags of sbom. health is the Health function of the
-// client package, which needs no engine: it asks the scanner for its
-// status and exits with 0 when the scanner answers.
+// engine: serve waits for database settings on PUT /v1/config. The server
+// package documents the API and sbomcmd the flags of sbom. health is the
+// Health function of the client package, which asks the scanner for its
+// status and exits with 0 when it answers.
 //
 // The program starts itself with two more commands, which the usage does
 // not list, by the path of the program that runs. trivy-db holds the one
@@ -98,6 +98,7 @@ const usage = `Usage:
   flux-scanner-trivy sbom [flags]     Make the SBOM of one image for one platform and upload it.
   flux-scanner-trivy health [flags]   Exit with 0 when the scanner answers on its address.
 
+serve takes its database settings over the scanner API (PUT /v1/config).
 Run serve --help or health --help to list the flags of the command. The flags
 of sbom are the ones of an SBOM Job, which the controller sets: the sbomcmd
 package documents them.
@@ -140,23 +141,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// serve configures Trivy and runs the scanner with the parsed flags.
+// serve runs the scanner, which receives its database settings over the API.
 func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	var common server.ServeFlags
-	var databaseRepositories, javaIndexRepositories []string
 
 	flags := flag.NewFlagSet(commandServe, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	common.Bind(flags,
-		"The directory of the scanner on the volume. The engine keeps its files in the trivy directory under it.",
-		"The wait after a successful check for newer databases. Failed updates are retried sooner.",
-		"The number of scans that run at once, each in a process of its own. Zero means the number of CPUs of the container.")
-	flags.StringSliceVar(&databaseRepositories, "database-repository", nil,
-		"An OCI repository of the vulnerability database, with its tag. Repeat the flag to name several, which are "+
-			"tried in their order. The default is Trivy's: mirror.gcr.io/aquasec/trivy-db:2, then ghcr.io/aquasecurity/trivy-db:2.")
-	flags.StringSliceVar(&javaIndexRepositories, "java-database-repository", nil,
-		"An OCI repository of the index of Java archives, with its tag. Repeat the flag to name several, which are "+
-			"tried in their order. The default is Trivy's: mirror.gcr.io/aquasec/trivy-java-db:1, then ghcr.io/aquasecurity/trivy-java-db:1.")
+		"The directory of the scanner on the volume. The engine keeps its files in the trivy directory under it.")
 	if err := flags.Parse(args); err != nil {
 		// The flag set has printed the flags for --help. It prints
 		// nothing for a flag that is not valid.
@@ -177,14 +169,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 		return int(scanner.ExitUsage)
 	}
 	log := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: level}))
-	engine, err := NewEngine(Options{
-		DatabaseRepositories:  databaseRepositories,
-		JavaIndexRepositories: javaIndexRepositories,
-		Logger:                log,
-	})
+	engine, err := NewEngine(Options{Logger: log})
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, flagError(err))
-		return int(scanner.ExitUsage)
+		log.Error("failed to initialize Trivy", "error", err)
+		return exitFailure
 	}
 
 	if err := common.Run(ctx, engine, log, "version", VERSION, "trivy", engine.Info().Version); err != nil {
@@ -192,22 +180,6 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 		return exitFailure
 	}
 	return int(scanner.ExitOK)
-}
-
-// flagError returns the error of an engine that was given the flags of
-// serve, in the words of the flags. A repository that is not one is named
-// by its flag and its place among the values of that flag, and not by its
-// value, which can hold a password or a token.
-func flagError(err error) error {
-	var repository *repositoryError
-	if !errors.As(err, &repository) {
-		return err
-	}
-	name := "--database-repository"
-	if repository.javaIndex {
-		name = "--java-database-repository"
-	}
-	return fmt.Errorf("%s: value %d is not a repository reference, such as registry.example.com/trivy-db:2", name, repository.position)
 }
 
 // childFlags returns the flags of the scan and check-database commands.

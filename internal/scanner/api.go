@@ -160,6 +160,47 @@ type JavaAnswers struct {
 	Answers []JavaAnswer `json:"answers"`
 }
 
+// Config is the resolved configuration sent by the controller. Digest identifies
+// the settings, including the database credentials, but excludes RequestedAt.
+type Config struct {
+	Digest                  string       `json:"digest"`
+	ScanConcurrency         int          `json:"scanConcurrency"`
+	RetentionSeconds        int64        `json:"retentionSeconds"`
+	DatabaseIntervalSeconds int64        `json:"databaseIntervalSeconds"`
+	DatabaseMaxAgeSeconds   int64        `json:"databaseMaxAgeSeconds"`
+	DatabaseTLS             *TLSConfig   `json:"databaseTLS,omitempty"`
+	DatabaseProxy           *ProxyConfig `json:"databaseProxy,omitempty"`
+	Grype                   *GrypeConfig `json:"grype,omitempty"`
+	Trivy                   *TrivyConfig `json:"trivy,omitempty"`
+	RequestedAt             string       `json:"requestedAt,omitempty"`
+}
+
+// TLSConfig holds a PEM CA bundle, a PEM client certificate and key, or both.
+type TLSConfig struct {
+	CA   string `json:"ca.crt,omitempty"`
+	Cert string `json:"tls.crt,omitempty"`
+	Key  string `json:"tls.key,omitempty"`
+}
+
+// ProxyConfig names a proxy and the hosts to reach without it.
+type ProxyConfig struct {
+	Address  string `json:"address"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+	NoProxy  string `json:"noProxy,omitempty"`
+}
+
+// GrypeConfig names the source of the Grype vulnerability database.
+type GrypeConfig struct {
+	URL string `json:"url,omitempty"`
+}
+
+// TrivyConfig names the mirrors of the Trivy databases, in order of preference.
+type TrivyConfig struct {
+	Repositories     []string `json:"repositories,omitempty"`
+	JavaRepositories []string `json:"javaRepositories,omitempty"`
+}
+
 // Status is the state of the scanner.
 type Status struct {
 	// Engine is the name of the engine, grype or trivy.
@@ -177,9 +218,14 @@ type Status struct {
 	// KnownExploited says that the engine has a known-exploited list.
 	KnownExploited bool `json:"knownExploited"`
 
-	// Ready says that every database of the engine is downloaded and that
-	// the vulnerability database is not too old: SBOMs can be made and
-	// scanned.
+	// Configured says that the scanner has accepted settings since startup.
+	Configured bool `json:"configured"`
+
+	// ConfigDigest is the digest sent with the last accepted settings.
+	ConfigDigest string `json:"configDigest"`
+
+	// Ready says that the scanner is configured, every database is downloaded
+	// and the vulnerability database is not too old.
 	Ready bool `json:"ready"`
 
 	// Database is the state of the vulnerability database.
@@ -211,8 +257,7 @@ type DatabaseStatus struct {
 	// so nothing is scanned with it.
 	TooOld bool `json:"tooOld,omitempty"`
 
-	// Error says why the last update failed or was skipped.
-	// It is empty after an update that worked.
+	// Error says why checking for or switching to the newest build failed.
 	Error string `json:"error,omitempty"`
 }
 
@@ -236,11 +281,14 @@ const (
 	// a key that is not valid, a body that is not what the route takes.
 	ReasonInvalidRequest = "InvalidRequest"
 
+	// ReasonInvalidConfig is the reason when the scanner refuses settings.
+	ReasonInvalidConfig = "InvalidConfig"
+
 	// ReasonEngineMismatch is the reason of an upload that names another
 	// engine or another SBOM revision than the scanner's own.
 	ReasonEngineMismatch = "EngineMismatch"
 
-	// ReasonTooLarge is the reason of an upload over one of the size limits.
+	// ReasonTooLarge is the reason of a request over one of its size limits.
 	ReasonTooLarge = "TooLarge"
 
 	// ReasonVolumeFull is the reason of an upload that the volume has no
@@ -264,8 +312,8 @@ const (
 	// a route offers.
 	ReasonNotSupported = "NotSupported"
 
-	// ReasonDatabaseNotReady is the reason when a route needs a database
-	// that is not downloaded.
+	// ReasonDatabaseNotReady means the scanner has no settings yet or the
+	// route needs a database that is not downloaded.
 	ReasonDatabaseNotReady = "DatabaseNotReady"
 
 	// ReasonInternal is the reason of a failure of the scanner itself.

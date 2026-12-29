@@ -15,10 +15,10 @@ software bill of materials (SBOM).
   introduced `ExternalArtifact`; cosign v3 verification requires v2.8.
 - **A StorageClass** for a `30Gi` `ReadWriteOnce` volume that holds the
   databases, SBOMs, findings and archives. The claim uses the default class
-  unless you [set one](#storage-class-and-flags).
-- **Room on the nodes for the SBOM Jobs.** By default, up to four Jobs run at
-  once (`--sbom-jobs`), each with a `12Gi` `emptyDir` on its node for the image
-  pull (`--sbom-temp-limit`) and a `2Gi` memory limit (`--sbom-memory-limit`).
+  unless you [set one](#storage-and-scanner-settings).
+- **Room on the nodes for SBOM Jobs.** By default, up to four Jobs run at once,
+  each with `12Gi` of temporary storage and a `2Gi` memory limit. See the
+  [ScannerConfig SBOM settings](api/v1/scannerconfig.md#sbom) to adjust them.
 - **Network access** from the scanner pod to its database servers or their
   mirrors, and from SBOM Jobs to the registries named in the scanned pods.
 - **A CNI that enforces NetworkPolicy.** The scanner's policy allows archive
@@ -26,12 +26,8 @@ software bill of materials (SBOM).
 
 ## Choose an engine
 
-Choose one engine; there is no default.
-
-| Engine | Default database sources | Mirror flags |
-| --- | --- | --- |
-| Grype | Anchore's vulnerability database, listed at `https://grype.anchore.io/databases/v6/latest.json` | `--database-url` |
-| Trivy | Vulnerability database `trivy-db:2` and Java archive index `trivy-java-db:1`, each from `mirror.gcr.io/aquasec` first, then `ghcr.io/aquasecurity` | `--database-repository`, `--java-database-repository` |
+Choose Grype or Trivy. For database sources and mirror settings, see
+[ScannerConfig](api/v1/scannerconfig.md#database).
 
 Each release publishes an OCI artifact with two complete installs,
 `grype/install.yaml` and `trivy/install.yaml`, with the controller and engine
@@ -96,6 +92,9 @@ mkdir -p flux-scanner
 flux pull artifact oci://ghcr.io/controlplaneio-fluxcd/flux-scanner-manifests:$VERSION --output ./flux-scanner
 kubectl apply -f ./flux-scanner/grype/install.yaml
 ```
+
+The first apply ends with `no matches for kind "ScannerConfig"`, because the CRD
+it has just created is not ready yet. Run the same `kubectl apply` again.
 
 ## Run a first scan
 
@@ -170,16 +169,14 @@ Start with `scan-result/index.csv` to see the images, workloads and counts. The
 
 ## Configure
 
-### Storage class and flags
+### Storage and scanner settings
 
-Set the storage class and container flags with `spec.patches` on the Flux
-Kustomization, or edit the engine's `install.yaml` before applying it without
-Flux. SBOM Job flags go on `manager`; database mirror and scan concurrency
-flags go on `scanner`.
+Use `spec.patches` on the Flux Kustomization to set fields on
+[`ScannerConfig/flux-scanner`](api/v1/scannerconfig.md). Changes apply without a
+restart. Without Flux, edit the object in `install.yaml` and apply the file again.
 
-This example selects the `fast-ssd` StorageClass and runs up to two scans at
-once. Set the storage class before the first install: Kubernetes does not
-allow changing it on an existing claim.
+This example runs up to two scans at once and selects the `fast-ssd` StorageClass.
+Set the class before installation; Kubernetes cannot change it on an existing claim.
 
 ```yaml
 spec:
@@ -189,11 +186,15 @@ spec:
         - op: add
           path: /spec/storageClassName
           value: fast-ssd
-    - target: {kind: Deployment, name: flux-scanner}
+    - target: {kind: ScannerConfig, name: flux-scanner}
       patch: |
-        - op: add
-          path: /spec/template/spec/containers/1/args/-
-          value: --scan-concurrency=2
+        apiVersion: fluxcd.controlplane.io/v1
+        kind: ScannerConfig
+        metadata:
+          name: flux-scanner
+        spec:
+          scan:
+            concurrency: 2
 ```
 
 ### Dedicated or tainted nodes
@@ -229,9 +230,8 @@ for the Jobs described in [Prerequisites](#prerequisites).
 
 ### Private registries
 
-SBOM Jobs mount the pull secrets named by the `flux-scanner-sbom` service
-account in `flux-system`; the controller never reads a Secret. Create the
-Secret in `flux-system` and add this patch to the Kustomization:
+Create the pull secret in `flux-system` and add it to the `flux-scanner-sbom`
+service account. Each SBOM Job mounts it:
 
 ```yaml
 spec:
@@ -253,11 +253,12 @@ replaces the list:
 kubectl -n flux-system patch serviceaccount flux-scanner-sbom --type=merge -p '{"imagePullSecrets":[{"name":"registry-auth"}]}'
 ```
 
-With `--provider` set to `aws`, `azure` or `gcp` on `manager` (default:
-`generic`), SBOM Jobs try their workload identity first for that provider's
-registries. The identity is the one bound to the `flux-scanner-sbom` service
-account, which needs the annotation of your cloud for it; add it with a
-patch like the one above.
+For cloud registries, set `spec.registry.provider` on the ScannerConfig to
+`aws`, `azure` or `gcp`. Add your cloud's workload identity annotation to
+`flux-scanner-sbom`. Jobs try that identity first for the provider's registries.
+
+For registries with a private CA, a client certificate or behind a proxy, see the
+[registry settings](api/v1/scannerconfig.md#registry).
 
 ## Verify the release
 
@@ -293,10 +294,11 @@ this also deletes the claim. The `flux-system` namespace remains.
 
 ## Known limits
 
-- Mirrors for both Trivy databases must allow anonymous pulls.
+- Mirrors of the Trivy databases cannot ask for a username and password. A
+  [client certificate](api/v1/scannerconfig.md#certificate-secret) is supported.
 - An image fails with `ImageTooLarge` if four times the registry size of its
-  config and layers exceeds the Job's temp limit. Raise `--sbom-temp-limit` on
-  `manager`.
+  config and layers exceeds the Job's temp limit. Raise `spec.sbom.job.tempLimit`
+  on the ScannerConfig.
 - SBOM uploads are unauthenticated. Flux's default policies let other pods in
   `flux-system` reach the upload port; the
   [endpoint](api/v1/vulnerabilityscan.md#images-whose-scan-failed)

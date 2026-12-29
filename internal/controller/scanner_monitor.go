@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -39,15 +40,8 @@ const (
 	scannerTimeout = 30 * time.Second
 )
 
-// ScannerMonitor reads the status of the scanner, more often until ready, and
-// remembers it: the engine, its SBOM revision, whether it can scan and the
-// builds of its databases. The reconciler reads the status from it, and
-// every VulnerabilityScan is reconciled when what it remembers changes in
-// what a scan round depends on: see scannerState.
-//
-// It is a runnable of the manager that needs leader election: only the
-// replica that reconciles asks the scanner. Its methods can be called from
-// several goroutines.
+// ScannerMonitor polls the scanner on the leader and notifies the two
+// controllers independently when the state they use changes.
 type ScannerMonitor struct {
 	// Scanner is the client of the API of the scanner.
 	Scanner *scannerclient.Client
@@ -64,31 +58,32 @@ type ScannerMonitor struct {
 	err    error
 	state  scannerState
 
-	// firstAnswer is closed when the scanner first answers, even if it
-	// cannot scan yet. Under mu, startupDeadline is cleared at that point;
-	// waiting says the last read failed within the initial startup period.
-	firstAnswer     chan struct{}
+	// A successful PUT can be newer than the last poll. Compare its digest
+	// on the next poll even if the scanner restarted between the two reads.
+	configDigest string
+
+	// The retention endpoint takes its first list only after configuration.
+	firstConfigured chan struct{}
+	configuredOnce  sync.Once
 	startupDeadline time.Time
 	waiting         bool
 
 	// changes gets an event when the state changes. It holds one event:
 	// an event that is not read yet stands for every change since.
-	changes chan event.TypedGenericEvent[struct{}]
+	changes       chan event.TypedGenericEvent[struct{}]
+	configChanges chan event.TypedGenericEvent[struct{}]
 }
 
-// scannerState is what a scan round depends on of the status of the
-// scanner. A change of any of it reconciles every VulnerabilityScan:
-// whether the scanner answers and can scan, the engine and its SBOM
-// revision, which decide the SBOMs that are due, and the builds of the
-// databases, which decide the findings.
+// scannerState holds the fields of a poll whose changes reconcile every VulnerabilityScan.
 type scannerState struct {
-	known     bool
-	ready     bool
-	engine    string
-	version   string
-	revision  int
-	database  string
-	javaIndex string
+	known      bool
+	configured bool
+	ready      bool
+	engine     string
+	version    string
+	revision   int
+	database   string
+	javaIndex  string
 }
 
 // NewScannerMonitor returns a monitor of the scanner behind the client.
@@ -99,9 +94,10 @@ func NewScannerMonitor(scannerClient *scannerclient.Client, interval time.Durati
 		Interval:        interval,
 		now:             time.Now,
 		after:           time.After,
-		firstAnswer:     make(chan struct{}),
+		firstConfigured: make(chan struct{}),
 		startupDeadline: time.Now().Add(scannerStartupPeriod),
 		changes:         make(chan event.TypedGenericEvent[struct{}], 1),
+		configChanges:   make(chan event.TypedGenericEvent[struct{}], 1),
 	}
 }
 
@@ -132,11 +128,7 @@ func (m *ScannerMonitor) NeedLeaderElection() bool {
 	return true
 }
 
-// Poll reads the status of the scanner once and remembers it. A scanner
-// that does not answer is remembered as such, with the error. When the
-// state of the scanner changed since the last read, an event is put on
-// the channel of Changes. A missing first answer is logged at info until
-// the startup period ends, then once at error even if the state is unchanged.
+// Poll remembers the latest status or read error and signals changes to each controller.
 func (m *ScannerMonitor) Poll(ctx context.Context) {
 	log := ctrl.LoggerFrom(ctx).WithName("scanner-monitor")
 
@@ -149,7 +141,12 @@ func (m *ScannerMonitor) Poll(ctx context.Context) {
 	}
 
 	state := scannerState{known: true}
+	digest := ""
 	if err == nil {
+		state.configured = status.Configured
+		if status.Configured {
+			digest = status.ConfigDigest
+		}
 		state.ready = status.Ready
 		state.engine = status.Engine
 		state.version = status.EngineVersion
@@ -162,9 +159,13 @@ func (m *ScannerMonitor) Poll(ctx context.Context) {
 
 	m.mu.Lock()
 	changed := state != m.state
+	configChanged := !m.state.known || digest != m.configDigest || scannerConfigChanged(m.status, status)
+	m.configDigest = digest
 	if err == nil && !m.startupDeadline.IsZero() {
-		close(m.firstAnswer)
 		m.startupDeadline = time.Time{}
+	}
+	if err == nil && status.Configured {
+		m.configuredOnce.Do(func() { close(m.firstConfigured) })
 	}
 	waiting := err != nil && m.now().Before(m.startupDeadline)
 	report := changed || waiting != m.waiting
@@ -172,6 +173,12 @@ func (m *ScannerMonitor) Poll(ctx context.Context) {
 	m.status, m.err, m.state = status, err, state
 	m.mu.Unlock()
 
+	if configChanged {
+		select {
+		case m.configChanges <- event.TypedGenericEvent[struct{}]{}:
+		default:
+		}
+	}
 	if !report {
 		return
 	}
@@ -185,6 +192,7 @@ func (m *ScannerMonitor) Poll(ctx context.Context) {
 			"engine", state.engine,
 			"engineVersion", state.version,
 			"sbomRevision", state.revision,
+			"configured", state.configured,
 			"ready", state.ready,
 			"database", state.database,
 			"javaIndex", state.javaIndex)
@@ -196,6 +204,49 @@ func (m *ScannerMonitor) Poll(ctx context.Context) {
 	case m.changes <- event.TypedGenericEvent[struct{}]{}:
 	default:
 	}
+}
+
+// scannerConfigChanged compares the fields that can change ScannerConfig's status or settings.
+func scannerConfigChanged(old, next *scanner.Status) bool {
+	if old == nil || next == nil {
+		return old != next
+	}
+	databaseChanged := func(a, b *scanner.DatabaseStatus) bool {
+		if a == nil || b == nil {
+			return a != b
+		}
+		return a.Downloaded != b.Downloaded || a.Build != b.Build || a.Error != b.Error || a.TooOld != b.TooOld ||
+			!ptr.Deref(a.Built, time.Time{}).Equal(ptr.Deref(b.Built, time.Time{}))
+	}
+	return old.Configured != next.Configured || old.ConfigDigest != next.ConfigDigest ||
+		old.Engine != next.Engine || old.EngineVersion != next.EngineVersion || old.Ready != next.Ready ||
+		old.Volume.Full != next.Volume.Full || databaseChanged(&old.Database, &next.Database) ||
+		databaseChanged(old.JavaIndex, next.JavaIndex)
+}
+
+// ConfigChanges signals changes that concern the singleton ScannerConfig.
+func (m *ScannerMonitor) ConfigChanges() <-chan event.TypedGenericEvent[struct{}] {
+	return m.configChanges
+}
+
+// configStatus returns the last status, the digest from the latest poll or PUT, and whether a poll has finished.
+func (m *ScannerMonitor) configStatus() (*scanner.Status, string, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.status, m.configDigest, m.state.known
+}
+
+// putConfig sends settings and remembers the acknowledgement until the next poll.
+func (m *ScannerMonitor) putConfig(ctx context.Context, config scanner.Config) error {
+	ctx, cancel := context.WithTimeout(ctx, scannerTimeout)
+	defer cancel()
+	if err := m.Scanner.PutConfig(ctx, config); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.configDigest = config.Digest
+	m.mu.Unlock()
+	return nil
 }
 
 // Status returns the status of the scanner as it was last read. The

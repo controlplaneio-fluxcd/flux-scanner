@@ -309,7 +309,7 @@ func TestSBOMJobs_CacheBehind(t *testing.T) {
 
 	tc := newTestController(t)
 	jobs := tc.Jobs
-	jobs.Options.MaxJobs = 2
+	jobs.options.MaxJobs = 2
 	cache := &staleCache{Client: testClient}
 	jobs.Client = cache
 	images := newTestImages(4)
@@ -460,7 +460,7 @@ func TestSBOMJobs_Failures(t *testing.T) {
 
 	tc := newTestController(t)
 	jobs := tc.Jobs
-	jobs.Options.MaxJobs = len(tests)
+	jobs.options.MaxJobs = len(tests)
 	images := newTestImages(len(tests))
 
 	for i, tt := range tests {
@@ -505,10 +505,7 @@ func TestSBOMJobs_RetryDelays(t *testing.T) {
 	jobs := tc.Jobs
 	image := newTestImages(1)[0]
 
-	// fail plays a Job of the image that fails, and returns what the
-	// image is told when it asks again.
 	fail := func() sbomState {
-		g.Expect(request(ctx, g, jobs, image)).To(Equal(sbomState{}))
 		playJob(ctx, g, getSBOMJob(ctx, g, tc.namespace, image.key), "exit-code",
 			exitWith(g, scanner.ExitRegistryError, "registry.example.com: 503 Service Unavailable"))
 		g.Expect(jobs.Sync(ctx)).To(Succeed())
@@ -517,6 +514,7 @@ func TestSBOMJobs_RetryDelays(t *testing.T) {
 	}
 
 	for _, delay := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute} {
+		g.Expect(request(ctx, g, jobs, image)).To(Equal(sbomState{}))
 		state := fail()
 		g.Expect(state.Failure).To(Equal(&imageFailure{
 			Reason:  "RegistryError",
@@ -532,8 +530,17 @@ func TestSBOMJobs_RetryDelays(t *testing.T) {
 		tc.clock.Advance(time.Second)
 	}
 
-	// The image is scanned: its next failure starts with the first delay.
+	g.Expect(request(ctx, g, jobs, image)).To(Equal(sbomState{}))
+	settings := jobs.currentOptions().sbomJobSettings
+	settings.Provider = scanner.ProviderAWS
+	g.Expect(jobs.configure(ctx, settings)).To(Succeed())
+	g.Expect(fail().RetryAfter).To(Equal(minRetryDelay))
+	tc.clock.Advance(minRetryDelay)
+	g.Expect(request(ctx, g, jobs, image)).To(Equal(sbomState{}))
+	g.Expect(fail().RetryAfter).To(Equal(16 * time.Minute))
+
 	jobs.Scanned(image.key)
+	g.Expect(request(ctx, g, jobs, image)).To(Equal(sbomState{}))
 	g.Expect(fail().RetryAfter).To(Equal(time.Minute))
 }
 
@@ -575,7 +582,7 @@ func TestSBOMJobs_Adoption(t *testing.T) {
 
 	// Neither a Job missing its annotations nor one with the wrong name
 	// takes a place, even though both have the labels of an SBOM Job.
-	other := newSBOMJob(tc.Jobs.Options, images[7].key, images[7].reference, testScannerImage, nil)
+	other := newSBOMJob(tc.Jobs.options, images[7].key, images[7].reference, testScannerImage, nil)
 	unannotated := other.DeepCopy()
 	unannotated.Annotations = nil
 	g.Expect(testClient.Create(ctx, unannotated)).To(Succeed())
@@ -584,7 +591,7 @@ func TestSBOMJobs_Adoption(t *testing.T) {
 
 	// The second controller knows nothing.
 	cache := &staleCache{Client: testClient, pods: &corev1.PodList{}}
-	jobs := NewSBOMJobs(cache, testClient, tc.scanner.Client, tc.ScannerMonitor, tc.Jobs.Options)
+	jobs := NewSBOMJobs(cache, testClient, tc.scanner.Client, tc.ScannerMonitor, tc.Jobs.options)
 	jobs.now = tc.clock.Now
 	jobs.SetImages(obj, requestsOf(images...))
 	g.Expect(jobs.Sync(ctx)).To(Succeed())
@@ -628,9 +635,9 @@ func TestSBOMJobs_RestartUnscheduled(t *testing.T) {
 			ctx, g := t.Context(), NewWithT(t)
 			tc := newTestController(t)
 			jobs := tc.Jobs
-			jobs.Options.MaxJobs = 1
+			jobs.options.MaxJobs = 1
 			image := newTestImages(1)[0]
-			old := newSBOMJob(jobs.Options, image.key, image.reference, testScannerImage, nil)
+			old := newSBOMJob(jobs.options, image.key, image.reference, testScannerImage, nil)
 			g.Expect(testClient.Create(ctx, old)).To(Succeed())
 			var pod *corev1.Pod
 			if name == "pod without a node" {
@@ -648,7 +655,7 @@ func TestSBOMJobs_RestartUnscheduled(t *testing.T) {
 				},
 			}
 			g.Expect(testClient.Create(ctx, controllerPod)).To(Succeed())
-			jobs.Options.PodName = controllerPod.Name
+			jobs.options.PodName = controllerPod.Name
 			c, err := client.NewWithWatch(testEnv.Config, client.Options{Scheme: tc.Scheme})
 			g.Expect(err).NotTo(HaveOccurred())
 			var deletes atomic.Int32
@@ -841,7 +848,7 @@ func TestSBOMJobs_SetImages(t *testing.T) {
 
 	tc := newTestController(t)
 	jobs := tc.Jobs
-	jobs.Options.MaxJobs = 1
+	jobs.options.MaxJobs = 1
 	images := newTestImages(3)
 	apps := types.NamespacedName{Namespace: "apps", Name: fluxcdv1.VulnerabilityScanName}
 	infra := types.NamespacedName{Namespace: "infra", Name: fluxcdv1.VulnerabilityScanName}
@@ -1004,7 +1011,7 @@ func TestSBOMJobs_PlaceHeld(t *testing.T) {
 
 			tc := newTestController(t)
 			jobs := tc.Jobs
-			jobs.Options.MaxJobs = 1
+			jobs.options.MaxJobs = 1
 			images := newTestImages(2)
 			obj := types.NamespacedName{Namespace: "apps", Name: fluxcdv1.VulnerabilityScanName}
 			jobs.SetImages(obj, requestsOf(images...))
@@ -1050,13 +1057,13 @@ func TestSBOMJobs_JobExists(t *testing.T) {
 
 	tc := newTestController(t)
 	jobs := tc.Jobs
-	jobs.Options.MaxJobs = 1
+	jobs.options.MaxJobs = 1
 	images := newTestImages(3)
 
 	// Something else made a Job with the name of the Job of the first
 	// image. It does not have the labels of an SBOM Job, so the
 	// controller does not see it.
-	foreign := newSBOMJob(jobs.Options, images[0].key, images[0].reference, testScannerImage, nil)
+	foreign := newSBOMJob(jobs.options, images[0].key, images[0].reference, testScannerImage, nil)
 	foreign.Labels = map[string]string{"app.kubernetes.io/name": "something-else"}
 	foreign.Spec.Template.Labels = maps.Clone(foreign.Labels)
 	g.Expect(testClient.Create(ctx, foreign)).To(Succeed())
@@ -1398,9 +1405,9 @@ func TestSBOMJobs_ScannerImage(t *testing.T) {
 	const repository = "ghcr.io/controlplaneio-fluxcd/flux-scanner-fake"
 	tc := newTestController(t)
 	jobs := tc.Jobs
-	jobs.Options.ScannerImage = ""
-	jobs.Options.PodName = "flux-scanner-6d5f7c9b8-x7k2p"
-	g.Expect(jobs.Options.Validate()).To(Succeed())
+	jobs.options.ScannerImage = ""
+	jobs.options.PodName = "flux-scanner-6d5f7c9b8-x7k2p"
+	g.Expect(jobs.options.Validate()).To(Succeed())
 	images := newTestImages(3)
 
 	// The pod of the controller is not there, as when its name is wrong:
@@ -1411,7 +1418,7 @@ func TestSBOMJobs_ScannerImage(t *testing.T) {
 
 	// The scanner container has not started.
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: tc.namespace, Name: jobs.Options.PodName},
+		ObjectMeta: metav1.ObjectMeta{Namespace: tc.namespace, Name: jobs.options.PodName},
 		Spec: corev1.PodSpec{
 			Tolerations: []corev1.Toleration{{
 				Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "scanner", Effect: corev1.TaintEffectNoSchedule,
@@ -1457,7 +1464,7 @@ func TestSBOMJobs_ScannerImage(t *testing.T) {
 
 	// The image of the settings is used as it is written, and the pull
 	// policy is left to Kubernetes.
-	jobs.Options.ScannerImage = repository + ":latest"
+	jobs.options.ScannerImage = repository + ":latest"
 	g.Expect(request(ctx, g, jobs, images[2])).To(Equal(sbomState{}))
 	jobPod = getSBOMJob(ctx, g, tc.namespace, images[2].key).Spec.Template.Spec
 	g.Expect(jobPod.Containers[0].Image).To(Equal(repository + ":latest"))
@@ -1476,7 +1483,7 @@ func TestSBOMJobs_Retry(t *testing.T) {
 
 	tc := newTestController(t)
 	jobs := tc.Jobs
-	jobs.Options.MaxJobs = 8
+	jobs.options.MaxJobs = 8
 	images := newTestImages(5)
 	flaky, killed, pulled, uploaded, elsewhere := images[0], images[1], images[2], images[3], images[4]
 	mirror := testImage{
@@ -1582,7 +1589,7 @@ func TestSBOMJobs_JobExists_Own(t *testing.T) {
 
 	tc := newTestController(t)
 	jobs := tc.Jobs
-	jobs.Options.MaxJobs = 1
+	jobs.options.MaxJobs = 1
 	cache := &staleCache{Client: testClient}
 	jobs.Client = cache
 	images := newTestImages(3)
@@ -1590,7 +1597,7 @@ func TestSBOMJobs_JobExists_Own(t *testing.T) {
 
 	// The cache shows no Job, and the Job of the first image exists.
 	cache.holdJobs(ctx, g, tc.namespace)
-	own := newSBOMJob(jobs.Options, images[0].key, images[0].reference, testScannerImage, nil)
+	own := newSBOMJob(jobs.options, images[0].key, images[0].reference, testScannerImage, nil)
 	g.Expect(testClient.Create(ctx, own)).To(Succeed())
 	pod := testJobPod(own)
 	pod.Spec.NodeName = "scanner-node"
@@ -1625,7 +1632,7 @@ func TestSBOMJobs_JobExists_Own(t *testing.T) {
 	// A Job of the controller that is being deleted is not the Job of
 	// the image: the image is failed until the Job is gone. Nothing
 	// removes the pods of a Job in the tests, so the Job stays.
-	deleting := newSBOMJob(jobs.Options, images[2].key, images[2].reference, testScannerImage, nil)
+	deleting := newSBOMJob(jobs.options, images[2].key, images[2].reference, testScannerImage, nil)
 	g.Expect(testClient.Create(ctx, deleting)).To(Succeed())
 	g.Expect(testClient.Delete(ctx, deleting, client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
 	g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(deleting), deleting)).To(Succeed())

@@ -39,11 +39,8 @@ type candidate struct {
 	authenticator authn.Authenticator
 }
 
-// cloudCredentials returns the credentials that a cloud provider gives
-// the identity of the pod for a repository, through the Flux libraries.
-// It returns nil when the repository is not in a registry of the
-// provider, such as a public image in a cluster on that cloud. The cloud
-// is asked when the credentials are first used.
+// cloudCredentials gets credentials from the pod's cloud identity when first
+// used. It returns nil for registries outside the provider.
 func cloudCredentials(ctx context.Context, provider, repository string) (authn.Authenticator, error) {
 	registry, err := authutils.ProviderByName[auth.ArtifactRegistryCredentialsProvider](provider)
 	if err != nil {
@@ -65,7 +62,8 @@ func (c *command) credentials(ctx context.Context, opts options) ([]candidate, e
 	if opts.provider != scanner.ProviderGeneric {
 		authenticator, err := c.cloudCredentials(ctx, opts.provider, repository.Name())
 		if err != nil {
-			return nil, failf(scanner.ExitCredentials, "failed to get the registry credentials of %s: %w", opts.provider, err)
+			return nil, failf(scanner.ExitCredentials, "failed to get the registry credentials of %s: %w",
+				opts.provider, err)
 		}
 		if authenticator != nil {
 			candidates = append(candidates, candidate{source: "the identity of " + opts.provider, authenticator: authenticator})
@@ -158,17 +156,19 @@ type manifest struct {
 
 // readManifest reads the manifest of the image with each credential in
 // turn, until the registry accepts one.
-func (c *command) readManifest(ctx context.Context, opts options, candidates []candidate) (*manifest, error) {
+func (c *command) readManifest(ctx context.Context, opts options, candidates []candidate, base *http.Transport) (*manifest, error) {
 	var refused []string
 	for _, candidate := range candidates {
 		config, err := authn.Authorization(ctx, candidate.authenticator)
 		if err != nil {
-			return nil, failf(scanner.ExitCredentials, "failed to get the registry credentials from %s: %w", candidate.source, err)
+			return nil, failf(scanner.ExitCredentials, "failed to get the registry credentials from %s: %w",
+				candidate.source, err)
 		}
 		c.keepSecret(*config)
 		options := append([]remote.Option{
 			remote.WithContext(ctx),
 			remote.WithUserAgent(c.userAgent),
+			remote.WithTransport(RegistryTransport{Base: base}),
 			remote.WithAuth(authn.FromConfig(*config)),
 		}, c.remoteOptions...)
 
@@ -340,14 +340,20 @@ func registryExitCode(status int) scanner.ExitCode {
 	}
 }
 
-// RegistryTransport uses go-containerregistry's default transport and marks
-// errors reading response bodies so the command can tell them from errors
-// unpacking the bytes of an image.
-type RegistryTransport struct{}
+// RegistryTransport marks errors reading response bodies so the command
+// can tell them from errors unpacking an image.
+type RegistryTransport struct {
+	// Base is the registry transport. When nil, go-containerregistry's default is used.
+	Base *http.Transport
+}
 
 // RoundTrip wraps the body of a registry response for the life of the request.
-func (RegistryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := remote.DefaultTransport.RoundTrip(req)
+func (t RegistryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := remote.DefaultTransport
+	if t.Base != nil {
+		base = t.Base
+	}
+	resp, err := base.RoundTrip(req)
 	if err == nil {
 		resp.Body = registryBody{ReadCloser: resp.Body, ctx: req.Context()}
 	}
@@ -378,7 +384,6 @@ func (e *registryReadError) Unwrap() error { return e.error }
 // layerFailure classifies only errors attributable to a registry request;
 // a missing blob after a successful manifest read is retryable.
 // In particular a syscall.Errno implements net.Error even for a full disk.
-// Grype's stereoscope uses its own transport, so it cannot mark body read errors.
 func layerFailure(err error) error {
 	status := statusCode(err)
 	var dns *net.DNSError
