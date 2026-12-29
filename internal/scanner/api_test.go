@@ -233,13 +233,6 @@ func TestExitCode_Reason(t *testing.T) {
 	}{
 		0:  {ExitOK, "Uploaded"},
 		10: {ExitUsage, "Usage"},
-		11: {ExitCredentials, "Credentials"},
-		12: {ExitRegistryUnauthorized, "RegistryUnauthorized"},
-		13: {ExitImageNotFound, "ImageNotFound"},
-		14: {ExitRegistryRateLimited, "RegistryRateLimited"},
-		15: {ExitRegistryError, "RegistryError"},
-		16: {ExitNoSuchPlatform, "NoSuchPlatform"},
-		17: {ExitImageTooLarge, "ImageTooLarge"},
 		18: {ExitSBOMFailed, "SBOMFailed"},
 		19: {ExitJavaLookupFailed, "JavaLookupFailed"},
 		20: {ExitUploadRefused, "UploadRefused"},
@@ -247,6 +240,8 @@ func TestExitCode_Reason(t *testing.T) {
 		22: {ExitDeadlineExceeded, "DeadlineExceeded"},
 		23: {ExitTerminated, "Terminated"},
 		24: {ExitInternal, "Internal"},
+		25: {ExitImageNotMounted, "ImageNotMounted"},
+		26: {ExitImageNotReadable, "ImageNotReadable"},
 	}
 	for number, tt := range codes {
 		if tt.reason == "" {
@@ -258,10 +253,10 @@ func TestExitCode_Reason(t *testing.T) {
 	}
 
 	message, err := json.Marshal(TerminationMessage{
-		Code:    ExitImageTooLarge,
-		Reason:  ExitImageTooLarge.Reason(),
-		Message: "the image is too large",
+		Code:    ExitImageNotMounted,
+		Reason:  ExitImageNotMounted.Reason(),
+		Message: "the image directory is missing",
 	})
 	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(string(message)).To(Equal(`{"code":17,"reason":"ImageTooLarge","message":"the image is too large"}`))
+	g.Expect(string(message)).To(Equal(`{"code":25,"reason":"ImageNotMounted","message":"the image directory is missing"}`))
 }

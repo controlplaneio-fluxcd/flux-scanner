@@ -217,7 +217,7 @@ func TestScannerConfigReconciler_InvalidAndRestart(t *testing.T) {
 	accepted := s.last.Digest
 	s.ScannerMonitor.Poll(ctx)
 	s.obj.Spec.Database = &fluxcdv1.DatabaseConfig{Grype: &fluxcdv1.GrypeDatabaseConfig{}}
-	s.obj.Spec.Registry = &fluxcdv1.RegistryConfig{Provider: "aws"}
+	s.obj.Spec.SBOM = &fluxcdv1.SBOMConfig{Job: &fluxcdv1.SBOMJobConfig{TempLimit: new(resource.MustParse("3Gi"))}}
 	s.obj.Annotations[meta.ReconcileRequestAnnotation] = "pending"
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
 	expectInvalid := func() {
@@ -231,7 +231,7 @@ func TestScannerConfigReconciler_InvalidAndRestart(t *testing.T) {
 		g.Expect(conditions.GetReason(s.obj, meta.ReadyCondition)).To(Equal(fluxcdv1.InvalidSpecReason))
 		g.Expect(conditions.Has(s.obj, meta.ReconcilingCondition)).To(BeFalse())
 		g.Expect(s.obj.Status.LastHandledReconcileAt).To(Equal("accepted"))
-		g.Expect(tc.Jobs.options.Provider).To(Equal("generic"))
+		g.Expect(tc.Jobs.options.TempLimit.String()).To(Equal("1Gi"))
 		g.Expect(tc.scanner.Client.Status(ctx)).To(HaveField("ConfigDigest", accepted))
 	}
 	expectInvalid()
@@ -411,10 +411,6 @@ func TestScannerConfigReconciler_LiveJobs(t *testing.T) {
 		MemoryLimit: new(resource.MustParse("4Gi")), TempLimit: new(resource.MustParse("24Gi")),
 		Timeout: &metav1.Duration{Duration: 20 * time.Minute},
 	}
-	s.obj.Spec.Registry = &fluxcdv1.RegistryConfig{
-		Provider: "azure", CertSecretRef: &meta.LocalObjectReference{Name: "private-ca"},
-		ProxySecretRef: &meta.LocalObjectReference{Name: "egress"},
-	}
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
 	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", 10*time.Minute))
 	g.Expect(jobImages(ctx, g, s.Namespace)).To(ConsistOf(references(images[1:]...)))
@@ -424,20 +420,14 @@ func TestScannerConfigReconciler_LiveJobs(t *testing.T) {
 	g.Expect(s.Jobs.requestsForJobSettings(ctx, struct{}{})).To(ConsistOf(reconcile.Request{NamespacedName: scan}))
 	for _, image := range images[2:] {
 		job := getSBOMJob(ctx, g, s.Namespace, image.key)
-		g.Expect(adoptedJobSettings(job).sameJob(s.Jobs.currentOptions().sbomJobSettings)).To(BeTrue())
+		g.Expect(adoptedJobSettings(job)).To(Equal(sbomJobSettings{
+			MemoryLimit: resource.MustParse("4Gi"), TempLimit: resource.MustParse("24Gi"),
+			Deadline: 20 * time.Minute,
+		}))
 		pod := job.Spec.Template.Spec
-		g.Expect(pod.Volumes).To(HaveLen(3))
 		g.Expect(pod.Volumes[0].EmptyDir.SizeLimit.String()).To(Equal("24Gi"))
 		g.Expect(pod.ActiveDeadlineSeconds).To(HaveValue(Equal(int64(1200))))
-		c := pod.Containers[0]
-		g.Expect(c.Args).To(ContainElements("--provider=azure", "--registry-cert-dir=/registry-cert", "--registry-proxy-dir=/registry-proxy"))
-		g.Expect(c.Resources.Limits.Memory().String()).To(Equal("4Gi"))
-		for i, name := range []string{"private-ca", "egress"} {
-			volume := pod.Volumes[i+1]
-			g.Expect(volume.Secret.SecretName).To(Equal(name))
-			g.Expect(volume.Secret.Optional).To(HaveValue(BeTrue()))
-			g.Expect(c.VolumeMounts).To(ContainElement(corev1.VolumeMount{Name: volume.Name, ReadOnly: true, MountPath: "/" + volume.Name}))
-		}
+		g.Expect(pod.Containers[0].Resources.Limits.Memory().String()).To(Equal("4Gi"))
 	}
 	playJob(ctx, g, running, "oom")
 	g.Expect(s.Jobs.Sync(ctx)).To(Succeed())

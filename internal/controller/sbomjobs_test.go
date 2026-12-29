@@ -40,7 +40,7 @@ var testPlatform = scanner.Platform{OS: "linux", Arch: "arm64"}
 
 // testImage is an image that the tests of the SBOM Jobs ask an SBOM for.
 type testImage struct {
-	// reference is the image as a Job pulls it.
+	// reference is the image mounted by the Job.
 	reference string
 
 	// key is its key on linux/arm64.
@@ -182,6 +182,19 @@ func exitWith(g *WithT, code scanner.ExitCode, message string) func(status *core
 		terminated.ExitCode = int32(code)
 		terminated.Message = terminationMessage(g, code, message)
 	}
+}
+
+// failImagePull records a node pull failure for a Job and releases it for retry.
+func failImagePull(ctx context.Context, g *WithT, tc *testController, image testImage) {
+	job := getSBOMJob(ctx, g, tc.namespace, image.key)
+	g.Expect(job.Annotations[ImageAnnotation]).To(Equal(image.reference))
+	jobs := tc.Jobs
+	jobs.mu.Lock()
+	jobs.record(ctx, job.Name, jobs.jobs[job.Name], image.key, image.reference,
+		newImageFailure(ReasonImagePullFailed, "pull failed for %s", image.reference))
+	jobs.mu.Unlock()
+	g.Expect(jobs.delete(ctx, job)).To(Succeed())
+	g.Expect(jobs.Sync(ctx)).To(Succeed())
 }
 
 // staleCache is a client whose lists of the Jobs and of the pods can be
@@ -392,11 +405,10 @@ func TestSBOMJobs_PodBehind(t *testing.T) {
 	state := request(ctx, g, jobs, images[0])
 	g.Expect(state.Failure.Reason).To(Equal(ReasonOutOfMemory))
 
-	// A pod that the cache does not show is not taken as gone: the image
-	// does not fit, and is not tried again after a minute.
+	// The eviction is visible even while the pod is missing from the cache.
 	state = request(ctx, g, jobs, images[1])
 	g.Expect(state.Failure.Reason).To(Equal(ReasonTempDirFull))
-	g.Expect(state.Failure.Message).To(Equal("SBOM job was evicted because the image does not fit in its temp directory"))
+	g.Expect(state.Failure.Message).To(Equal("SBOM job was evicted because its temp directory is full"))
 	g.Expect(state.RetryAfter).To(Equal(time.Hour))
 
 	// A pod that the API server does not have is gone.
@@ -432,11 +444,11 @@ func TestSBOMJobs_Failures(t *testing.T) {
 		{
 			fixture: "exit-code",
 			change: func(g *WithT) func(status *corev1.PodStatus) {
-				return exitWith(g, scanner.ExitRegistryUnauthorized, "registry refused the credentials: 401 Unauthorized")
+				return exitWith(g, scanner.ExitImageNotReadable, "open /image/lib/apk/db/installed: permission denied")
 			},
-			wantReason: "RegistryUnauthorized",
-			wantDetail: "registry refused the credentials: 401 Unauthorized",
-			wantDelay:  time.Minute,
+			wantReason: "ImageNotReadable",
+			wantDetail: "open /image/lib/apk/db/installed: permission denied",
+			wantDelay:  time.Hour,
 		},
 		{
 			fixture:    "job-deadline",
@@ -506,9 +518,7 @@ func TestSBOMJobs_RetryDelays(t *testing.T) {
 	image := newTestImages(1)[0]
 
 	fail := func() sbomState {
-		playJob(ctx, g, getSBOMJob(ctx, g, tc.namespace, image.key), "exit-code",
-			exitWith(g, scanner.ExitRegistryError, "registry.example.com: 503 Service Unavailable"))
-		g.Expect(jobs.Sync(ctx)).To(Succeed())
+		failImagePull(ctx, g, tc, image)
 		g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
 		return request(ctx, g, jobs, image)
 	}
@@ -517,9 +527,9 @@ func TestSBOMJobs_RetryDelays(t *testing.T) {
 		g.Expect(request(ctx, g, jobs, image)).To(Equal(sbomState{}))
 		state := fail()
 		g.Expect(state.Failure).To(Equal(&imageFailure{
-			Reason:  "RegistryError",
-			Message: "registry could not be reached or answered with an error",
-			Detail:  "registry.example.com: 503 Service Unavailable",
+			Reason:  ReasonImagePullFailed,
+			Message: "node could not pull the image",
+			Detail:  "pull failed for " + image.reference,
 		}))
 		g.Expect(state.RetryAfter).To(Equal(delay))
 
@@ -532,7 +542,7 @@ func TestSBOMJobs_RetryDelays(t *testing.T) {
 
 	g.Expect(request(ctx, g, jobs, image)).To(Equal(sbomState{}))
 	settings := jobs.currentOptions().sbomJobSettings
-	settings.Provider = scanner.ProviderAWS
+	settings.Deadline += time.Minute
 	g.Expect(jobs.configure(ctx, settings)).To(Succeed())
 	g.Expect(fail().RetryAfter).To(Equal(minRetryDelay))
 	tc.clock.Advance(minRetryDelay)
@@ -582,7 +592,7 @@ func TestSBOMJobs_Adoption(t *testing.T) {
 
 	// Neither a Job missing its annotations nor one with the wrong name
 	// takes a place, even though both have the labels of an SBOM Job.
-	other := newSBOMJob(tc.Jobs.options, images[7].key, images[7].reference, testScannerImage, nil)
+	other := newSBOMJob(tc.Jobs.options, images[7].key, images[7].reference, testScannerImage)
 	unannotated := other.DeepCopy()
 	unannotated.Annotations = nil
 	g.Expect(testClient.Create(ctx, unannotated)).To(Succeed())
@@ -637,7 +647,7 @@ func TestSBOMJobs_RestartUnscheduled(t *testing.T) {
 			jobs := tc.Jobs
 			jobs.options.MaxJobs = 1
 			image := newTestImages(1)[0]
-			old := newSBOMJob(jobs.options, image.key, image.reference, testScannerImage, nil)
+			old := newSBOMJob(jobs.options, image.key, image.reference, testScannerImage)
 			g.Expect(testClient.Create(ctx, old)).To(Succeed())
 			var pod *corev1.Pod
 			if name == "pod without a node" {
@@ -919,47 +929,6 @@ func TestSBOMJobs_ScannerNotReady(t *testing.T) {
 	g.Expect(jobImages(ctx, g, tc.namespace)).To(ConsistOf(references(images...)))
 }
 
-// A Job mounts the image pull secrets of its service account, which is
-// read when the Job is created. Without the service account no Job is
-// created, and the image keeps its place.
-func TestSBOMJobs_PullSecrets(t *testing.T) {
-	g := NewWithT(t)
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	tc := newTestController(t)
-	jobs := tc.Jobs
-	images := newTestImages(2)
-
-	account := &corev1.ServiceAccount{}
-	g.Expect(testClient.Get(ctx, client.ObjectKey{Namespace: tc.namespace, Name: SBOMJobName}, account)).To(Succeed())
-	account.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "ghcr-auth"}}
-	g.Expect(testClient.Update(ctx, account)).To(Succeed())
-
-	g.Expect(request(ctx, g, jobs, images[0])).To(Equal(sbomState{}))
-	job := getSBOMJob(ctx, g, tc.namespace, images[0].key)
-	g.Expect(job.Spec.Template.Spec.Volumes).To(ContainElement(corev1.Volume{
-		Name: "pull-secret-0",
-		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName:  "ghcr-auth",
-			Optional:    new(true),
-			DefaultMode: new(corev1.SecretVolumeSourceDefaultMode),
-		}},
-	}))
-	g.Expect(job.Spec.Template.Spec.Containers[0].Args).To(ContainElement("--pull-secrets-dir=/pull-secrets"))
-
-	g.Expect(testClient.Delete(ctx, account)).To(Succeed())
-	_, err := jobs.Request(ctx, images[1].key, images[1].reference)
-	g.Expect(err).To(MatchError(ContainSubstring("failed to get the service account of the SBOM jobs")))
-	g.Expect(jobs.Sync(ctx)).To(MatchError(ContainSubstring("failed to get the service account of the SBOM jobs")))
-	g.Expect(jobImages(ctx, g, tc.namespace)).To(ConsistOf(images[0].reference))
-
-	account = &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: tc.namespace, Name: SBOMJobName}}
-	g.Expect(testClient.Create(ctx, account)).To(Succeed())
-	g.Expect(jobs.Sync(ctx)).To(Succeed())
-	g.Expect(jobImages(ctx, g, tc.namespace)).To(ConsistOf(references(images...)))
-}
-
 // A Job that ended keeps its place until its pod has ended or is gone: a
 // Job fails for its deadline, for a drain or for a node that is lost while
 // its pod still runs, and the next Job would run next to that pod, with its
@@ -1063,7 +1032,7 @@ func TestSBOMJobs_JobExists(t *testing.T) {
 	// Something else made a Job with the name of the Job of the first
 	// image. It does not have the labels of an SBOM Job, so the
 	// controller does not see it.
-	foreign := newSBOMJob(jobs.options, images[0].key, images[0].reference, testScannerImage, nil)
+	foreign := newSBOMJob(jobs.options, images[0].key, images[0].reference, testScannerImage)
 	foreign.Labels = map[string]string{"app.kubernetes.io/name": "something-else"}
 	foreign.Spec.Template.Labels = maps.Clone(foreign.Labels)
 	g.Expect(testClient.Create(ctx, foreign)).To(Succeed())
@@ -1101,11 +1070,8 @@ func TestSBOMJobs_JobExists(t *testing.T) {
 	g.Expect(getSBOMJob(ctx, g, tc.namespace, images[0].key).Labels).To(Equal(sbomJobLabels()))
 }
 
-// An image that runs under two repositories is pulled from the next one
-// when the pull from the first one fails at the registry, and is failed
-// only for the VulnerabilityScan that runs it from the repository that
-// failed. A failure that is not one of a registry is one of the image,
-// wherever it is pulled from.
+// A failed pull delays only the reference the node could not pull.
+// Other failures and successful uploads apply to all references of the image.
 func TestSBOMJobs_References(t *testing.T) {
 	apps := types.NamespacedName{Namespace: "apps", Name: fluxcdv1.VulnerabilityScanName}
 	infra := types.NamespacedName{Namespace: "infra", Name: fluxcdv1.VulnerabilityScanName}
@@ -1123,16 +1089,9 @@ func TestSBOMJobs_References(t *testing.T) {
 		tc.Jobs.SetImages(infra, requestsOf(registry))
 		return tc, mirror, registry
 	}
-	// pulled returns the image that the Job of a key pulls.
-	pulled := func(ctx context.Context, g *WithT, tc *testController, key scanner.ImageKey) string {
+	mounted := func(ctx context.Context, g *WithT, tc *testController, key scanner.ImageKey) string {
 		job := getSBOMJob(ctx, g, tc.namespace, key)
-		g.Expect(job.Spec.Template.Spec.Containers[0].Args).To(ContainElement("--image=" + job.Annotations[ImageAnnotation]))
-		return job.Annotations[ImageAnnotation]
-	}
-	// fail plays a Job of the key whose sbom command ends with a code.
-	fail := func(ctx context.Context, g *WithT, tc *testController, key scanner.ImageKey, code scanner.ExitCode) {
-		playJob(ctx, g, getSBOMJob(ctx, g, tc.namespace, key), "exit-code", exitWith(g, code, "the words of the sbom command"))
-		g.Expect(tc.Jobs.Sync(ctx)).To(Succeed())
+		return job.Spec.Template.Spec.Volumes[1].Image.Reference
 	}
 
 	t.Run("the mirror cannot be reached and the registry can", func(t *testing.T) {
@@ -1144,21 +1103,19 @@ func TestSBOMJobs_References(t *testing.T) {
 		jobs := tc.Jobs
 		g.Expect(jobs.Objects(registry.key)).To(Equal([]types.NamespacedName{apps, infra}))
 
-		// The image has one Job, whoever asks, which pulls from the mirror.
+		// Both scans share the first Job, which mounts the mirror reference.
 		g.Expect(request(ctx, g, jobs, registry)).To(Equal(sbomState{}))
 		g.Expect(request(ctx, g, jobs, mirror)).To(Equal(sbomState{}))
-		g.Expect(pulled(ctx, g, tc, mirror.key)).To(Equal(mirror.reference))
+		g.Expect(mounted(ctx, g, tc, mirror.key)).To(Equal(mirror.reference))
 
-		// The mirror does not answer: the next Job is started at once, and
-		// pulls from the registry.
-		fail(ctx, g, tc, mirror.key, scanner.ExitRegistryError)
-		g.Expect(pulled(ctx, g, tc, registry.key)).To(Equal(registry.reference))
+		failImagePull(ctx, g, tc, mirror)
+		g.Expect(mounted(ctx, g, tc, registry.key)).To(Equal(registry.reference))
 
 		// The image is failed for the namespace of the mirror, and waits
 		// for its SBOM for the other one.
 		state := request(ctx, g, jobs, mirror)
 		g.Expect(state.Failure).ToNot(BeNil())
-		g.Expect(state.Failure.Reason).To(Equal("RegistryError"))
+		g.Expect(state.Failure.Reason).To(Equal(ReasonImagePullFailed))
 		g.Expect(state.RetryAfter).To(Equal(time.Minute))
 		g.Expect(request(ctx, g, jobs, registry)).To(Equal(sbomState{}))
 
@@ -1180,40 +1137,40 @@ func TestSBOMJobs_References(t *testing.T) {
 		jobs := tc.Jobs
 
 		g.Expect(request(ctx, g, jobs, registry)).To(Equal(sbomState{}))
-		fail(ctx, g, tc, mirror.key, scanner.ExitRegistryRateLimited)
-		g.Expect(pulled(ctx, g, tc, registry.key)).To(Equal(registry.reference))
-		fail(ctx, g, tc, registry.key, scanner.ExitImageNotFound)
+		failImagePull(ctx, g, tc, mirror)
+		g.Expect(mounted(ctx, g, tc, registry.key)).To(Equal(registry.reference))
+		tc.clock.Advance(30 * time.Second)
+		failImagePull(ctx, g, tc, registry)
 		g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
 
 		state := request(ctx, g, jobs, mirror)
-		g.Expect(state.Failure.Reason).To(Equal("RegistryRateLimited"))
-		g.Expect(state.RetryAfter).To(Equal(time.Minute))
+		g.Expect(state.Failure.Reason).To(Equal(ReasonImagePullFailed))
+		g.Expect(state.RetryAfter).To(Equal(30 * time.Second))
 		state = request(ctx, g, jobs, registry)
-		g.Expect(state.Failure.Reason).To(Equal("ImageNotFound"))
-		g.Expect(state.RetryAfter).To(Equal(time.Hour))
+		g.Expect(state.Failure.Reason).To(Equal(ReasonImagePullFailed))
+		g.Expect(state.RetryAfter).To(Equal(time.Minute))
 		g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
 
 		// The delay of the mirror has passed: it is pulled again, while
 		// the registry still waits for its own.
-		tc.clock.Advance(time.Minute)
-		g.Expect(request(ctx, g, jobs, registry).RetryAfter).To(Equal(59 * time.Minute))
+		tc.clock.Advance(30 * time.Second)
+		g.Expect(request(ctx, g, jobs, registry).RetryAfter).To(Equal(30 * time.Second))
 		g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
 		g.Expect(request(ctx, g, jobs, mirror)).To(Equal(sbomState{}))
-		g.Expect(pulled(ctx, g, tc, mirror.key)).To(Equal(mirror.reference))
+		g.Expect(mounted(ctx, g, tc, mirror.key)).To(Equal(mirror.reference))
 
-		// It fails again: its delay doubles, and no Job pulls from the
-		// registry before its hour has passed.
-		fail(ctx, g, tc, mirror.key, scanner.ExitRegistryRateLimited)
+		failImagePull(ctx, g, tc, mirror)
 		g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
 		g.Expect(request(ctx, g, jobs, mirror).RetryAfter).To(Equal(2 * time.Minute))
+		g.Expect(request(ctx, g, jobs, registry).RetryAfter).To(Equal(30 * time.Second))
 
 		// A scanned image has no failure left.
 		jobs.Scanned(mirror.key)
 		g.Expect(request(ctx, g, jobs, registry)).To(Equal(sbomState{}))
-		g.Expect(pulled(ctx, g, tc, mirror.key)).To(Equal(mirror.reference))
+		g.Expect(mounted(ctx, g, tc, mirror.key)).To(Equal(mirror.reference))
 	})
 
-	t.Run("a failure that is not one of a registry", func(t *testing.T) {
+	t.Run("an unreadable image fails every reference", func(t *testing.T) {
 		g := NewWithT(t)
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
@@ -1222,12 +1179,14 @@ func TestSBOMJobs_References(t *testing.T) {
 		jobs := tc.Jobs
 
 		g.Expect(request(ctx, g, jobs, mirror)).To(Equal(sbomState{}))
-		fail(ctx, g, tc, mirror.key, scanner.ExitImageTooLarge)
+		playJob(ctx, g, getSBOMJob(ctx, g, tc.namespace, mirror.key), "exit-code",
+			exitWith(g, scanner.ExitImageNotReadable, "permission denied"))
+		g.Expect(jobs.Sync(ctx)).To(Succeed())
 		g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
 		for _, image := range []testImage{mirror, registry} {
 			state := request(ctx, g, jobs, image)
 			g.Expect(state.Failure).ToNot(BeNil())
-			g.Expect(state.Failure.Reason).To(Equal("ImageTooLarge"))
+			g.Expect(state.Failure.Reason).To(Equal("ImageNotReadable"))
 			g.Expect(state.RetryAfter).To(Equal(time.Hour))
 		}
 		g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
@@ -1246,7 +1205,7 @@ func TestSBOMJobs_References(t *testing.T) {
 		jobs.SetImages(apps, nil)
 		g.Expect(jobs.Objects(registry.key)).To(Equal([]types.NamespacedName{infra}))
 		g.Expect(request(ctx, g, jobs, registry)).To(Equal(sbomState{}))
-		g.Expect(pulled(ctx, g, tc, mirror.key)).To(Equal(registry.reference))
+		g.Expect(mounted(ctx, g, tc, mirror.key)).To(Equal(registry.reference))
 	})
 }
 
@@ -1496,16 +1455,15 @@ func TestSBOMJobs_Retry(t *testing.T) {
 	jobs.SetImages(infra, requestsOf(mirror, elsewhere))
 
 	// end plays the Job of an image, and has its end read.
-	end := func(image testImage, fixture string, changes ...func(status *corev1.PodStatus)) {
-		playJob(ctx, g, getSBOMJob(ctx, g, tc.namespace, image.key), fixture, changes...)
+	end := func(image testImage, fixture string) {
+		playJob(ctx, g, getSBOMJob(ctx, g, tc.namespace, image.key), fixture)
 		g.Expect(jobs.Sync(ctx)).To(Succeed())
 	}
-	notFound := exitWith(g, scanner.ExitImageNotFound, "manifest unknown")
 
-	// The Job of the first image fails, and a minute later it fails
-	// again, with the Jobs of the other images: one is killed for its
-	// memory, one is not found in its mirror nor in its registry, one is
-	// uploaded, and the one of the other namespace is killed too.
+	// Two failures per reference put both pull delays above the minimum retry.
+	g.Expect(request(ctx, g, jobs, pulled)).To(Equal(sbomState{}))
+	failImagePull(ctx, g, tc, mirror)
+	failImagePull(ctx, g, tc, pulled)
 	g.Expect(request(ctx, g, jobs, flaky)).To(Equal(sbomState{}))
 	end(flaky, "exit-1")
 	g.Expect(request(ctx, g, jobs, flaky).RetryAfter).To(Equal(time.Minute))
@@ -1515,14 +1473,17 @@ func TestSBOMJobs_Retry(t *testing.T) {
 	}
 	end(flaky, "exit-1")
 	end(killed, "oom")
-	end(pulled, "exit-code", notFound)
-	end(pulled, "exit-code", notFound)
+	failImagePull(ctx, g, tc, mirror)
+	failImagePull(ctx, g, tc, pulled)
 	tc.scanner.Upload(uploaded.reference, testPlatform)
 	end(uploaded, "complete")
 	end(elsewhere, "oom")
 	g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
 	g.Expect(request(ctx, g, jobs, flaky).RetryAfter).To(Equal(2 * time.Minute))
-	for _, image := range []testImage{killed, pulled, mirror, elsewhere} {
+	for _, image := range []testImage{pulled, mirror} {
+		g.Expect(request(ctx, g, jobs, image).RetryAfter).To(Equal(2*time.Minute), image.reference)
+	}
+	for _, image := range []testImage{killed, elsewhere} {
 		g.Expect(request(ctx, g, jobs, image).RetryAfter).To(Equal(time.Hour), image.reference)
 	}
 
@@ -1540,7 +1501,7 @@ func TestSBOMJobs_Retry(t *testing.T) {
 			g.Expect(state.Failure).ToNot(BeNil(), image.reference)
 			g.Expect(state.RetryAfter).To(Equal(40*time.Second), image.reference)
 		}
-		g.Expect(request(ctx, g, jobs, mirror).RetryAfter).To(Equal(time.Hour - 20*time.Second))
+		g.Expect(request(ctx, g, jobs, mirror).RetryAfter).To(Equal(2*time.Minute - 20*time.Second))
 		g.Expect(request(ctx, g, jobs, elsewhere).RetryAfter).To(Equal(time.Hour - 20*time.Second))
 		g.Expect(request(ctx, g, jobs, uploaded)).To(Equal(sbomState{}))
 		g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
@@ -1597,7 +1558,7 @@ func TestSBOMJobs_JobExists_Own(t *testing.T) {
 
 	// The cache shows no Job, and the Job of the first image exists.
 	cache.holdJobs(ctx, g, tc.namespace)
-	own := newSBOMJob(jobs.options, images[0].key, images[0].reference, testScannerImage, nil)
+	own := newSBOMJob(jobs.options, images[0].key, images[0].reference, testScannerImage)
 	g.Expect(testClient.Create(ctx, own)).To(Succeed())
 	pod := testJobPod(own)
 	pod.Spec.NodeName = "scanner-node"
@@ -1632,7 +1593,7 @@ func TestSBOMJobs_JobExists_Own(t *testing.T) {
 	// A Job of the controller that is being deleted is not the Job of
 	// the image: the image is failed until the Job is gone. Nothing
 	// removes the pods of a Job in the tests, so the Job stays.
-	deleting := newSBOMJob(jobs.options, images[2].key, images[2].reference, testScannerImage, nil)
+	deleting := newSBOMJob(jobs.options, images[2].key, images[2].reference, testScannerImage)
 	g.Expect(testClient.Create(ctx, deleting)).To(Succeed())
 	g.Expect(testClient.Delete(ctx, deleting, client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
 	g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(deleting), deleting)).To(Succeed())
@@ -1766,11 +1727,8 @@ func TestSBOMJobs_SetImages_Pulls(t *testing.T) {
 	// fail has the image pulled as it is given, and not found.
 	fail := func(from testImage) {
 		g.Expect(request(ctx, g, jobs, from)).To(Equal(sbomState{}))
-		job := getSBOMJob(ctx, g, tc.namespace, image.key)
-		g.Expect(job.Annotations[ImageAnnotation]).To(Equal(from.reference))
-		playJob(ctx, g, job, "exit-code", exitWith(g, scanner.ExitImageNotFound, "manifest unknown"))
-		g.Expect(jobs.Sync(ctx)).To(Succeed())
-		g.Expect(request(ctx, g, jobs, from).RetryAfter).To(Equal(time.Hour))
+		failImagePull(ctx, g, tc, from)
+		g.Expect(request(ctx, g, jobs, from).RetryAfter).To(Equal(time.Minute))
 	}
 
 	// A namespace runs the image from one registry after another, and
@@ -1797,7 +1755,7 @@ func TestSBOMJobs_SetImages_Pulls(t *testing.T) {
 	// until that namespace stops running it. A reference that is run
 	// again after that starts anew.
 	first := under("registry-00.example.com")
-	g.Expect(request(ctx, g, jobs, first).RetryAfter).To(Equal(time.Hour))
+	g.Expect(request(ctx, g, jobs, first).RetryAfter).To(Equal(time.Minute))
 	jobs.SetImages(infra, nil)
 	jobs.SetImages(apps, requestsOf(first))
 	g.Expect(request(ctx, g, jobs, first)).To(Equal(sbomState{}))

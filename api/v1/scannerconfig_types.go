@@ -37,7 +37,6 @@ const (
 	VEXSourceReadyCondition = "VEXSourceReady"
 
 	DefaultSBOMRetention    = 30 * 24 * time.Hour
-	DefaultRegistryProvider = "generic"
 	DefaultSBOMConcurrency  = 4
 	DefaultSBOMJobTimeout   = 15 * time.Minute
 	DefaultDatabaseInterval = 2 * time.Hour
@@ -47,10 +46,6 @@ const (
 // ScannerConfigSpec defines the cluster-wide settings of flux-scanner.
 // Every field is optional; an empty spec uses the built-in defaults.
 type ScannerConfigSpec struct {
-	// Registry configures access to the registries that the scanned images are pulled from.
-	// +optional
-	Registry *RegistryConfig `json:"registry,omitempty"`
-
 	// SBOM configures how the SBOMs of the images are built and kept.
 	// +optional
 	SBOM *SBOMConfig `json:"sbom,omitempty"`
@@ -66,31 +61,6 @@ type ScannerConfigSpec struct {
 	// VEX configures the OpenVEX documents that apply to every namespace.
 	// +optional
 	VEX *VEXConfig `json:"vex,omitempty"`
-}
-
-// RegistryConfig configures access to the registries that the scanned images
-// are pulled from. It does not apply to the OCI repositories of the Trivy databases.
-type RegistryConfig struct {
-	// Provider is the cloud provider whose workload identity is used in addition
-	// to the imagePullSecrets of the flux-scanner-sbom service account.
-	// Defaults to generic, which uses the imagePullSecrets only.
-	// +kubebuilder:validation:Enum=generic;aws;azure;gcp
-	// +optional
-	Provider string `json:"provider,omitempty"`
-
-	// CertSecretRef names a local Opaque or kubernetes.io/tls Secret mounted by the SBOM Jobs.
-	// Its PEM-encoded ca.crt extends system trust; tls.crt and tls.key provide a client
-	// certificate. The Secret can hold the CA, the client certificate and key, or both.
-	// +optional
-	// +kubebuilder:validation:XValidation:rule="self.name != ''",message="certSecretRef.name must not be empty"
-	CertSecretRef *meta.LocalObjectReference `json:"certSecretRef,omitempty"`
-
-	// ProxySecretRef names a local Secret mounted by the SBOM Jobs to reach the registries.
-	// It holds the proxy URL in address, and optionally username, password and noProxy
-	// (a list of hosts in NO_PROXY format).
-	// +optional
-	// +kubebuilder:validation:XValidation:rule="self.name != ''",message="proxySecretRef.name must not be empty"
-	ProxySecretRef *meta.LocalObjectReference `json:"proxySecretRef,omitempty"`
 }
 
 // SBOMConfig configures how the SBOMs of the images are built and kept.
@@ -110,7 +80,7 @@ type SBOMConfig struct {
 	// +optional
 	Retention *metav1.Duration `json:"retention,omitempty"`
 
-	// Job sets the limits of each Job that pulls an image and builds its SBOM.
+	// Job sets the limits of each Job that builds an SBOM.
 	// +optional
 	Job *SBOMJobConfig `json:"job,omitempty"`
 }
@@ -122,14 +92,15 @@ type SBOMJobConfig struct {
 	// +optional
 	MemoryLimit *resource.Quantity `json:"memoryLimit,omitempty"`
 
-	// TempLimit is the size limit of the emptyDir temp volume, which
-	// holds the pulled image layers. Defaults to 12Gi.
+	// TempLimit is the size limit of the emptyDir holding the SBOM file and
+	// the engine's temporary files. Defaults to 1Gi.
 	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="tempLimit must be greater than zero"
 	// +optional
 	TempLimit *resource.Quantity `json:"tempLimit,omitempty"`
 
-	// Timeout is how long the pod may run to pull the image, build its
-	// SBOM and upload it. Must be between 2m and 24h. Defaults to 15m.
+	// Timeout is how long the pod has to mount the image, build its SBOM and
+	// upload it. This includes the kubelet's pull if the node does not have
+	// the image. Must be between 2m and 24h. Defaults to 15m.
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(s|m|h))+$"
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('2m')",message="timeout must be at least 2m"

@@ -24,6 +24,7 @@ import (
 	"github.com/aquasecurity/trivy-db/pkg/metadata"
 	javaindex "github.com/aquasecurity/trivy-java-db/pkg/db"
 	ociname "github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	. "github.com/onsi/gomega"
 
@@ -40,7 +41,9 @@ func TestDatabase_Latest(t *testing.T) {
 	image, err := ociname.NewTag(repository("debian:test"))
 	g := NewWithT(t)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(remote.Write(image, debianImage(t, linuxAMD64))).To(Succeed())
+	twoLayers, err := random.Image(1, 2)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(remote.Write(image, twoLayers)).To(Succeed())
 
 	tests := []struct {
 		name    string

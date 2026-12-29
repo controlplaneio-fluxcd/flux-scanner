@@ -55,8 +55,7 @@ func mavenOf(t *testing.T, path string) []string {
 
 func TestCreateSBOM_JavaArchives(t *testing.T) {
 	g := NewWithT(t)
-	registry := newRegistry(t)
-	image := registry.push(t, "java", javaImage(t))
+	image := javaImage(t)
 	archives := javaArchives(t)
 	engine := newEngine(t, Options{})
 	index := newLookups(t, engine)
@@ -65,14 +64,10 @@ func TestCreateSBOM_JavaArchives(t *testing.T) {
 
 	g.Expect(engine.CreateSBOM(ctx, req)).To(Succeed())
 
-	// One batch per layer, with every question that Trivy's parser can
-	// ask about the archives of that layer, each once: the parser runs
-	// twice and the second run is answered from the batch.
+	// All questions are answered in one batch for the mounted image.
 	g.Expect(index.batches).To(ConsistOf(
 		ConsistOf(
 			scanner.JavaQuery{SHA1: sha1Of(archives[digestJarPath])},
-		),
-		ConsistOf(
 			scanner.JavaQuery{SHA1: sha1Of(archives[nameJarPath])},
 			scanner.JavaQuery{ArtifactID: "guess", Version: "3.1.0"},
 			scanner.JavaQuery{GroupID: "com.acme", ArtifactID: "manifested"},
@@ -90,11 +85,9 @@ func TestCreateSBOM_JavaArchives(t *testing.T) {
 }
 
 func TestCreateSBOM_JavaLookupFailures(t *testing.T) {
-	registry := newRegistry(t)
-	image := registry.push(t, "java", javaImage(t))
+	image := javaImage(t)
 	archives := javaArchives(t)
-	selfDescribed := registry.push(t, "java-pom", newImage(t, linuxAMD64,
-		newLayer(t, file{pomJarPath, archives[pomJarPath]})))
+	selfDescribed := imageRoot(t, file{pomJarPath, archives[pomJarPath]})
 	errLookup := errors.New("the scanner is away")
 
 	tests := []struct {

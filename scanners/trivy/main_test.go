@@ -178,6 +178,14 @@ func TestRun(t *testing.T) {
 			code:   int(scanner.ExitUsage),
 			stderr: "",
 		},
+		{
+			name: "sbom of a mounted image with a damaged rpm database",
+			args: []string{"sbom", "--image", testImage, "--platform", linuxAMD64.String(),
+				"--image-dir", rpmImage(t, bytes.Repeat([]byte("not a database"), 1024)),
+				"--temp-dir", sbomTempDir, "--upload-url", "http://127.0.0.1:1",
+				"--termination-message-path", filepath.Join(t.TempDir(), "message")},
+			code: int(scanner.ExitSBOMFailed),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

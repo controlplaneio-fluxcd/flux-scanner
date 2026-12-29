@@ -163,10 +163,8 @@ func TestServer_UploadAndFindings(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.Findings[0].PURL).To(Equal("pkg:deb/debian/libfake@2.0.0?arch=amd64"))
 
-	// A Job that never got the answer uploads again: the file is written
-	// again and scanned again. What it sends is not what it sent before,
-	// since two pulls of an image need not give the same SBOM, and the
-	// findings are those of what is stored now.
+	// A repeated upload can contain a different SBOM. Its findings must
+	// describe the newly stored file.
 	second := sbomOf(t, imageA, fake.Packages(imageA, linuxArm64)[1])
 	g.Expect(put(s, key, second)).To(Succeed())
 	s.Wait()

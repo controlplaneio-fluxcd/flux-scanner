@@ -3,10 +3,7 @@
 
 package scanner
 
-// UserAgent is what the programs call themselves in the User-Agent header
-// of their requests to registries and to the servers of the vulnerability
-// databases, with their version after it: see UserAgentFor.
-//
+// UserAgent identifies the scanner in requests to database publishers.
 // Some registries refuse a User-Agent that contains "x-scanner".
 const UserAgent = "fluxcd-scanner"
 

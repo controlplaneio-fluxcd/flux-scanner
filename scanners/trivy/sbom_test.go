@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,34 +15,29 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
+	"github.com/aquasecurity/trivy/pkg/cache"
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/flag"
 	"github.com/aquasecurity/trivy/pkg/types"
-	"github.com/google/go-containerregistry/pkg/name"
-	"github.com/google/go-containerregistry/pkg/v1/empty"
-	"github.com/google/go-containerregistry/pkg/v1/mutate"
-	"github.com/google/go-containerregistry/pkg/v1/static"
-	v1types "github.com/google/go-containerregistry/pkg/v1/types"
 	. "github.com/onsi/gomega"
+	"github.com/package-url/packageurl-go"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
-	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/fake"
-	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/sbomcmd"
 )
+
+const testImage = "registry.example.invalid/team/image@sha256:96df4850880683a3706d2234c033e5ab0514453451a189d7a3de0db2289d8ed2"
 
 // newRequest returns the request for the SBOM of an image, with the temp
 // directory of the test run and a file of its own for the SBOM.
-func newRequest(t *testing.T, image string, platform scanner.Platform) scanner.SBOMRequest {
+func newRequest(t *testing.T, root string, platform scanner.Platform) scanner.SBOMRequest {
 	t.Helper()
 	return scanner.SBOMRequest{
-		Image:       image,
+		Image:       testImage,
+		Root:        root,
 		Platform:    platform,
 		TempDir:     sbomTempDir,
 		Output:      filepath.Join(t.TempDir(), "sbom.json"),
@@ -99,85 +93,120 @@ func newLog(t *testing.T) (*slog.Logger, func() []logRecord) {
 }
 
 func TestCreateSBOM(t *testing.T) {
-	registry := newRegistry(t)
-	single := registry.push(t, "debian", debianImage(t, linuxAMD64))
-	platforms := imageIndex(t, debianImage(t, linuxAMD64), debianImage(t, linuxARM64))
-	index := registry.pushIndex(t, "debian", platforms)
-	nested := registry.pushIndex(t, "debian", mutate.AppendManifests(empty.Index, mutate.IndexAddendum{Add: platforms}))
-
-	const (
-		zlibAMD64 = "pkg:deb/debian/zlib1g@1.3.dfsg%2Breally1.3.1-1?arch=amd64&distro=debian-13.1&epoch=1"
-		zlibARM64 = "pkg:deb/debian/zlib1g@1.3.dfsg%2Breally1.3.1-1?arch=arm64&distro=debian-13.1&epoch=1"
-		fluxARM64 = "pkg:deb/debian/libflux1@2.4.0-1?arch=arm64&distro=debian-13.1"
-		widget    = "pkg:golang/example.com/flux/widget@v1.2.0"
-	)
-	tests := []struct {
-		name     string
-		image    string
-		platform scanner.Platform
-		want     []string
-		wantNot  []string
-	}{
-		{
-			name:     "an image",
-			image:    single,
-			platform: linuxAMD64,
-			want:     []string{zlibAMD64, widget},
-			wantNot:  []string{fluxARM64},
-		},
-		{
-			name:     "the amd64 image of an index",
-			image:    index,
-			platform: linuxAMD64,
-			want:     []string{zlibAMD64, widget},
-			wantNot:  []string{zlibARM64, fluxARM64},
-		},
-		{
-			name:     "the arm64 image of an index",
-			image:    index,
-			platform: linuxARM64,
-			want:     []string{zlibARM64, fluxARM64, widget},
-			wantNot:  []string{zlibAMD64},
-		},
-		{
-			// The image that the size check of the sbom command counted.
-			name:     "the arm64 image of an index in an index",
-			image:    nested,
-			platform: linuxARM64,
-			want:     []string{zlibARM64, fluxARM64, widget},
-			wantNot:  []string{zlibAMD64},
-		},
+	g := NewWithT(t)
+	engine := newEngine(t, Options{})
+	req := newRequest(t, debianImage(t, linuxARM64), linuxARM64)
+	registry := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request to the image registry: %s", r.URL)
+	}))
+	t.Cleanup(registry.Close)
+	req.Image = strings.Replace(testImage, "registry.example.invalid", registry.Listener.Addr().String(), 1)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+		t.Errorf("unexpected %s dial to %s during image analysis", network, addr)
+		return nil, fmt.Errorf("unexpected dial to %s", addr)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			engine := newEngine(t, Options{})
-			req := newRequest(t, tt.image, tt.platform)
+	original := http.DefaultTransport
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = original })
 
-			g.Expect(engine.CreateSBOM(ctx, req)).To(Succeed())
-
-			purls := purlsOf(t, req.Output)
-			g.Expect(purls).To(ContainElements(tt.want))
-			for _, purl := range tt.wantNot {
-				g.Expect(purls).ToNot(ContainElement(purl))
-			}
-			// The cache of the layers is gone. What is left in the temp
-			// directory is the directory that Trivy keeps for the process.
-			expectNoCache(g, req.TempDir)
-			kept, err := filepath.Glob(filepath.Join(req.TempDir, "trivy-*"))
-			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(kept).To(HaveLen(1))
-			g.Expect(os.Getenv(tempDirEnv)).To(Equal(req.TempDir))
-		})
+	g.Expect(engine.CreateSBOM(ctx, req)).To(Succeed())
+	g.Expect(purlsOf(t, req.Output)).To(ContainElements(
+		"pkg:deb/debian/zlib1g@1.3.dfsg%2Breally1.3.1-1?arch=arm64&distro=debian-13.1&epoch=1",
+		"pkg:deb/debian/libflux1@2.4.0-1?arch=arm64&distro=debian-13.1",
+		"pkg:golang/example.com/flux/widget@v1.2.0",
+	))
+	var doc struct {
+		Metadata struct{ Component component }
 	}
+	data, err := os.ReadFile(req.Output)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(json.Unmarshal(data, &doc)).To(Succeed())
+	root := doc.Metadata.Component
+	g.Expect(root.Type).To(Equal("container"))
+	g.Expect(root.Name).To(Equal(req.Image))
+	repository, digest, _ := strings.Cut(req.Image, "@")
+	purl, err := packageurl.FromString(root.PURL)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(purl.Type).To(Equal("oci"))
+	g.Expect(purl.Name).To(Equal("image"))
+	g.Expect(purl.Version).To(Equal(digest))
+	g.Expect(purl.Qualifiers.Map()).To(Equal(map[string]string{"arch": "arm64", "repository_url": repository}))
+	value, found := root.property("aquasecurity:trivy:RepoDigest")
+	g.Expect(found).To(BeTrue())
+	g.Expect(value).To(Equal(req.Image))
+	expectNoCache(g, req.TempDir)
+}
+
+func TestCreateSBOM_ContextCancelled(t *testing.T) {
+	g := NewWithT(t)
+	engine := newEngine(t, Options{})
+	req := newRequest(t, javaImage(t), linuxAMD64)
+	cancelled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req.JavaLookup = func(_ context.Context, queries []scanner.JavaQuery) ([]scanner.JavaAnswer, error) {
+		cancel()
+		return nil, context.Canceled
+	}
+	g.Expect(engine.CreateSBOM(cancelled, req)).To(MatchError(context.Canceled))
+	expectNothingLeft(g, req)
+}
+
+func TestImageArtifact_Platform(t *testing.T) {
+	g := NewWithT(t)
+	t.Setenv(tempDirEnv, sbomTempDir)
+	req := newRequest(t, t.TempDir(), linuxARM64)
+	image, err := newImageArtifact(ctx, req, cache.NewMemoryCache(), filepath.Join(t.TempDir(), "view"))
+	g.Expect(err).NotTo(HaveOccurred())
+	ref, err := image.Inspect(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(ref.ImageMetadata.ConfigFile.OS).To(Equal(req.Platform.OS))
+	g.Expect(ref.ImageMetadata.ConfigFile.Architecture).To(Equal(req.Platform.Arch))
+}
+
+func TestCreateSBOM_SymbolicLinks(t *testing.T) {
+	g := NewWithT(t)
+	root := alpineImage(t, "v3.20")
+	outside := javaImage(t)
+	target := filepath.Join(outside, pomJarPath)
+	relative, err := filepath.Rel(root, target)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(os.Symlink(relative, filepath.Join(root, "relative.jar"))).To(Succeed())
+	g.Expect(os.Symlink(target, filepath.Join(root, "absolute.jar"))).To(Succeed())
+	g.Expect(os.Symlink(outside, filepath.Join(root, "linked-directory"))).To(Succeed())
+	g.Expect(os.Symlink(target, filepath.Join(root, "etc", "hostname"))).To(Succeed())
+
+	req := newRequest(t, root, linuxAMD64)
+	g.Expect(newEngine(t, Options{}).CreateSBOM(ctx, req)).To(Succeed())
+	g.Expect(purlsOf(t, req.Output)).To(Equal([]string{muslPURL}))
+}
+
+func TestCreateSBOM_UnreadableFiles(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode 000")
+	}
+	g := NewWithT(t)
+	root := alpineImage(t, "")
+	content := javaArchives(t)[pomJarPath]
+	writeFiles(t, root, file{"private/closed.jar", content}, file{"unsearchable/closed.jar", content}, file{"unreadable.jar", content})
+	closed := filepath.Join(root, "private")
+	g.Expect(os.Chmod(closed, 0)).To(Succeed())
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	unsearchable := filepath.Join(root, "unsearchable")
+	g.Expect(os.Chmod(unsearchable, 0o400)).To(Succeed())
+	t.Cleanup(func() { _ = os.Chmod(unsearchable, 0o700) })
+	g.Expect(os.Chmod(filepath.Join(root, "unreadable.jar"), 0)).To(Succeed())
+
+	req := newRequest(t, root, linuxAMD64)
+	g.Expect(newEngine(t, Options{}).CreateSBOM(ctx, req)).To(Succeed())
+	g.Expect(purlsOf(t, req.Output)).To(Equal([]string{muslPURL}))
 }
 
 // Trivy keeps the temp directory of the first SBOM of a process. A
 // request with another one fails, and writes to neither.
 func TestCreateSBOM_AnotherTempDir(t *testing.T) {
 	g := NewWithT(t)
-	registry := newRegistry(t)
-	image := registry.push(t, "debian", debianImage(t, linuxAMD64))
+	image := debianImage(t, linuxAMD64)
 	engine := newEngine(t, Options{})
 	first := newRequest(t, image, linuxAMD64)
 	g.Expect(engine.CreateSBOM(ctx, first)).To(Succeed())
@@ -186,16 +215,12 @@ func TestCreateSBOM_AnotherTempDir(t *testing.T) {
 
 	second := newRequest(t, image, linuxAMD64)
 	second.TempDir = t.TempDir()
-	// The registry is not asked for an image that cannot be read.
-	asked := false
-	registry.watch(func(*http.Request) { asked = true })
 
 	err = engine.CreateSBOM(ctx, second)
 
 	g.Expect(err).To(MatchError(ContainSubstring("the temp directory of the request is " + second.TempDir)))
 	g.Expect(err).To(MatchError(ContainSubstring("trivy keeps the one of the first SBOM that this process made, " + first.TempDir)))
 	g.Expect(err).To(MatchError(ContainSubstring("a process makes its SBOMs with one temp directory")))
-	g.Expect(asked).To(BeFalse())
 	g.Expect(second.Output).ToNot(BeAnExistingFile())
 	entries, err := os.ReadDir(second.TempDir)
 	g.Expect(err).ToNot(HaveOccurred())
@@ -205,7 +230,6 @@ func TestCreateSBOM_AnotherTempDir(t *testing.T) {
 	g.Expect(after).To(HaveLen(len(before)))
 
 	// The temp directory of the first SBOM still works.
-	registry.watch(nil)
 	third := newRequest(t, image, linuxAMD64)
 	g.Expect(engine.CreateSBOM(ctx, third)).To(Succeed())
 }
@@ -245,7 +269,6 @@ func TestWriteSBOM(t *testing.T) {
 // The release of the package repositories of an Alpine image is in its
 // SBOM, as a property of the operating system.
 func TestCreateSBOM_AlpineRepositories(t *testing.T) {
-	registry := newRegistry(t)
 	tests := []struct {
 		name         string
 		repositories string
@@ -260,7 +283,7 @@ func TestCreateSBOM_AlpineRepositories(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			engine := newEngine(t, Options{})
-			req := newRequest(t, registry.push(t, "alpine", alpineImage(t, tt.repositories)), linuxAMD64)
+			req := newRequest(t, alpineImage(t, tt.repositories), linuxAMD64)
 
 			g.Expect(engine.CreateSBOM(ctx, req)).To(Succeed())
 
@@ -377,259 +400,14 @@ func TestSBOMOption(t *testing.T) {
 	g.Expect(option.LicenseScannerOption.ClassifierConfidenceLevel).To(Equal(flag.LicenseConfidenceLevel.Default))
 	g.Expect(option.Parallel).To(Equal(flag.ParallelFlag.Default))
 	g.Expect(option.FileChecksum).To(BeTrue())
+	g.Expect(option.Offline).To(BeTrue())
 	g.Expect(option.DetectionPriority).To(Equal(ftypes.PriorityPrecise))
 	g.Expect(option.DisabledAnalyzers).To(Equal(disabledAnalyzers()))
 }
 
-func TestCreateSBOM_Credentials(t *testing.T) {
-	registry := newRegistry(t)
-	image := registry.push(t, "private/debian", debianImage(t, linuxAMD64))
-	registry.requireLogin("scanner", "secret")
-	var mu sync.Mutex
-	var agents []string
-	registry.watch(func(req *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		agents = append(agents, req.UserAgent())
-	})
-
-	tests := []struct {
-		name    string
-		auth    scanner.RegistryAuth
-		wantErr string
-	}{
-		{
-			name: "the credentials of the request",
-			auth: scanner.RegistryAuth{Username: "scanner", Password: "secret"},
-		},
-		{
-			name:    "no credentials",
-			wantErr: "UNAUTHORIZED",
-		},
-		{
-			name:    "a wrong password",
-			auth:    scanner.RegistryAuth{Username: "scanner", Password: "guess"},
-			wantErr: "UNAUTHORIZED",
-		},
-		{
-			name:    "a token that the registry does not take",
-			auth:    scanner.RegistryAuth{RegistryToken: "token"},
-			wantErr: "UNAUTHORIZED",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			engine := newEngine(t, Options{})
-			req := newRequest(t, image, linuxAMD64)
-			req.Auth = tt.auth
-
-			err := engine.CreateSBOM(ctx, req)
-
-			if tt.wantErr != "" {
-				g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)))
-				expectNothingLeft(g, req)
-				return
-			}
-			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(purlsOf(t, req.Output)).ToNot(BeEmpty())
-		})
-	}
-
-	g := NewWithT(t)
-	mu.Lock()
-	defer mu.Unlock()
-	g.Expect(agents).ToNot(BeEmpty())
-	g.Expect(agents).To(HaveEach(HavePrefix("fluxcd-scanner/" + VERSION + " ")))
-}
-
-func TestCreateSBOM_RegistryTLS(t *testing.T) {
-	g := NewWithT(t)
-	registry := newRegistry(t)
-	img := alpineImage(t, "v3.20")
-	image := registry.push(t, "alpine", img)
-	manifest, err := img.Manifest()
-	g.Expect(err).NotTo(HaveOccurred())
-	var layerReads atomic.Int32
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/v2/alpine/blobs/"+manifest.Layers[0].Digest.String() {
-			layerReads.Add(1)
-		}
-		registry.routes.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-	req := newRequest(t, strings.Replace(image, registry.host, server.Listener.Addr().String(), 1), linuxAMD64)
-	engine := newEngine(t, Options{})
-	g.Expect(engine.CreateSBOM(ctx, req)).NotTo(Succeed())
-	req.Transport, err = scanner.NewTransport(&scanner.TLSConfig{CA: testTLSMaterial(t, server).CA}, nil)
-	g.Expect(err).NotTo(HaveOccurred())
-	t.Cleanup(req.Transport.CloseIdleConnections)
-	g.Expect(engine.CreateSBOM(ctx, req)).To(Succeed())
-	g.Expect(purlsOf(t, req.Output)).To(ContainElement(muslPURL))
-
-	t.Run("authenticated CONNECT", func(t *testing.T) {
-		g := NewWithT(t)
-		const host, user, password = "mirror.example.com", "proxy-user", "proxy:p@ssword"
-		proxy := fake.ConnectProxy(t, server, user, password)
-		req := newRequest(t, strings.Replace(image, registry.host, host, 1), linuxAMD64)
-		req.Transport, err = scanner.NewTransport(&scanner.TLSConfig{CA: testTLSMaterial(t, server).CA},
-			&scanner.ProxyConfig{Address: proxy, Username: user, Password: password})
-		g.Expect(err).NotTo(HaveOccurred())
-		t.Cleanup(req.Transport.CloseIdleConnections)
-		req.Transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if addr != strings.TrimPrefix(proxy, "http://") {
-				t.Errorf("direct dial to %s", addr)
-				return nil, fmt.Errorf("unexpected dial to %s", addr)
-			}
-			return (&net.Dialer{}).DialContext(ctx, network, addr)
-		}
-		layerReads.Store(0)
-		g.Expect(engine.CreateSBOM(ctx, req)).To(Succeed())
-		g.Expect(layerReads.Load()).To(BeNumerically(">", 0))
-		g.Expect(purlsOf(t, req.Output)).To(ContainElement(muslPURL))
-	})
-}
-
-func TestCreateSBOM_ContextCancelled(t *testing.T) {
-	tests := []struct {
-		name string
-		// when says which request to the registry ends the context.
-		// Empty means that it has ended before the call.
-		when string
-	}{
-		{name: "before the call"},
-		{name: "while the manifest is read", when: "/manifests/"},
-		{name: "while the layers are read", when: "/blobs/"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			registry := newRegistry(t)
-			image := registry.push(t, "debian", debianImage(t, linuxAMD64))
-			engine := newEngine(t, Options{})
-			req := newRequest(t, image, linuxAMD64)
-
-			cancelled, cancel := context.WithCancel(ctx)
-			defer cancel()
-			if tt.when == "" {
-				cancel()
-			}
-			registry.watch(func(r *http.Request) {
-				if tt.when != "" && strings.Contains(r.URL.Path, tt.when) {
-					cancel()
-				}
-			})
-
-			err := engine.CreateSBOM(cancelled, req)
-
-			g.Expect(err).To(MatchError(context.Canceled))
-			expectNothingLeft(g, req)
-		})
-	}
-}
-
-// Both reads deliver the same partial tar header. Only the short HTTP
-// response is a registry failure; the complete but damaged layer is not.
-func TestRun_TruncatedLayer(t *testing.T) {
-	g := NewWithT(t)
-	registry := newRegistry(t)
-	layer, err := newLayer(t, file{"app/version", []byte("1.0")}).Uncompressed()
-	g.Expect(err).NotTo(HaveOccurred())
-	raw, err := io.ReadAll(layer)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(layer.Close()).To(Succeed())
-	header := raw[:32]
-	whole := static.NewLayer(raw, v1types.OCIUncompressedLayer)
-	short := static.NewLayer(header, v1types.OCIUncompressedLayer)
-	image := registry.push(t, "demo", newImage(t, linuxAMD64, whole))
-	damaged := registry.push(t, "demo", newImage(t, linuxAMD64, short))
-	digest, err := whole.Digest()
-	g.Expect(err).NotTo(HaveOccurred())
-	registry.routes.HandleFunc("GET /v2/demo/blobs/"+digest.String(), func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
-		_, _ = w.Write(header)
-	})
-
-	for _, tt := range []struct {
-		name  string
-		image string
-		code  scanner.ExitCode
-	}{
-		{"transfer cut short", image, scanner.ExitRegistryError},
-		{"archive cut short", damaged, scanner.ExitSBOMFailed},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			path := filepath.Join(t.TempDir(), "termination-log")
-			code := sbomcmd.Run(t.Context(), newEngine(t, Options{}), VERSION, []string{
-				"--image", tt.image, "--platform", linuxAMD64.String(), "--temp-dir", sbomTempDir,
-				"--upload-url", "http://" + registry.host, "--termination-message-path", path,
-			})
-			data, err := os.ReadFile(path)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(code).To(Equal(int(tt.code)), string(data))
-			g.Expect(string(data)).To(ContainSubstring(io.ErrUnexpectedEOF.Error()))
-		})
-	}
-}
-
-func TestCreateSBOM_NotAnImage(t *testing.T) {
-	registry := newRegistry(t)
-	chart := registry.push(t, "charts/app",
-		mutate.ConfigMediaType(newImage(t, linuxAMD64, newLayer(t, file{"Chart.yaml", []byte("name: app\n")})),
-			"application/vnd.cncf.helm.config.v1+json"))
-	image := registry.push(t, "debian", debianImage(t, linuxAMD64))
-	repository, digest, _ := strings.Cut(image, "@")
-
-	tests := []struct {
-		name    string
-		image   string
-		tempDir string
-		wantErr string
-	}{
-		{
-			name:    "an artifact that is no image",
-			image:   chart,
-			wantErr: "is not a container image",
-		},
-		{
-			name:    "a tag",
-			image:   repository + ":latest",
-			wantErr: "is not a repository with a digest",
-		},
-		{
-			name:    "an image that the registry does not have",
-			image:   repository + "@sha256:" + strings.Repeat("0", 64),
-			wantErr: "failed to read the manifest",
-		},
-		{
-			name:    "a temp directory that is missing",
-			image:   repository + "@" + digest,
-			tempDir: filepath.Join(t.TempDir(), "none"),
-			wantErr: "failed to create the cache directory",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			engine := newEngine(t, Options{})
-			req := newRequest(t, tt.image, linuxAMD64)
-			if tt.tempDir != "" {
-				req.TempDir = tt.tempDir
-			}
-
-			err := engine.CreateSBOM(ctx, req)
-
-			g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)))
-			g.Expect(req.Output).ToNot(BeAnExistingFile())
-		})
-	}
-}
-
 func TestCreateSBOM_OutputNotWritable(t *testing.T) {
 	g := NewWithT(t)
-	registry := newRegistry(t)
-	image := registry.push(t, "debian", debianImage(t, linuxAMD64))
+	image := debianImage(t, linuxAMD64)
 	engine := newEngine(t, Options{})
 	req := newRequest(t, image, linuxAMD64)
 	req.Output = filepath.Join(req.TempDir, "none", "sbom.json")
@@ -639,13 +417,21 @@ func TestCreateSBOM_OutputNotWritable(t *testing.T) {
 	g.Expect(err).To(MatchError(ContainSubstring("failed to create the SBOM")))
 }
 
+func TestCreateSBOM_MissingTempDir(t *testing.T) {
+	g := NewWithT(t)
+	req := newRequest(t, t.TempDir(), linuxAMD64)
+	req.TempDir = filepath.Join(t.TempDir(), "missing")
+	err := newEngine(t, Options{}).CreateSBOM(ctx, req)
+	g.Expect(err).To(MatchError(ContainSubstring("failed to create the cache directory")))
+	expectNothingLeft(g, req)
+}
+
 // The packages of an RPM image are read from a SQLite file. Trivy finds
 // none, and says so at debug level only, when the program does not
 // register the SQLite driver.
 func TestCreateSBOM_RPM(t *testing.T) {
 	g := NewWithT(t)
-	registry := newRegistry(t)
-	image := registry.push(t, "redhat", rpmImage(t, rpmDatabase(t)))
+	image := rpmImage(t, rpmDatabase(t, "flux-tool"))
 	engine := newEngine(t, Options{})
 	req := newRequest(t, image, linuxAMD64)
 
@@ -655,10 +441,86 @@ func TestCreateSBOM_RPM(t *testing.T) {
 		"pkg:rpm/redhat/flux-tool@1.2.3-4.el9?arch=x86_64&distro=redhat-9.4"))
 }
 
+func TestCreateSBOM_RPMBuildInfo(t *testing.T) {
+	manifest := func(path, sets string) file {
+		return file{path, []byte(`{"content_sets":` + sets + `}`)}
+	}
+	build := func(name, arch string) file {
+		return file{"root/buildinfo/" + name, []byte("FROM scratch\nLABEL com.redhat.component=app architecture=" + arch + "\n")}
+	}
+	const oldManifest = "root/buildinfo/content_manifests/base.json"
+	const newManifest = "usr/share/buildinfo/content-sets.json"
+	base := manifest(oldManifest, `["z","a",""]`)
+	first := build("Dockerfile-base-1-2", "aarch64")
+	second := build("Dockerfile-app-1-2", "aarch64")
+	db := rpmDatabase(t, "flux-tool", "flux-lib")
+	// RPMs can also come from an SBOM shipped in the image.
+	pkg := rpmPackage
+	pkg.BuildInfo = &ftypes.BuildInfo{ContentSets: []string{"old-set"}}
+	embeddedPath := newSBOMDocument(t, ftypes.OS{Family: ftypes.RedHat, Name: "9.4"}, pkg).write(t)
+	embedded, err := os.ReadFile(embeddedPath)
+	NewWithT(t).Expect(err).NotTo(HaveOccurred())
+	for _, tt := range []struct {
+		name       string
+		files      []file
+		want       *ftypes.BuildInfo
+		runs       int
+		unreadable bool
+	}{
+		{name: "no build information"},
+		{name: "empty manifest", files: []file{manifest(newManifest, `[""]`)}},
+		{name: "one manifest", files: []file{base}, want: &ftypes.BuildInfo{ContentSets: []string{"a", "z"}}},
+		{name: "empty file with a valid manifest", files: []file{base, {newManifest, nil}},
+			want: &ftypes.BuildInfo{ContentSets: []string{"a", "z"}}},
+		{name: "unreadable manifest", files: []file{base, manifest(newManifest, `["unreadable"]`)}, unreadable: true,
+			want: &ftypes.BuildInfo{ContentSets: []string{"a", "z"}}},
+		{name: "disjoint sets", files: []file{base, manifest(newManifest, `["b"]`)},
+			want: &ftypes.BuildInfo{ContentSets: []string{"a", "b", "z"}}},
+		{name: "overlapping sets and matching builds", files: []file{base, manifest(newManifest, `["z","b","b"]`), first, second},
+			want: &ftypes.BuildInfo{ContentSets: []string{"a", "b", "z"}, Nvr: "app-1-2", Arch: "aarch64"}, runs: 10},
+		{name: "different NVRs", files: []file{base, first, build("Dockerfile-app-1-3", "aarch64")},
+			want: &ftypes.BuildInfo{ContentSets: []string{"a", "z"}}},
+		{name: "different build architectures", files: []file{first, build("Dockerfile-app-1-2", "x86_64")}},
+		{name: "only a Dockerfile", files: []file{first}, want: &ftypes.BuildInfo{Nvr: "app-1-2", Arch: "aarch64"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			root := rpmImage(t, db)
+			writeFiles(t, root, file{"app/packages.cdx.json", embedded})
+			writeFiles(t, root, tt.files...)
+			if tt.unreadable {
+				if os.Geteuid() == 0 {
+					t.Skip("root can read mode 000")
+				}
+				g.Expect(os.Chmod(filepath.Join(root, newManifest), 0)).To(Succeed())
+			}
+			engine := newEngine(t, Options{})
+			req := newRequest(t, root, linuxAMD64)
+			var previous []byte
+			for range max(1, tt.runs) {
+				g.Expect(engine.CreateSBOM(ctx, req)).To(Succeed())
+				sbom, err := readSBOM(ctx, req.Output)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(sbom.Packages).To(HaveLen(1))
+				packages := sbom.Packages[0].Packages
+				g.Expect(packages).To(HaveLen(3))
+				for _, pkg := range packages {
+					g.Expect(pkg.BuildInfo).To(Equal(tt.want))
+				}
+				data, err := json.Marshal(componentsOf(t, req.Output))
+				g.Expect(err).NotTo(HaveOccurred())
+				if previous != nil {
+					g.Expect(data).To(Equal(previous))
+				}
+				previous = data
+			}
+		})
+	}
+}
+
 // Trivy logs the error of an analyzer at debug level and goes on. The
 // engine fails the SBOM when the error is of a package database.
 func TestCreateSBOM_PackageDatabaseErrors(t *testing.T) {
-	registry := newRegistry(t)
 	// The dpkg analyzer cannot hold an entry of more than 128 KiB.
 	status := debianPackage("zlib1g", "zlib", zlibVersion, "amd64") +
 		"Package: huge\nStatus: install ok installed\nVersion: 1.0\nDescription: " + strings.Repeat("x", 200<<10) + "\n\n"
@@ -669,17 +531,16 @@ func TestCreateSBOM_PackageDatabaseErrors(t *testing.T) {
 	}{
 		{
 			name:    "an RPM database that cannot be read",
-			image:   registry.push(t, "damaged-rpm", rpmImage(t, []byte(strings.Repeat("not a database ", 1024)))),
+			image:   rpmImage(t, []byte(strings.Repeat("not a database ", 1024))),
 			wantErr: "Analysis error",
 		},
 		{
 			name: "a status file of dpkg that cannot be read",
-			image: registry.push(t, "damaged-dpkg", newImage(t, linuxAMD64, newLayer(t,
+			image: imageRoot(t,
 				file{"etc/debian_version", []byte("13.1\n")},
 				file{"var/lib/dpkg/status", []byte(status)},
-				// A file that is skipped does not hide the error.
 				file{"app/damaged.jar", []byte("not a zip file")},
-			))),
+			),
 			wantErr: `Walk error file_path="var/lib/dpkg/status"`,
 		},
 	}
@@ -703,7 +564,6 @@ func TestCreateSBOM_PackageDatabaseErrors(t *testing.T) {
 // logs a warning with the path of the file.
 func TestCreateSBOM_SkippedFiles(t *testing.T) {
 	const skippedMessage = "skipped a file of the image that cannot be parsed, the SBOM lacks its packages"
-	registry := newRegistry(t)
 	pom := file{"META-INF/maven/com.example/flux-lib/pom.properties", []byte("groupId=com.example\nartifactId=flux-lib\nversion=1.0.0\n")}
 	many := make([]file, 0, maxSkippedFiles+6)
 	many = append(many, file{pomJarPath, newZip(t, pom)})
@@ -723,11 +583,11 @@ func TestCreateSBOM_SkippedFiles(t *testing.T) {
 	}{
 		{
 			name: "a Java archive that is no zip file",
-			image: registry.push(t, "damaged-jar", newImage(t, linuxAMD64, newLayer(t,
+			image: imageRoot(t,
 				file{"etc/debian_version", []byte("13.1\n")},
 				file{"var/lib/dpkg/status", []byte(debianPackage("zlib1g", "zlib", zlibVersion, "amd64"))},
 				file{pomJarPath, newZip(t, pom)},
-				file{"app/damaged.jar", []byte("not a zip file")}))),
+				file{"app/damaged.jar", []byte("not a zip file")}),
 			want: []string{
 				"pkg:deb/debian/zlib1g@1.3.dfsg%2Breally1.3.1-1?arch=amd64&distro=debian-13.1&epoch=1",
 				"pkg:maven/com.example/flux-lib@1.0.0",
@@ -737,8 +597,8 @@ func TestCreateSBOM_SkippedFiles(t *testing.T) {
 		},
 		{
 			name: "a Java archive in another that is no zip file",
-			image: registry.push(t, "damaged-nested-jar", newImage(t, linuxAMD64, newLayer(t,
-				file{pomJarPath, newZip(t, pom, file{"BOOT-INF/lib/inner.jar", []byte("not a zip file")})}))),
+			image: imageRoot(t,
+				file{pomJarPath, newZip(t, pom, file{"BOOT-INF/lib/inner.jar", []byte("not a zip file")})}),
 			want: []string{"pkg:maven/com.example/flux-lib@1.0.0"},
 			// The path inside the outer archive is all that Trivy logs.
 			wantFiles: []string{"BOOT-INF/lib/inner.jar"},
@@ -746,16 +606,16 @@ func TestCreateSBOM_SkippedFiles(t *testing.T) {
 		},
 		{
 			name: "a language file that cannot be parsed",
-			image: registry.push(t, "damaged-python", newImage(t, linuxAMD64, newLayer(t,
+			image: imageRoot(t,
 				file{pomJarPath, newZip(t, pom)},
-				file{"usr/lib/node_modules/broken/package.json", []byte("{not JSON")}))),
+				file{"usr/lib/node_modules/broken/package.json", []byte("{not JSON")}),
 			want:      []string{"pkg:maven/com.example/flux-lib@1.0.0"},
 			wantFiles: []string{""},
 			wantError: "usr/lib/node_modules/broken/package.json",
 		},
 		{
 			name:  "more files than a warning is logged for",
-			image: registry.push(t, "many-damaged-jars", newImage(t, linuxAMD64, newLayer(t, many...))),
+			image: imageRoot(t, many...),
 			want:  []string{"pkg:maven/com.example/flux-lib@1.0.0"},
 			wantFiles: func() []string {
 				files := make([]string, 0, maxSkippedFiles)
@@ -799,28 +659,6 @@ func TestCreateSBOM_SkippedFiles(t *testing.T) {
 			// The files are parsed at the same time: which ones are kept
 			// is not told, their number is.
 			g.Expect(files).To(HaveLen(len(tt.wantFiles)))
-		})
-	}
-}
-
-func TestRepositoryName(t *testing.T) {
-	tests := []struct {
-		image string
-		want  string
-	}{
-		{image: "ghcr.io/fluxcd/source-controller", want: "ghcr.io/fluxcd/source-controller"},
-		{image: "docker.io/library/alpine", want: "alpine"},
-		{image: "alpine", want: "alpine"},
-		{image: "valkey/valkey", want: "valkey/valkey"},
-		{image: "127.0.0.1:5000/app", want: "127.0.0.1:5000/app"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.image, func(t *testing.T) {
-			g := NewWithT(t)
-			ref, err := name.ParseReference(tt.image)
-			g.Expect(err).ToNot(HaveOccurred())
-
-			g.Expect(repositoryName(ref)).To(Equal(tt.want))
 		})
 	}
 }

@@ -52,10 +52,8 @@ type SBOMJobs struct {
 	// deletes the Jobs.
 	client.Client
 
-	// APIReader reads from the API server and never from the cache: the
-	// service account of the Jobs, the pod of the controller, a Job that
-	// the cache does not show yet, and a pod that the cache does not
-	// show, or not as ended.
+	// APIReader reads the controller pod and checks Jobs and pods when
+	// the cache may be behind the API server.
 	APIReader client.Reader
 
 	// Scanner is the client of the API of the scanner. It is asked
@@ -113,8 +111,7 @@ type SBOMJobs struct {
 }
 
 // imageRequest is an image that a VulnerabilityScan runs: the key of its
-// SBOM, and the reference under which its pods run it, which is what a
-// Job pulls. One key can run under the references of several repositories.
+// SBOM, and the reference to mount. Several repositories can hold the same image.
 type imageRequest struct {
 	// Key is the digest and the platform of the image.
 	Key scanner.ImageKey
@@ -135,9 +132,7 @@ type sbomImage struct {
 	// job is the name of its Job that has not ended, when it has one.
 	job string
 
-	// failure says why its last Job failed, for a failure that is not
-	// one of a registry. It is nil when the image never had such a
-	// failure and when its last Job completed.
+	// failure says why its last Job failed, except for a failed pull.
 	failure *imageFailure
 
 	// failures is the number of such failures in a row.
@@ -150,9 +145,7 @@ type sbomImage struct {
 	// when that Job failed.
 	endedAt time.Time
 
-	// pulls holds the pulls that failed at the registry, by the reference
-	// that was pulled. A reference that no VulnerabilityScan runs any more
-	// has no entry.
+	// pulls holds failed image pulls by reference while a VulnerabilityScan uses it.
 	pulls map[string]*pullFailure
 }
 
@@ -182,10 +175,8 @@ func (i *sbomImage) wanted() bool {
 	return false
 }
 
-// nextReference returns the reference that the next Job of the image
-// pulls: of the references whose last pull did not fail, or failed long
-// enough ago, the one that failed the least, and the first by name among
-// those. It is empty when every reference waits for its delay.
+// nextReference returns the eligible reference with the fewest failed pulls,
+// breaking ties by name. It is empty while every reference waits for its delay.
 func (i *sbomImage) nextReference(now time.Time) string {
 	next, least := "", 0
 	for _, reference := range slices.Sorted(maps.Keys(i.references)) {
@@ -208,7 +199,7 @@ type sbomJob struct {
 	// key is the image of the Job.
 	key scanner.ImageKey
 
-	// reference is the image that the Job pulls.
+	// reference is the image that the Job mounts.
 	reference string
 
 	// settings are the options this Job started with.
@@ -512,27 +503,8 @@ func (s *SBOMJobs) Scanned(key scanner.ImageKey) {
 	}
 }
 
-// Request asks for the SBOM of an image that the scanner has none of, or
-// an old one. The reference is the image as the VulnerabilityScan that
-// asks runs it, and as a Job pulls it. The answer says what the image
-// waits for:
-//
-//   - the last pull of that reference failed at the registry and its
-//     delay has not passed: the failure, and the time that is left,
-//     whatever happens with the other references of the image;
-//   - a Job of the image runs, or the image is in the queue: nothing
-//     changes;
-//   - the last Job of the image failed for another reason and the delay
-//     has not passed: the failure, and the time that is left;
-//   - the last Job of the image completed within the last hour: nothing
-//     is started, and the scanner is left to scan what was uploaded;
-//   - otherwise the image joins the queue, and gets its Job at once when
-//     fewer Jobs hold a place than can.
-//
-// Request does not read the Jobs: what it knows of them is what Sync read
-// at the start of the reconciliation. A Job that uploads between the
-// question to the scanner and this call is therefore not taken for a Job
-// that left no SBOM.
+// Request asks for a missing or outdated SBOM. It queues the image if due
+// and returns any failure and retry delay for the requested reference.
 func (s *SBOMJobs) Request(ctx context.Context, key scanner.ImageKey, reference string) (sbomState, error) {
 	state, queued := s.request(key, reference)
 	if !queued {
@@ -934,7 +906,7 @@ func (s *SBOMJobs) readGone(ctx context.Context, missing missingJob) error {
 }
 
 // record records an upload or a failed Job and its retry time. A failed pull
-// delays only the reference that the Job pulled. The caller holds the lock.
+// delays only the reference the node could not pull. The caller holds the lock.
 func (s *SBOMJobs) record(ctx context.Context,
 	name string,
 	entry *sbomJob,
@@ -963,7 +935,7 @@ func (s *SBOMJobs) record(ctx context.Context,
 		img.retryAt = now.Add(uploadedDelay)
 		clear(img.pulls)
 		log.Info("SBOM job completed")
-	case registryFailure(failure.Reason) && reference != "":
+	case failure.Reason == ReasonImagePullFailed && reference != "":
 		pull, ok := img.pulls[reference]
 		if !ok {
 			pull = &pullFailure{}
@@ -1075,12 +1047,6 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 		return nil
 	}
 
-	// One read of the service account and controller pod serves all these Jobs.
-	pullSecrets, err := sbomJobPullSecrets(ctx, s.APIReader, opts.Namespace)
-	if err != nil {
-		s.unreserve(starts)
-		return err
-	}
 	template, ready, err := opts.JobTemplate(ctx, s.APIReader)
 	if err != nil {
 		s.unreserve(starts)
@@ -1095,7 +1061,7 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 	}
 
 	for i, start := range starts {
-		job := newSBOMJob(opts, start.key, start.reference, template, pullSecrets)
+		job := newSBOMJob(opts, start.key, start.reference, template)
 		err := s.Create(ctx, job)
 		switch {
 		case err == nil:

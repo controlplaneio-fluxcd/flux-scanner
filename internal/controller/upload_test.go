@@ -90,7 +90,7 @@ func (u *uploadTest) serve(t *testing.T, g *WithT) {
 
 // createJob creates an SBOM Job on the API server without reconciling a scan.
 func (u *uploadTest) createJob(ctx context.Context, g *WithT, image testImage) *batchv1.Job {
-	job := newSBOMJob(u.Jobs.options, image.key, image.reference, testScannerImage, nil)
+	job := newSBOMJob(u.Jobs.options, image.key, image.reference, testScannerImage)
 	g.Expect(testClient.Create(ctx, job)).To(Succeed())
 	return job
 }
@@ -163,7 +163,7 @@ func TestUploadServer_ActiveJobs(t *testing.T) {
 			ctx := t.Context()
 			u := newUploadTest(t, g)
 			if tt.job != nil {
-				job := newSBOMJob(u.Jobs.options, tt.job.key, tt.job.reference, testScannerImage, nil)
+				job := newSBOMJob(u.Jobs.options, tt.job.key, tt.job.reference, testScannerImage)
 				if tt.change != nil {
 					tt.change(job)
 				}

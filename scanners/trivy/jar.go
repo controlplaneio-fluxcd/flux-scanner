@@ -77,27 +77,17 @@ func registerJarAnalyzer() {
 	})
 }
 
-// jarAnalyzer reads the Java archives of one layer of an image. It is
-// Trivy's own analyzer (pkg/fanal/analyzer/language/java/jar) with
-// another source of answers: Trivy's opens a Java index on the local
-// disk, which it downloads when it is missing. This one asks the lookup
-// function of the request, and never the disk or the network.
-//
-// Trivy's parser asks one question at a time, and it drops an error of
-// its client, so a failed lookup would give an SBOM without the archive
-// and no error. The analyzer therefore runs the parser twice. The first
-// run answers "not found" to everything, which makes the parser ask
-// every question it can ask, and records the questions. They are sent as
-// one batch, and the second run answers from what came back. An error of
-// the batch is the error of the analyzer, which fails the image.
+// jarAnalyzer reads Java archives with Trivy's parser. It records the parser's
+// questions and replays the answers from one lookup for the mounted image.
 type jarAnalyzer struct {
 	parallel          int
 	licenseConfidence float64
 }
 
-// PostAnalyze reads the Java archives of a layer and returns their
-// packages.
+// PostAnalyze reads the Java archives of the image and returns their packages.
 func (a *jarAnalyzer) PostAnalyze(ctx context.Context, input analyzer.PostAnalysisInput) (*analyzer.AnalysisResult, error) {
+	// Trivy's parser drops lookup errors. Asking separately lets a failed
+	// lookup fail the SBOM instead of silently losing packages.
 	recorder := &recordingClient{asked: make(map[scanner.JavaQuery]struct{})}
 	apps, err := a.parse(ctx, input, recorder)
 	if err != nil {
@@ -140,7 +130,7 @@ func (a *jarAnalyzer) PostAnalyze(ctx context.Context, input analyzer.PostAnalys
 	return &analyzer.AnalysisResult{Applications: apps}, nil
 }
 
-// parse runs Trivy's parser on every archive of the layer, with a client
+// parse runs Trivy's parser on every archive of the image, with a client
 // that answers its questions.
 func (a *jarAnalyzer) parse(ctx context.Context, input analyzer.PostAnalysisInput, client jar.Client) ([]ftypes.Application, error) {
 	onFile := func(path string, info fs.FileInfo, r xio.ReadSeekerAt) (*ftypes.Application, error) {

@@ -33,11 +33,31 @@ import (
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/store"
 )
 
+const (
+	testDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	testImage  = "registry.invalid/apps/demo@" + testDigest
+)
+
 var (
 	linuxArm64 = scanner.Platform{OS: "linux", Arch: "arm64"}
-	linuxAmd64 = scanner.Platform{OS: "linux", Arch: "amd64"}
 	ctx        = context.Background()
 )
+
+// imageRoot writes the files of a mounted image to a new directory.
+func imageRoot(t *testing.T, files map[string][]byte) string {
+	t.Helper()
+	root := t.TempDir()
+	for name, content := range files {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
 
 // publisher is a local HTTP server that stands for the server of Anchore:
 // it has a listing and the archive of the build that the listing names,

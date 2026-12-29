@@ -146,7 +146,7 @@ func testJobOptions(namespace string) SBOMJobOptions {
 		ScannerImage: "ghcr.io/controlplaneio-fluxcd/flux-scanner-fake:v1.0.0",
 		UploadURL:    "http://flux-scanner." + namespace + ".svc:9292",
 		sbomJobSettings: sbomJobSettings{
-			Provider: "generic", MemoryLimit: resource.MustParse("2Gi"), TempLimit: resource.MustParse("12Gi"),
+			MemoryLimit: resource.MustParse("2Gi"), TempLimit: resource.MustParse("1Gi"),
 			Deadline: 15 * time.Minute, MaxJobs: 4,
 		},
 	}

@@ -4,7 +4,6 @@
 package controller
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -30,25 +29,16 @@ import (
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
 
-// jobSettings resolves the registry and Job settings without reading registry Secrets.
+// jobSettings returns the SBOM Job settings with defaults for omitted fields.
 func jobSettings(spec fluxcdv1.ScannerConfigSpec) sbomJobSettings {
-	registry := ptr.Deref(spec.Registry, fluxcdv1.RegistryConfig{})
 	sbom := ptr.Deref(spec.SBOM, fluxcdv1.SBOMConfig{})
 	job := ptr.Deref(sbom.Job, fluxcdv1.SBOMJobConfig{})
-	settings := sbomJobSettings{
-		Provider:    cmp.Or(registry.Provider, fluxcdv1.DefaultRegistryProvider),
+	return sbomJobSettings{
 		MaxJobs:     int(ptr.Deref(sbom.Concurrency, fluxcdv1.DefaultSBOMConcurrency)),
 		Deadline:    ptr.Deref(job.Timeout, metav1.Duration{Duration: fluxcdv1.DefaultSBOMJobTimeout}).Duration,
 		MemoryLimit: ptr.Deref(job.MemoryLimit, resource.MustParse("2Gi")),
-		TempLimit:   ptr.Deref(job.TempLimit, resource.MustParse("12Gi")),
+		TempLimit:   ptr.Deref(job.TempLimit, resource.MustParse("1Gi")),
 	}
-	if registry.CertSecretRef != nil {
-		settings.RegistryCertSecret = registry.CertSecretRef.Name
-	}
-	if registry.ProxySecretRef != nil {
-		settings.RegistryProxySecret = registry.ProxySecretRef.Name
-	}
-	return settings
 }
 
 // scannerConfig resolves and hashes the settings that go to the scanner.

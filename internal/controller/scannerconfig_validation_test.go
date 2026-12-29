@@ -83,10 +83,6 @@ func TestScannerConfig_NameValidation(t *testing.T) {
 
 func TestScannerConfig_SpecValidation(t *testing.T) {
 	const example = `
-registry:
-  provider: %s
-  certSecretRef: {name: registry-tls}
-  proxySecretRef: {name: egress-proxy}
 sbom:
   concurrency: 6
   retention: 720h
@@ -130,17 +126,10 @@ database:
 
 	for _, tt := range []struct{ name, spec, wantErr string }{
 		{"empty spec", `{}`, ""},
-		{"Grype example", fmt.Sprintf(example, "aws", `grype: {url: https://mirror.internal/grype/databases}`), ""},
-		{"Trivy example", fmt.Sprintf(example, "azure", trivy), ""},
-		{"generic provider", `registry: {provider: generic}`, ""},
-		{"GCP provider", `registry: {provider: gcp}`, ""},
-		{"unknown provider", `registry: {provider: other}`, `Unsupported value: "other"`},
-		{"empty registry cert name", `registry: {certSecretRef: {name: ""}}`, errCertRef},
-		{"empty registry proxy name", `registry: {proxySecretRef: {name: ""}}`, errProxyRef},
+		{"Grype example", fmt.Sprintf(example, `grype: {url: https://mirror.internal/grype/databases}`), ""},
+		{"Trivy example", fmt.Sprintf(example, trivy), ""},
 		{"empty database cert name", `database: {certSecretRef: {name: ""}}`, errCertRef},
 		{"empty database proxy name", `database: {proxySecretRef: {name: ""}}`, errProxyRef},
-		{"missing registry cert name", `registry: {certSecretRef: {}}`, `spec.registry.certSecretRef.name: Required value`},
-		{"missing registry proxy name", `registry: {proxySecretRef: {}}`, `spec.registry.proxySecretRef.name: Required value`},
 		{"missing database cert name", `database: {certSecretRef: {}}`, `spec.database.certSecretRef.name: Required value`},
 		{"missing database proxy name", `database: {proxySecretRef: {}}`, `spec.database.proxySecretRef.name: Required value`},
 		{"both engine sections", `database: {grype: {}, trivy: {}}`, errDatabases},

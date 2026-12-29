@@ -22,7 +22,7 @@ import (
 	"golang.org/x/net/idna"
 )
 
-// NewTransport builds a transport for database or registry downloads.
+// NewTransport builds a transport for database downloads, including from OCI mirrors.
 // Without TLS or proxy settings it uses the defaults of net/http.
 func NewTransport(material *TLSConfig, proxy *ProxyConfig) (*http.Transport, error) {
 	t := http.DefaultTransport.(*http.Transport).Clone()

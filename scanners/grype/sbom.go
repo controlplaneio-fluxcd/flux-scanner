@@ -7,15 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
-	gosync "github.com/anchore/go-sync"
 	"github.com/anchore/grype/grype/distro"
-	stereofile "github.com/anchore/stereoscope/pkg/file"
-	"github.com/anchore/stereoscope/pkg/image"
-	"github.com/anchore/stereoscope/pkg/image/oci"
+	"github.com/anchore/stereoscope/pkg/file"
 	"github.com/anchore/syft/syft"
 	"github.com/anchore/syft/syft/artifact"
 	"github.com/anchore/syft/syft/cataloging"
@@ -24,9 +23,7 @@ import (
 	"github.com/anchore/syft/syft/pkg"
 	"github.com/anchore/syft/syft/sbom"
 	"github.com/anchore/syft/syft/source"
-	"github.com/anchore/syft/syft/source/stereoscopesource"
-	"github.com/google/go-containerregistry/pkg/name"
-	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/anchore/syft/syft/source/directorysource"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/sbomcmd"
@@ -36,40 +33,12 @@ const (
 	// toolName is what an SBOM names as the program that made it.
 	toolName = "flux-scanner-grype"
 
-	// tempDirEnv is the environment variable that says where Syft and
-	// stereoscope, as every Go program, write their temp files.
+	// tempDirEnv is the environment variable that says where Syft writes temp files.
 	tempDirEnv = scanner.TempDirEnv
 )
 
-// CreateSBOM pulls the image of the request for its platform from the
-// registry, resolving nested indexes as the size check does, and writes
-// its SBOM as Syft JSON to the file of the request.
-//
-// The SBOM holds every package with the function symbols of the Go
-// binaries, which Grype needs to tell whether a binary has the code of a
-// vulnerability. Of what Syft can say about the files of an image it
-// holds this, and no more:
-//
-//   - With each package, the files it was found in, and what the package
-//     database says of the package, without the list of the files that
-//     the package owns. The list of an apk package is the one that stays:
-//     see dropFileLists.
-//   - The relationships between two packages. Those that have a file or
-//     the image at one end are dropped: see keepPackageRelationships.
-//   - No listing of the files of the image: no file metadata, digests,
-//     contents, licenses or executables. Two kinds of files are listed
-//     all the same: a file that a cataloger of Syft could not read, and
-//     a file that tells Grype which distribution the image is: see
-//     keepDistroMarkers.
-//
-// The settings of Syft are the same in every environment: see sbomConfig.
-//
-// The image is unpacked to the temp directory of the request, which the
-// TMPDIR of the process is set to for the time of the call. The call also
-// sets the program name that stereoscope sends to the registry (setProgramName).
-// One process makes one SBOM at a time, as the sbom command does. The pull
-// ends when ctx does. The cataloging that follows does not watch ctx: the
-// call returns with the error of ctx once the step that runs is done.
+// CreateSBOM catalogs the mounted image with Syft's image catalogers and
+// writes the packages, their relationships and distro markers as Syft JSON.
 func (e *Engine) CreateSBOM(ctx context.Context, req scanner.SBOMRequest) error {
 	result, err := e.catalogImage(ctx, req)
 	if err != nil {
@@ -79,8 +48,8 @@ func (e *Engine) CreateSBOM(ctx context.Context, req scanner.SBOMRequest) error 
 	return writeSBOM(req.Output, result)
 }
 
-// catalogImage pulls the selected platform image and catalogs it with
-// Syft. The source names the requested digest, even for an index.
+// catalogImage catalogs the mounted filesystem and keeps the relationships
+// and distribution markers that Grype uses to match packages.
 func (e *Engine) catalogImage(ctx context.Context, req scanner.SBOMRequest) (*sbom.SBOM, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -93,26 +62,14 @@ func (e *Engine) catalogImage(ctx context.Context, req scanner.SBOMRequest) (*sb
 		return nil, err
 	}
 	defer restore()
-	// What the registry is sent is in no line that the libraries log.
-	libraryLog.hide(req.Auth.Password, req.Auth.IdentityToken, req.Auth.RegistryToken)
 
-	parallelism := max(req.Parallelism, 1)
-	// stereoscope reads the layers it has fetched with one worker per CPU
-	// of the node, unless it is told how many to use.
-	pullCtx := gosync.SetContextExecutor(ctx, image.LayerIndexExecutor, gosync.NewExecutor(parallelism))
-	temp := stereofile.NewTempDirGenerator("stereoscope")
-	defer temp.Cleanup() // A failed pull has no source to close.
-	img, err := pullImage(image.WithLazyLayerSquashes(pullCtx), req, temp, scanner.UserAgentFor(e.version))
+	src, err := newImageSource(req)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to pull the image: %w", err), ctx.Err())
+		return nil, fmt.Errorf("failed to open the mounted image: %w", err)
 	}
-	src := stereoscopesource.New(img, stereoscopesource.ImageConfig{Reference: req.Image})
 	defer src.Close()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 
-	result, err := syft.CreateSBOM(ctx, src, sbomConfig(e.version, parallelism))
+	result, err := syft.CreateSBOM(ctx, src, sbomConfig(e.version, max(req.Parallelism, 1)))
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("failed to catalog the image: %w", err), ctx.Err())
 	}
@@ -126,52 +83,172 @@ func (e *Engine) catalogImage(ctx context.Context, req scanner.SBOMRequest) (*sb
 	return result, nil
 }
 
-// pullImage reads the first image for the requested platform, keeping the
-// requested repository digest and the manifest of the selected image.
-func pullImage(ctx context.Context, req scanner.SBOMRequest, temp *stereofile.TempDirGenerator, userAgent string) (*image.Image, error) {
-	ref, err := name.NewDigest(req.Image)
-	if err != nil {
-		return nil, err
-	}
-	auth := sbomcmd.Authenticator(req.Auth)
-	images, err := sbomcmd.PlatformImages(ref, req.Platform,
-		remote.WithContext(ctx),
-		remote.WithTransport(sbomcmd.RegistryTransport{Base: req.Transport}),
-		remote.WithUserAgent(userAgent),
-		remote.WithAuth(auth),
-	)
-	if err != nil {
-		return nil, err
-	}
-	selected, err := images[0].Image()
-	if err != nil {
-		return nil, fmt.Errorf("failed to open the image: %w", err)
-	}
-	// The registry provider drops the type of errors reading a config.
-	if _, err := selected.ConfigFile(); err != nil {
-		return nil, fmt.Errorf("failed to read the image config: %w", err)
-	}
+// imageSource exposes files under the mount to Syft's image catalogers.
+type imageSource struct {
+	source.Source
+	root     string
+	metadata source.ImageMetadata
+}
 
-	leaf := ref.Context().Digest(images[0].Digest.String())
-	defer setProgramName(userAgent)()
-	provider := oci.NewRegistryProvider(temp, image.RegistryOptions{
-		CAFileOrDir: req.CAFile,
-		Credentials: []image.RegistryCredentials{{
-			Authenticator: auth,
-			ClientCert:    req.ClientCertFile,
-			ClientKey:     req.ClientKeyFile,
-		}},
-	}, leaf.Name(), &image.Platform{OS: req.Platform.OS, Architecture: req.Platform.Arch})
-	img, err := provider.Provide(ctx)
+// newImageSource uses the mount as Syft's base for image-absolute paths.
+func newImageSource(req scanner.SBOMRequest) (*imageSource, error) {
+	ref, err := scanner.ParseImageName(req.Image)
 	if err != nil {
 		return nil, err
 	}
-	// Keep the effective repository after redirects, but name the requested index.
-	for i, digest := range img.Metadata.RepoDigests {
-		repo, _, _ := strings.Cut(digest, "@")
-		img.Metadata.RepoDigests[i] = repo + "@" + ref.DigestStr()
+	if err := scanner.ValidateDigest(ref.Digest); err != nil {
+		return nil, err
 	}
-	return img, nil
+	if req.Root == "" {
+		return nil, errors.New("missing image directory")
+	}
+	root, err := filepath.EvalSymlinks(req.Root)
+	if err != nil {
+		return nil, err
+	}
+	root, err = filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := directorysource.New(directorysource.Config{
+		Path:  root,
+		Base:  root,
+		Alias: source.Alias{Name: ref.Name(), Version: ref.Digest},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &imageSource{
+		Source: dir,
+		root:   root,
+		metadata: source.ImageMetadata{
+			UserInput:      req.Image,
+			RepoDigests:    []string{req.Image},
+			ID:             ref.Digest,
+			ManifestDigest: ref.Digest,
+			OS:             req.Platform.OS,
+			Architecture:   req.Platform.Arch,
+		},
+	}, nil
+}
+
+// FileResolver restricts cataloging to the image even if Syft indexed other trees.
+func (s *imageSource) FileResolver(scope source.Scope) (syftfile.Resolver, error) {
+	files, err := s.Source.FileResolver(scope)
+	if err != nil {
+		return nil, err
+	}
+	return imageResolver{root: s.root, files: files}, nil
+}
+
+// imageResolver filters the host file references before they reach a cataloger.
+type imageResolver struct {
+	root  string
+	files syftfile.Resolver
+}
+
+// imagePath checks Syft's host reference and resolves any remaining links inside
+// the read-only mount. Location.RealPath is only the path printed in the SBOM.
+func (r imageResolver) imagePath(loc syftfile.Location) (string, error) {
+	rel, err := filepath.Rel(r.root, string(loc.Reference().RealPath))
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", os.ErrNotExist
+	}
+	return sbomcmd.ImagePath(r.root, rel)
+}
+
+func (r imageResolver) filter(locs []syftfile.Location, err error) ([]syftfile.Location, error) {
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(locs, func(loc syftfile.Location) bool {
+		_, err := r.imagePath(loc)
+		return err != nil
+	}), nil
+}
+
+func (r imageResolver) HasPath(path string) bool {
+	if !r.files.HasPath(path) {
+		return false
+	}
+	// FilesByPath omits directories. RPM asks whether those exist too.
+	_, err := sbomcmd.ImagePath(r.root, path)
+	return err == nil
+}
+
+func (r imageResolver) FilesByPath(paths ...string) ([]syftfile.Location, error) {
+	return r.filter(r.files.FilesByPath(paths...))
+}
+
+func (r imageResolver) FilesByGlob(patterns ...string) ([]syftfile.Location, error) {
+	return r.filter(r.files.FilesByGlob(patterns...))
+}
+
+func (r imageResolver) FilesByMIMEType(types ...string) ([]syftfile.Location, error) {
+	return r.filter(r.files.FilesByMIMEType(types...))
+}
+
+func (r imageResolver) RelativeFileByPath(from syftfile.Location, path string) *syftfile.Location {
+	loc := r.files.RelativeFileByPath(from, path)
+	if loc == nil {
+		return nil
+	}
+	if _, err := r.imagePath(*loc); err != nil {
+		return nil
+	}
+	return loc
+}
+
+func (r imageResolver) AllLocations(ctx context.Context) <-chan syftfile.Location {
+	out := make(chan syftfile.Location)
+	go func() {
+		defer close(out)
+		for loc := range r.files.AllLocations(ctx) {
+			if _, err := r.imagePath(loc); err == nil {
+				select {
+				case out <- loc:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return out
+}
+
+func (r imageResolver) FileContentsByLocation(loc syftfile.Location) (io.ReadCloser, error) {
+	path, err := r.imagePath(loc)
+	if err != nil {
+		return nil, err
+	}
+	ref := loc.Reference()
+	if string(ref.RealPath) != path {
+		// AllLocations includes symlinks. Syft's lazy reader must open their image target.
+		ref.RealPath = file.Path(path)
+		loc = syftfile.NewLocationFromDirectory(loc.RealPath, loc.FileSystemID, ref)
+	}
+	return r.files.FileContentsByLocation(loc)
+}
+
+func (r imageResolver) FileMetadataByLocation(loc syftfile.Location) (syftfile.Metadata, error) {
+	if _, err := r.imagePath(loc); err != nil {
+		return syftfile.Metadata{}, err
+	}
+	return r.files.FileMetadataByLocation(loc)
+}
+
+// ID identifies the source by the digest in the request, in Syft's hex format.
+func (s *imageSource) ID() artifact.ID {
+	_, hex, _ := strings.Cut(s.metadata.ManifestDigest, ":")
+	return artifact.ID(hex)
+}
+
+// Describe identifies the mounted directory as the image of the request.
+func (s *imageSource) Describe() source.Description {
+	d := s.Source.Describe()
+	d.ID = string(s.ID())
+	d.Metadata = s.metadata
+	return d
 }
 
 // setTempDir points the temp directory of the process at dir and returns
@@ -196,15 +273,6 @@ func setTempDir(dir string) (restore func(), err error) {
 	}, nil
 }
 
-// setProgramName sets the name of the program in the arguments of the
-// process and returns the function that puts it back. stereoscope sends
-// that name to a registry as its User-Agent and has no option for another.
-func setProgramName(program string) (restore func()) {
-	previous := os.Args[0]
-	os.Args[0] = program
-	return func() { os.Args[0] = previous }
-}
-
 // sbomConfig returns the settings Syft makes an SBOM with. They are the
 // ones the grype program uses for an image, which are in an unexported
 // function of its command package (getProviderConfig, Grype 0.124.0),
@@ -222,11 +290,10 @@ func setProgramName(program string) (restore func()) {
 // None of them is read when an image is cataloged: they are for the
 // license searches and the Maven lookups, which stay off.
 //
-// An image must not make the Job read a file of its own file system or
-// reach the network. Syft runs on an image the catalogers that it tags
-// for images, which the SBOM names and TestCreateSBOM_Catalogers lists,
-// and they read the image, through the resolver of Syft, with these
-// exceptions (Syft 1.58.0):
+// Syft 1.58.0 can walk outside the base while indexing chained links.
+// The image resolver filters that index for the catalogers listed in
+// TestCreateSBOM_Catalogers. The following also have their own file or
+// network lookups:
 //
 //   - The cataloger of Go binaries can look for licenses in the module
 //     cache and in the vendor directory of the process, and at the Go
@@ -264,8 +331,7 @@ func sbomConfig(version string, parallelism int) *syft.CreateSBOMConfig {
 	// A package without a version cannot be matched.
 	cfg.Compliance.MissingVersion = cataloging.ComplianceActionDrop
 
-	// Nothing from the environment, nothing from the network and nothing
-	// from the disk of the Job but the image.
+	// The Job must not supply packages or licenses from its caches or the network.
 	cfg.Packages.Golang.Proxies = []string{"https://proxy.golang.org", "direct"}
 	cfg.Packages.Golang.NoProxy = nil
 	cfg.Packages.Golang.LocalModCacheDir = ""
@@ -285,15 +351,9 @@ func sbomConfig(version string, parallelism int) *syft.CreateSBOMConfig {
 	return cfg
 }
 
-// keepDistroMarkers lists in an SBOM the files of the image that tell
-// Grype which distribution it is, when a package owns them. Grype takes
-// an image for one of a vendor that rebuilds a distribution, RapidFort for
-// one, when the file listing of the SBOM has a file of the vendor or when
-// the image has a label of the vendor (Grype 0.124.0,
-// distro.DefaultIdentifiers), and then matches with the data of the
-// vendor. The label is in every SBOM. The file is in the SBOM of the grype
-// program when a package owns it, which is when Syft lists a file by
-// default, and so it is here.
+// keepDistroMarkers lists package-owned marker files so Grype can identify vendor
+// rebuilds. The mount has no image labels: a RapidFort image identified only by
+// its maintainer label is matched against the plain distribution.
 func keepDistroMarkers(src source.Source, s *sbom.SBOM) error {
 	var markers []string
 	for _, identifier := range distro.DefaultIdentifiers() {
@@ -452,11 +512,11 @@ func withoutFileList(metadata any) any {
 
 // writeSBOM writes an SBOM as Syft JSON to a file, all of it or no file.
 func writeSBOM(path string, s *sbom.SBOM) error {
-	file, err := os.Create(path)
+	output, err := os.Create(path)
 	if err != nil {
 		return fmt.Errorf("failed to create the SBOM file: %w", err)
 	}
-	if err := errors.Join(syftjson.NewFormatEncoder().Encode(file, *s), file.Close()); err != nil {
+	if err := errors.Join(syftjson.NewFormatEncoder().Encode(output, *s), output.Close()); err != nil {
 		// A part of an SBOM is not left behind.
 		return errors.Join(fmt.Errorf("failed to write the SBOM: %w", err), os.Remove(path))
 	}

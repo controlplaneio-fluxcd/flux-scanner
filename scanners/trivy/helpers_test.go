@@ -38,12 +38,10 @@ import (
 	javatypes "github.com/aquasecurity/trivy-java-db/pkg/types"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
-	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/static"
-	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	v1types "github.com/google/go-containerregistry/pkg/v1/types"
 	bolt "go.etcd.io/bbolt"
 
@@ -96,10 +94,6 @@ type testRegistry struct {
 	// mu guards the fields below.
 	mu sync.Mutex
 
-	// login is the user:password pair that the registry takes.
-	// Empty means that it takes everyone.
-	login string
-
 	// onRequest is called with every request, before it is answered.
 	onRequest func(r *http.Request)
 }
@@ -111,19 +105,10 @@ func newRegistry(t *testing.T) *testRegistry {
 	r.routes.Handle("/", registry.New(registry.Logger(log.New(io.Discard, "", 0))))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.mu.Lock()
-		login, onRequest := r.login, r.onRequest
+		onRequest := r.onRequest
 		r.mu.Unlock()
 		if onRequest != nil {
 			onRequest(req)
-		}
-		if login != "" {
-			if user, password, _ := req.BasicAuth(); user+":"+password != login {
-				w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusUnauthorized)
-				_, _ = w.Write([]byte(`{"errors":[{"code":"UNAUTHORIZED","message":"authentication required"}]}`))
-				return
-			}
 		}
 		r.routes.ServeHTTP(w, req)
 	}))
@@ -132,70 +117,11 @@ func newRegistry(t *testing.T) *testRegistry {
 	return r
 }
 
-// requireLogin makes the registry take one user and password only.
-func (r *testRegistry) requireLogin(user, password string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.login = user + ":" + password
-}
-
 // watch has fn called with every request to the registry.
 func (r *testRegistry) watch(fn func(req *http.Request)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.onRequest = fn
-}
-
-// push pushes an image to a repository of the registry and returns its
-// reference with its digest.
-func (r *testRegistry) push(t *testing.T, repository string, image v1.Image) string {
-	t.Helper()
-	digest, err := image.Digest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ref, err := name.NewDigest(r.host + "/" + repository + "@" + digest.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := remote.Write(ref, image); err != nil {
-		t.Fatal(err)
-	}
-	return ref.String()
-}
-
-// imageIndex builds an index with the platform of each image's config.
-func imageIndex(t *testing.T, images ...v1.Image) v1.ImageIndex {
-	t.Helper()
-	var index v1.ImageIndex = empty.Index
-	for _, image := range images {
-		config, err := image.ConfigFile()
-		if err != nil {
-			t.Fatal(err)
-		}
-		index = mutate.AppendManifests(index, mutate.IndexAddendum{
-			Add:        image,
-			Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: config.OS, Architecture: config.Architecture}},
-		})
-	}
-	return index
-}
-
-// pushIndex pushes an index to a repository and returns its reference by digest.
-func (r *testRegistry) pushIndex(t *testing.T, repository string, index v1.ImageIndex) string {
-	t.Helper()
-	digest, err := index.Digest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ref, err := name.NewDigest(r.host + "/" + repository + "@" + digest.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := remote.WriteIndex(ref, index); err != nil {
-		t.Fatal(err)
-	}
-	return ref.String()
 }
 
 // pushArtifact pushes an OCI artifact of one layer under a tag, as the
@@ -225,56 +151,36 @@ func (r *testRegistry) pushArtifact(t *testing.T, repository, mediaType string, 
 	return digest.Algorithm + "-" + digest.Hex
 }
 
-// file is a file of an image layer.
+// file is a file in a test image or archive.
 type file struct {
 	path    string
 	content []byte
 }
 
-// newLayer returns an image layer with the files.
-func newLayer(t *testing.T, files ...file) v1.Layer {
+// imageRoot writes a mounted image fixture and returns its directory.
+func imageRoot(t *testing.T, files ...file) string {
 	t.Helper()
-	var buf bytes.Buffer
-	writer := tar.NewWriter(&buf)
-	for _, f := range files {
-		header := &tar.Header{Name: f.path, Mode: 0o644, Size: int64(len(f.content)), Typeflag: tar.TypeReg}
-		if strings.HasPrefix(f.path, "usr/local/bin/") {
-			header.Mode = 0o755
-		}
-		if err := writer.WriteHeader(header); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := writer.Write(f.content); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	layer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(buf.Bytes())), nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return layer
+	root := t.TempDir()
+	writeFiles(t, root, files...)
+	return root
 }
 
-// newImage returns an image of the layers for a platform.
-func newImage(t *testing.T, platform scanner.Platform, layers ...v1.Layer) v1.Image {
+// writeFiles adds files to a mounted image fixture.
+func writeFiles(t *testing.T, root string, files ...file) {
 	t.Helper()
-	image, err := mutate.ConfigFile(empty.Image, &v1.ConfigFile{
-		OS:           platform.OS,
-		Architecture: platform.Arch,
-		RootFS:       v1.RootFS{Type: "layers"},
-	})
-	if err != nil {
-		t.Fatal(err)
+	for _, f := range files {
+		path := filepath.Join(root, f.path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mode := os.FileMode(0o644)
+		if f.path == widgetBinary {
+			mode = 0o755
+		}
+		if err := os.WriteFile(path, f.content, mode); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if image, err = mutate.AppendLayers(image, layers...); err != nil {
-		t.Fatal(err)
-	}
-	return image
 }
 
 const (
@@ -305,7 +211,7 @@ Description: test package
 // debianImage returns a small Debian 13 image for a platform: the zlib1g
 // package, the libflux1 package on arm64 only, and a Go program that
 // links example.com/flux/widget v1.2.0.
-func debianImage(t *testing.T, platform scanner.Platform) v1.Image {
+func debianImage(t *testing.T, platform scanner.Platform) string {
 	t.Helper()
 	status := debianPackage("zlib1g", "zlib", zlibVersion, platform.Arch)
 	if platform == linuxARM64 {
@@ -315,13 +221,12 @@ func debianImage(t *testing.T, platform scanner.Platform) v1.Image {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newImage(t, platform,
-		newLayer(t,
-			file{"etc/debian_version", []byte("13.1\n")},
-			file{"etc/os-release", []byte("PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"13\"\nID=debian\n")},
-			file{"var/lib/dpkg/status", []byte(status)},
-		),
-		newLayer(t, file{widgetBinary, program}),
+	return imageRoot(t,
+		file{"etc/hostname", []byte("hostname-from-the-image\n")},
+		file{"etc/debian_version", []byte("13.1\n")},
+		file{"etc/os-release", []byte("PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"13\"\nID=debian\n")},
+		file{"var/lib/dpkg/status", []byte(status)},
+		file{widgetBinary, program},
 	)
 }
 
@@ -415,22 +320,14 @@ func javaArchives(t *testing.T) map[string][]byte {
 	}
 }
 
-// javaImage returns an image with Java archives in two layers. The first
-// layer has one archive that needs a lookup, the second has three.
-func javaImage(t *testing.T) v1.Image {
+// javaImage returns a mounted image containing the test Java archives.
+func javaImage(t *testing.T) string {
 	t.Helper()
-	archives := javaArchives(t)
-	return newImage(t, linuxAMD64,
-		newLayer(t,
-			file{pomJarPath, archives[pomJarPath]},
-			file{digestJarPath, archives[digestJarPath]},
-		),
-		newLayer(t,
-			file{nameJarPath, archives[nameJarPath]},
-			file{manifestJarPath, archives[manifestJarPath]},
-			file{unknownJarPath, archives[unknownJarPath]},
-		),
-	)
+	root := t.TempDir()
+	for path, content := range javaArchives(t) {
+		writeFiles(t, root, file{path, content})
+	}
+	return root
 }
 
 // sha1Of returns the SHA-1 digest of the content, in hex.
@@ -778,10 +675,8 @@ func rpmHeader(tags map[int32]string) []byte {
 	return header.Bytes()
 }
 
-// rpmDatabase returns the content of an rpmdb.sqlite file with one
-// installed package, flux-tool 1.2.3-4.el9. It is written with the
-// SQLite driver that the program registers.
-func rpmDatabase(t *testing.T) []byte {
+// rpmDatabase returns an rpmdb.sqlite file with the named packages at 1.2.3-4.el9.
+func rpmDatabase(t *testing.T, names ...string) []byte {
 	t.Helper()
 	const (
 		tagName      = 1000
@@ -800,16 +695,18 @@ func rpmDatabase(t *testing.T) []byte {
 	if _, err := db.Exec("CREATE TABLE Packages (hnum INTEGER PRIMARY KEY AUTOINCREMENT, blob BLOB NOT NULL)"); err != nil {
 		t.Fatal(err)
 	}
-	header := rpmHeader(map[int32]string{
-		tagName:      "flux-tool",
-		tagVersion:   "1.2.3",
-		tagRelease:   "4.el9",
-		tagLicense:   "MIT",
-		tagArch:      "x86_64",
-		tagSourceRPM: "flux-tool-1.2.3-4.el9.src.rpm",
-	})
-	if _, err := db.Exec("INSERT INTO Packages (blob) VALUES (?)", header); err != nil {
-		t.Fatal(err)
+	for _, packageName := range names {
+		header := rpmHeader(map[int32]string{
+			tagName:      packageName,
+			tagVersion:   "1.2.3",
+			tagRelease:   "4.el9",
+			tagLicense:   "MIT",
+			tagArch:      "x86_64",
+			tagSourceRPM: packageName + "-1.2.3-4.el9.src.rpm",
+		})
+		if _, err := db.Exec("INSERT INTO Packages (blob) VALUES (?)", header); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -823,22 +720,22 @@ func rpmDatabase(t *testing.T) []byte {
 
 // rpmImage returns an image of a Red Hat system with the given content
 // as its RPM database.
-func rpmImage(t *testing.T, database []byte) v1.Image {
+func rpmImage(t *testing.T, database []byte) string {
 	t.Helper()
-	return newImage(t, linuxAMD64, newLayer(t,
+	return imageRoot(t,
 		file{"etc/redhat-release", []byte("Red Hat Enterprise Linux release 9.4 (Plow)\n")},
 		file{"var/lib/rpm/rpmdb.sqlite", database},
-	))
+	)
 }
 
 // fedoraImage returns an image of Fedora 40, a distribution that Trivy
 // has no advisories for, with one installed RPM package.
-func fedoraImage(t *testing.T) v1.Image {
+func fedoraImage(t *testing.T) string {
 	t.Helper()
-	return newImage(t, linuxAMD64, newLayer(t,
+	return imageRoot(t,
 		file{"etc/fedora-release", []byte("Fedora release 40 (Forty)\n")},
-		file{"var/lib/rpm/rpmdb.sqlite", rpmDatabase(t)},
-	))
+		file{"var/lib/rpm/rpmdb.sqlite", rpmDatabase(t, "flux-tool")},
+	)
 }
 
 const (
@@ -857,7 +754,7 @@ const (
 // alpineImage returns an image of Alpine 3.20.3 with the musl package,
 // whose package repositories are the ones of the given release, such as
 // v3.20 or edge. Empty means that the image names no repositories.
-func alpineImage(t *testing.T, repositories string) v1.Image {
+func alpineImage(t *testing.T, repositories string) string {
 	t.Helper()
 	files := []file{
 		{"etc/alpine-release", []byte("3.20.3\n")},
@@ -869,7 +766,7 @@ func alpineImage(t *testing.T, repositories string) v1.Image {
 			"https://dl-cdn.alpinelinux.org/alpine/" + repositories + "/main\n" +
 				"https://dl-cdn.alpinelinux.org/alpine/" + repositories + "/community\n")})
 	}
-	return newImage(t, linuxAMD64, newLayer(t, files...))
+	return imageRoot(t, files...)
 }
 
 // metadataTime is a build time for the databases of the tests that do

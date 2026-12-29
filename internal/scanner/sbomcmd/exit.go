@@ -66,9 +66,14 @@ func interrupted(ctx context.Context, opts options, step string, err error) erro
 
 // report writes how the command ended to the termination message path
 // and to the standard error, and returns the exit code.
-func (c *command) report(path string, code scanner.ExitCode, text string) scanner.ExitCode {
-	// The error of a registry can repeat what it was sent.
-	data := terminationMessage(code, scanner.Redact(text, c.secrets))
+func (c *command) report(path string, code scanner.ExitCode, text, note string) scanner.ExitCode {
+	message := scanner.TerminationMessage{Code: code, Reason: code.Reason(), Message: text}
+	if note != "" {
+		// Keep the count at the start even when long directory names have to be cut.
+		message.Message = note + "; " + text
+		message.HasClosedDirs = true
+	}
+	data := terminationMessage(message)
 	// The standard error has nowhere to report its own failure to.
 	_, _ = fmt.Fprintln(c.stderr, string(data))
 	if err := os.WriteFile(path, data, 0o644); err != nil {
@@ -79,8 +84,7 @@ func (c *command) report(path string, code scanner.ExitCode, text string) scanne
 
 // terminationMessage returns the termination message as JSON, with its
 // text cut so that the kubelet does not cut the JSON.
-func terminationMessage(code scanner.ExitCode, text string) []byte {
-	message := scanner.TerminationMessage{Code: code, Reason: code.Reason(), Message: text}
+func terminationMessage(message scanner.TerminationMessage) []byte {
 	for {
 		data, err := json.Marshal(message)
 		if err == nil && len(data) < scanner.MaxTerminationMessageSize {

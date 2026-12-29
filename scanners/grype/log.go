@@ -18,37 +18,21 @@ import (
 	"github.com/anchore/syft/syft"
 )
 
-const (
-	// maxLogValue is the length that the message and each field of a
-	// line of a library are cut at. Grype logs whole records as fields.
-	maxLogValue = 2048
-
-	// minSecretLength is the length from which a credential is replaced
-	// in the lines of the libraries. A shorter one would also replace
-	// parts of ordinary words.
-	minSecretLength = 4
-
-	// redaction is what a credential is replaced with.
-	redaction = "***"
-)
+// maxLogValue bounds each message and field. Grype logs whole records as fields.
+const maxLogValue = 2048
 
 // libraryLog is where the lines of Grype, Syft and stereoscope go. Each of
 // the three has one logger for the whole process, so this is the one
 // place they share.
 var libraryLog = newLibraryLog()
 
-// libraryLogState is what the loggers of the libraries write through: the
-// logger of the program, once it has one, and the credentials that no
-// line may show.
+// libraryLogState sends library messages to the logger of the program.
 type libraryLogState struct {
-	// mu guards the fields below.
+	// mu guards out.
 	mu sync.RWMutex
 
 	// out is the logger of the program. Nothing is logged while it is nil.
 	out *slog.Logger
-
-	// secrets holds the credentials that are replaced in every line.
-	secrets []string
 }
 
 // newLibraryLog gives each library its logger. They are set once, before
@@ -69,27 +53,9 @@ func (s *libraryLogState) use(log *slog.Logger) {
 	s.out = log
 }
 
-// hide adds credentials that no line of a library may show. Empty and
-// very short values are not added.
-func (s *libraryLogState) hide(values ...string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, value := range values {
-		if len(value) >= minSecretLength && !slices.Contains(s.secrets, value) {
-			s.secrets = append(s.secrets, value)
-		}
-	}
-}
-
-// clean returns a value of a line as it is logged: as text, without the
-// credentials, and cut when it is long.
-func (s *libraryLogState) clean(value any) string {
+// logValue returns a library message or field as text, cut when it is long.
+func logValue(value any) string {
 	text := fmt.Sprint(value)
-	s.mu.RLock()
-	for _, secret := range s.secrets {
-		text = strings.ReplaceAll(text, secret, redaction)
-	}
-	s.mu.RUnlock()
 	if len(text) > maxLogValue {
 		text = strings.ToValidUTF8(text[:maxLogValue], "") + "..."
 	}
@@ -136,16 +102,16 @@ func (l libraryLogger) log(level slog.Level, message string) {
 		}
 		if fields != nil {
 			for _, key := range slices.Sorted(maps.Keys(fields)) {
-				attrs = append(attrs, slog.String(key, l.state.clean(fields[key])))
+				attrs = append(attrs, slog.String(key, logValue(fields[key])))
 			}
 			continue
 		}
 		if i+1 < len(l.fields) {
-			attrs = append(attrs, slog.String(fmt.Sprint(l.fields[i]), l.state.clean(l.fields[i+1])))
+			attrs = append(attrs, slog.String(fmt.Sprint(l.fields[i]), logValue(l.fields[i+1])))
 			i++
 		}
 	}
-	out.Log(context.Background(), level, l.state.clean(message), attrs...)
+	out.Log(context.Background(), level, logValue(message), attrs...)
 }
 
 // Errorf logs an error of the library.
