@@ -143,6 +143,15 @@ func TestScannerConfigReconciler_ClusterRequirements(t *testing.T) {
 	_, err = s.reconcile(ctx)
 	g.Expect(err).To(MatchError(ContainSubstring(server.err.Error())))
 	g.Expect(s.Jobs.clusterSupport().problem).To(ContainSubstring(server.version))
+	tc.scanner.Restart()
+	s.ScannerMonitor.Poll(ctx)
+	s.ScannerMonitor.Scanner = unreachableScanner(g)
+	calls := server.calls
+	_, err = s.reconcile(ctx)
+	g.Expect(err).To(MatchError(ContainSubstring("/v1/config")))
+	g.Expect(errors.Is(err, server.err)).To(BeFalse())
+	g.Expect(server.calls).To(Equal(calls + 1))
+	s.ScannerMonitor.Scanner = tc.scanner.Client
 	server.err, server.version = nil, "v1.35"
 	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
 	g.Expect(s.Jobs.clusterSupport().supported()).To(BeTrue())
@@ -668,12 +677,12 @@ func (s *configTest) expectApplied(t *testing.T, ctx context.Context, artifact *
 	}))
 }
 
-func (s *configTest) expectFailure(t *testing.T, ctx context.Context, sentence, retained string) error {
+func (s *configTest) expectFailure(t *testing.T, ctx context.Context, sentence, retained string) time.Duration {
 	t.Helper()
 	g := NewWithT(t)
 	result, err := s.reconcile(ctx)
-	g.Expect(result.IsZero()).To(BeTrue())
-	g.Expect(err).NotTo(MatchError(reconcile.TerminalError(nil)))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", 2*time.Minute)))
 	s.refresh(ctx, g)
 	cond := conditions.Get(s.obj, fluxcdv1.VEXSourceReadyCondition)
 	g.Expect(cond).NotTo(BeNil())
@@ -688,7 +697,7 @@ func (s *configTest) expectFailure(t *testing.T, ctx context.Context, sentence, 
 		msg += "the statements of revision " + retained + " stay in force"
 	}
 	g.Expect(cond.Message).To(Equal(msg))
-	return err
+	return result.RequeueAfter
 }
 
 func (s *configTest) restart() *configTest {
@@ -912,7 +921,7 @@ func TestScannerConfigReconciler_VEXRejectedRevision(t *testing.T) {
 	g.Expect(s.VEX.changes).To(Receive())
 	s.publishVEX(t, "second", testserver.File{Name: "vex/old.json", Body: `{"@context":"https://openvex.dev/ns"}`})
 	const rejection = `no usable OpenVEX document under "vex" (1 skipped)`
-	g.Expect(s.expectFailure(t, ctx, rejection, prefix)).To(MatchError(vexRejection(rejection)))
+	s.expectFailure(t, ctx, rejection, prefix)
 	g.Expect(s.VEX.source.Load()).To(BeIdenticalTo(source))
 	g.Expect(s.VEX.changes).NotTo(Receive())
 	g.Expect(conditions.IsReady(s.obj)).To(BeTrue())
@@ -942,7 +951,7 @@ func TestScannerConfigReconciler_VEXReferenceChanges(t *testing.T) {
 
 	s.obj.Spec.VEX.SourceRef.Name = "other"
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
-	g.Expect(apierrors.IsNotFound(s.expectFailure(t, ctx, "the source was not found", ""))).To(BeTrue())
+	s.expectFailure(t, ctx, "the source was not found", "")
 	g.Expect(s.VEX.source.Load()).To(BeNil())
 	g.Expect(s.obj.Status.VEXSource).To(BeNil())
 	g.Expect(s.VEX.changes).To(Receive())
@@ -986,7 +995,7 @@ func TestScannerConfigReconciler_VEXReferenceChanges(t *testing.T) {
 
 	s.obj.Spec.VEX = &fluxcdv1.VEXConfig{SourceRef: &fluxcdv1.VEXSourceReference{Kind: sourcev1.BucketKind, Name: "absent"}}
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
-	g.Expect(apierrors.IsNotFound(s.expectFailure(t, ctx, "the source was not found", ""))).To(BeTrue())
+	s.expectFailure(t, ctx, "the source was not found", "")
 	s.obj.Spec.VEX.SourceRef = nil
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
 	g.Expect(s.reconcile(ctx)).To(Equal(ctrl.Result{RequeueAfter: 10 * time.Minute}))
@@ -1046,8 +1055,8 @@ func TestScannerConfigReconciler_VEXEarlyReturns(t *testing.T) {
 func TestScannerConfigReconciler_VEXSettingsOutcomes(t *testing.T) {
 	for _, tt := range []struct{ settings, source, returned string }{
 		{"refused", "applied", "interval"},
-		{"applied", "missing", "source"},
-		{"refused", "missing", "source"},
+		{"applied", "missing", "source delay"},
+		{"refused", "missing", "source delay"},
 		{"refused", "none", "interval"},
 		{"retry", "applied", "settings"},
 		{"retry", "missing", "settings"},
@@ -1087,14 +1096,15 @@ func TestScannerConfigReconciler_VEXSettingsOutcomes(t *testing.T) {
 			case "interval":
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(result.RequeueAfter).To(Equal(10 * time.Minute))
-			case "source":
-				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
-				g.Expect(err.Error()).To(ContainSubstring("policies"))
+			case "source delay":
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(result.RequeueAfter).To(Equal(750 * time.Millisecond))
 			case "settings":
 				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 				g.Expect(err.Error()).To(ContainSubstring("missing-ca"))
 			case "restore":
 				g.Expect(err).To(MatchError(ContainSubstring("/v1/config")))
+				g.Expect(apierrors.IsNotFound(err)).To(BeFalse())
 			}
 			if err != nil {
 				g.Expect(result.IsZero()).To(BeTrue())
@@ -1119,6 +1129,77 @@ func TestScannerConfigReconciler_VEXSettingsOutcomes(t *testing.T) {
 				g.Expect(conditions.IsFalse(s.obj, fluxcdv1.VEXSourceReadyCondition)).To(BeTrue())
 				g.Expect(conditions.GetReason(s.obj, fluxcdv1.VEXSourceReadyCondition)).To(Equal(meta.ArtifactFailedReason))
 			}
+		})
+	}
+}
+
+func TestScannerConfigReconciler_VEXBackoff(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	s := newConfigTest(newTestController(t))
+	s.createVEX(t, sourcev1.ExternalArtifactKind)
+	for failures := range 12 {
+		want := min(750*time.Millisecond<<failures, 2*time.Minute)
+		g.Expect(s.expectFailure(t, ctx, "the source was not found", "")).To(Equal(want))
+	}
+}
+
+func TestScannerConfigReconciler_VEXClusterCheckFailure(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	s := newConfigTest(newTestController(t))
+	s.createVEX(t, sourcev1.ExternalArtifactKind)
+	s.Discovery = &serverVersion{err: errors.New("discovery failed")}
+	result, err := s.reconcile(ctx)
+	g.Expect(err).To(MatchError("failed to discover the API server version: discovery failed"))
+	g.Expect(result.IsZero()).To(BeTrue())
+	s.refresh(ctx, g)
+	g.Expect(conditions.IsFalse(s.obj, fluxcdv1.VEXSourceReadyCondition)).To(BeTrue())
+
+	s.obj.Spec.Database = &fluxcdv1.DatabaseConfig{CertSecretRef: &meta.LocalObjectReference{Name: "missing-ca"}}
+	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
+	result, err = s.reconcile(ctx)
+	g.Expect(err).To(MatchError(`cannot read database Secret "missing-ca": secrets "missing-ca" not found`))
+	g.Expect(result.IsZero()).To(BeTrue())
+
+	s.Discovery = testDiscovery
+	s.refresh(ctx, g)
+	s.obj.Spec.Database = nil
+	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
+	g.Expect(s.expectFailure(t, ctx, "the source was not found", "")).To(Equal(3 * time.Second))
+}
+
+func TestScannerConfigReconciler_VEXBackoffReset(t *testing.T) {
+	for _, reset := range []string{"success", "changed reference", "removed reference", "restart"} {
+		t.Run(reset, func(t *testing.T) {
+			ctx, g := t.Context(), NewWithT(t)
+			s := newConfigTest(newTestController(t))
+			s.createVEX(t, sourcev1.ExternalArtifactKind)
+			for i := range 2 {
+				g.Expect(s.expectFailure(t, ctx, "the source was not found", "")).To(Equal(750 * time.Millisecond << i))
+			}
+
+			sentence, retained := "the source was not found", ""
+			switch reset {
+			case "success":
+				a := s.publishVEX(t, "first", goodVEXFile)
+				s.expectApplied(t, ctx, a, "1 document, 1 statement")
+				s.replaceSourceArtifact(t, nil)
+				sentence, retained = "the source has no artifact", a.Revision
+			case "changed reference":
+				s.obj.Spec.VEX.SourceRef.Name = "other"
+				g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
+			case "removed reference":
+				ref := s.obj.Spec.VEX
+				s.obj.Spec.VEX = nil
+				g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
+				g.Expect(s.reconcile(ctx)).To(Equal(ctrl.Result{RequeueAfter: scannerConfigInterval}))
+				s.refresh(ctx, g)
+				s.obj.Spec.VEX = ref
+				g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
+			case "restart":
+				s = s.restart()
+				s.ScannerMonitor.Poll(ctx)
+			}
+			g.Expect(s.expectFailure(t, ctx, sentence, retained)).To(Equal(750 * time.Millisecond))
 		})
 	}
 }
@@ -1208,7 +1289,7 @@ func TestScannerConfigReconciler_VEXDownloadFailures(t *testing.T) {
 			case "deadline":
 				s.downloadTimeout = 250 * time.Millisecond
 			}
-			g.Expect(s.expectFailure(t, ctx, tt.sentence, good.Revision)).To(HaveOccurred())
+			s.expectFailure(t, ctx, tt.sentence, good.Revision)
 			g.Expect(s.VEX.source.Load()).To(BeIdenticalTo(source))
 			g.Expect(s.obj.Status.VEXSource).To(Equal(&fluxcdv1.VEXSourceStatus{LastAttemptedRevision: "revision",
 				LastAppliedRevision: good.Revision, LastAppliedDigest: good.Digest}))
@@ -1260,7 +1341,7 @@ func TestScannerConfigReconciler_VEXLimits(t *testing.T) {
 			s := newConfigTest(newTestController(t))
 			s.createVEX(t, sourcev1.ExternalArtifactKind)
 			s.publishVEX(t, "over", tt.files(tt.max+1)...)
-			g.Expect(s.expectFailure(t, ctx, tt.failure, "")).To(MatchError(vexRejection(tt.failure)))
+			s.expectFailure(t, ctx, tt.failure, "")
 			g.Expect(s.obj.Status.VEXSource.LastAppliedDigest).To(BeEmpty())
 			a := s.publishVEX(t, "exactly", tt.files(tt.max)...)
 			s.expectApplied(t, ctx, a, tt.atLimit)
@@ -1269,7 +1350,6 @@ func TestScannerConfigReconciler_VEXLimits(t *testing.T) {
 }
 
 func TestScannerConfigReconciler_VEXExhaustedBudgets(t *testing.T) {
-	g := NewWithT(t)
 	ctx := ctrl.LoggerInto(t.Context(), zap.New(zap.WriteTo(io.Discard)))
 	s := newConfigTest(newTestController(t))
 	s.createVEX(t, sourcev1.ExternalArtifactKind)
@@ -1282,7 +1362,7 @@ func TestScannerConfigReconciler_VEXExhaustedBudgets(t *testing.T) {
 		{vexTestContext + `,"statements":[{},{}]}`, `more than 10,000 statements in the OpenVEX documents under "vex"`},
 	} {
 		s.publishVEX(t, "both budgets", testserver.File{Name: "vex/a.json", Body: first}, testserver.File{Name: "vex/b.json", Body: tt.last})
-		g.Expect(s.expectFailure(t, ctx, tt.sentence, "")).To(MatchError(vexRejection(tt.sentence)))
+		s.expectFailure(t, ctx, tt.sentence, "")
 	}
 }
 
@@ -1341,7 +1421,7 @@ func TestScannerConfigReconciler_VEXArchiveEntries(t *testing.T) {
 			tmp := t.TempDir()
 			t.Setenv("TMPDIR", tmp)
 			if tt.rejected {
-				g.Expect(s.expectFailure(t, ctx, "the artifact could not be fetched or unpacked", "")).To(HaveOccurred())
+				s.expectFailure(t, ctx, "the artifact could not be fetched or unpacked", "")
 			} else {
 				s.expectApplied(t, ctx, a, "1 document, 1 statement")
 				g.Expect(s.VEX.applied.Documents).To(HaveLen(1))
@@ -1370,7 +1450,7 @@ func TestScannerConfigReconciler_VEXSourceReadErrors(t *testing.T) {
 	g.Expect(s.events.Events).To(Receive(HaveSuffix("applied revision " + revision + ": 1 document, 1 statement")))
 	source := s.VEX.source.Load()
 	s.replaceSourceArtifact(t, nil)
-	g.Expect(s.expectFailure(t, ctx, "the source has no artifact", a.Revision)).To(MatchError("the source has no artifact"))
+	s.expectFailure(t, ctx, "the source has no artifact", a.Revision)
 	for _, tt := range []struct {
 		err      error
 		sentence string
@@ -1380,7 +1460,13 @@ func TestScannerConfigReconciler_VEXSourceReadErrors(t *testing.T) {
 		{errors.New("private API server detail"), "the source could not be read"},
 	} {
 		s.APIReader = unreadableSource{Reader: testClient, err: tt.err}
-		g.Expect(s.expectFailure(t, ctx, tt.sentence, a.Revision)).To(MatchError(tt.err))
+		var log bytes.Buffer
+		s.expectFailure(t, ctrl.LoggerInto(ctx, zap.New(zap.WriteTo(&log))), tt.sentence, a.Revision)
+		var failures []string
+		g.Expect(strings.Split(log.String(), "\n")).To(ContainElement(ContainSubstring(`"msg":"Failed to apply VEX source"`), &failures))
+		g.Expect(failures).To(HaveLen(1))
+		g.Expect(failures[0]).To(ContainSubstring(`"source":"ExternalArtifact/%s/policies"`, s.Namespace))
+		g.Expect(failures[0]).To(ContainSubstring(`"error":%q`, tt.err.Error()))
 		g.Expect(s.VEX.source.Load()).To(BeIdenticalTo(source))
 		g.Expect(s.obj.Status.VEXSource.LastAppliedDigest).To(Equal(a.Digest))
 	}
@@ -1406,10 +1492,10 @@ func TestScannerConfigReconciler_VEXRetry(t *testing.T) {
 				sentence = "the artifact could not be fetched or unpacked"
 			}
 			_, requests := countDownloads(t)
-			g.Expect(s.expectFailure(t, ctx, sentence, "")).To(HaveOccurred())
+			s.expectFailure(t, ctx, sentence, "")
 			g.Expect(s.events.Events).To(Receive(HavePrefix("Warning ArtifactFailed ")))
 			before := s.obj.ResourceVersion
-			g.Expect(s.expectFailure(t, ctx, sentence, "")).To(HaveOccurred())
+			s.expectFailure(t, ctx, sentence, "")
 			g.Expect(requests.Load()).To(Equal(int32(2)))
 			g.Expect(s.obj.ResourceVersion).To(Equal(before))
 			g.Expect(s.events.Events).NotTo(Receive())
@@ -1459,7 +1545,7 @@ func TestScannerConfigReconciler_VEXDigestAndRevision(t *testing.T) {
 	g.Expect(s.VEX.changes).To(Receive())
 	s.publishVEX(t, "broken", testserver.File{Name: "vex/bad.json", Body: vexTestContext + `,"statements":false}`})
 	const rejection = `no usable OpenVEX document under "./vex" (1 skipped)`
-	g.Expect(s.expectFailure(t, ctx, rejection, a.Revision)).To(MatchError(vexRejection(rejection)))
+	s.expectFailure(t, ctx, rejection, a.Revision)
 	g.Expect(s.events.Events).To(Receive(HavePrefix("Warning ArtifactFailed ")))
 	s.replaceSourceArtifact(t, a)
 	s.expectApplied(t, ctx, a, "1 document, 0 statements")
@@ -1482,7 +1568,7 @@ func TestScannerConfigReconciler_VEXDigestAndRevision(t *testing.T) {
 	}})).To(Succeed())
 	s = s.restart()
 	s.ScannerMonitor.Poll(ctx)
-	g.Expect(apierrors.IsNotFound(s.expectFailure(t, ctx, "the source was not found", a.Revision))).To(BeTrue())
+	s.expectFailure(t, ctx, "the source was not found", a.Revision)
 	g.Expect(s.obj.Status.VEXSource).To(Equal(&fluxcdv1.VEXSourceStatus{
 		LastAppliedRevision: a.Revision, LastAppliedDigest: a.Digest, LastAttemptedRevision: a.Revision,
 	}))
@@ -1508,7 +1594,7 @@ func TestScannerConfigReconciler_VEXFailureEvents(t *testing.T) {
 	s := newConfigTest(newTestController(t))
 	s.createVEX(t, sourcev1.ExternalArtifactKind)
 	for i := range 3 {
-		g.Expect(apierrors.IsNotFound(s.expectFailure(t, ctx, "the source was not found", ""))).To(BeTrue())
+		s.expectFailure(t, ctx, "the source was not found", "")
 		if i == 0 {
 			g.Expect(s.events.Events).To(Receive(HavePrefix("Warning ArtifactFailed ")))
 		}
@@ -1516,11 +1602,11 @@ func TestScannerConfigReconciler_VEXFailureEvents(t *testing.T) {
 	}
 	s.obj.Spec.Scan = &fluxcdv1.ScanConfig{Concurrency: new(int32(3))}
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
-	g.Expect(apierrors.IsNotFound(s.expectFailure(t, ctx, "the source was not found", ""))).To(BeTrue())
+	s.expectFailure(t, ctx, "the source was not found", "")
 	g.Expect(s.events.Events).NotTo(Receive())
 	s.publishVEX(t, "first", goodVEXFile)
 	s.replaceSourceArtifact(t, nil)
-	g.Expect(s.expectFailure(t, ctx, "the source has no artifact", "")).To(MatchError("the source has no artifact"))
+	s.expectFailure(t, ctx, "the source has no artifact", "")
 	g.Expect(s.events.Events).To(Receive(Equal("Warning ArtifactFailed " + conditions.GetMessage(s.obj, fluxcdv1.VEXSourceReadyCondition))))
 }
 
@@ -1561,7 +1647,7 @@ func TestScannerConfigReconciler_VEXStoreFailure(t *testing.T) {
 	source := s.VEX.source.Load()
 	s.VEX.dir = file
 	next := s.publishVEX(t, "second", testserver.File{Name: "vex/empty.json", Body: vexTestEmpty})
-	g.Expect(s.expectFailure(t, ctx, "the documents could not be stored", a.Revision)).To(HaveOccurred())
+	s.expectFailure(t, ctx, "the documents could not be stored", a.Revision)
 	g.Expect(s.VEX.source.Load()).To(BeIdenticalTo(source))
 	g.Expect(s.VEX.changes).NotTo(Receive())
 	g.Expect(s.obj.Status.VEXSource.LastAppliedDigest).To(Equal(a.Digest))
@@ -1645,7 +1731,7 @@ func TestScannerConfigReconciler_VEXUnusableStoredFile(t *testing.T) {
 			s = s.restart()
 			s.ScannerMonitor.Poll(ctx)
 			s.replaceSourceArtifact(t, nil)
-			g.Expect(s.expectFailure(t, ctx, "the source has no artifact", "")).To(MatchError("the source has no artifact"))
+			s.expectFailure(t, ctx, "the source has no artifact", "")
 			g.Expect(s.obj.Status.VEXSource).To(BeNil())
 			g.Expect(s.VEX.source.Load()).To(BeNil())
 			if tt.removed {
@@ -1679,7 +1765,7 @@ func TestScannerConfigReconciler_VEXFetchAfterScannerRestart(t *testing.T) {
 		configured.Store(err == nil && status.Configured && status.ConfigDigest == appliedDigest)
 		http.NotFound(w, r)
 	}))
-	g.Expect(s.expectFailure(t, ctx, "the artifact was not found on the server", a.Revision)).To(HaveOccurred())
+	s.expectFailure(t, ctx, "the artifact was not found on the server", a.Revision)
 	g.Expect(configured.Load()).To(BeTrue())
 }
 

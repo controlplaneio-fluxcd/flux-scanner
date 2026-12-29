@@ -22,9 +22,9 @@ import (
 
 const scannerConfigInterval = 10 * time.Minute
 
-// scannerConfigRateLimiter backs off failed reconciliations up to the next periodic check.
-func scannerConfigRateLimiter() workqueue.TypedRateLimiter[reconcile.Request] {
-	return workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](750*time.Millisecond, scannerConfigInterval)
+// scannerConfigRateLimiter doubles the retry delay from 750 ms up to the given limit.
+func scannerConfigRateLimiter(limit time.Duration) workqueue.TypedRateLimiter[reconcile.Request] {
+	return workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](750*time.Millisecond, limit)
 }
 
 // SetupWithManager watches the singleton and changes reported by the scanner.
@@ -37,6 +37,6 @@ func (r *ScannerConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.TypedEnqueueRequestsFromMapFunc(func(context.Context, struct{}) []reconcile.Request {
 				return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: r.Namespace, Name: fluxcdv1.ScannerConfigName}}}
 			}))).
-		WithOptions(controller.Options{RateLimiter: scannerConfigRateLimiter(), MaxConcurrentReconciles: 1}).
+		WithOptions(controller.Options{RateLimiter: scannerConfigRateLimiter(scannerConfigInterval), MaxConcurrentReconciles: 1}).
 		Complete(r)
 }

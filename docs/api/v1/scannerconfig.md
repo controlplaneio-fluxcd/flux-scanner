@@ -295,7 +295,8 @@ A missing index makes `DatabaseReady` false and a failed index download sets
 
 `Ready` does not depend on `VEXSourceReady`. While the source fails, the
 statements of the last applied revision stay in force, and the controller
-emits an `ArtifactFailed` warning event and retries with backoff.
+emits an `ArtifactFailed` warning event and retries with a delay that doubles
+from 750 ms up to two minutes.
 
 When something of a revision was skipped, the message of the condition has
 the counts, such as `Applied 7 documents, 31 statements; skipped 1 document,

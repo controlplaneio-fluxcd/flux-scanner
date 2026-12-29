@@ -15,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -35,6 +36,7 @@ type ScannerConfigReconciler struct {
 	Jobs            *SBOMJobs
 	VEX             *VEXStore
 	downloadTimeout time.Duration
+	sourceLimiter   workqueue.TypedRateLimiter[reconcile.Request]
 
 	// Only the singleton's reconciliation accesses the last accepted settings.
 	last *scanner.Config
@@ -60,17 +62,22 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		// The first poll enqueues the object even if the scanner does not answer.
 		return ctrl.Result{}, nil
 	}
-	periodic := ctrl.Result{RequeueAfter: scannerConfigInterval}
+	result := ctrl.Result{RequeueAfter: scannerConfigInterval}
 	if apierrors.IsNotFound(err) || !obj.DeletionTimestamp.IsZero() {
 		if r.last == nil {
 			ctrl.LoggerFrom(ctx).Info("Waiting for ScannerConfig; scanning cannot start without settings")
 		} else {
 			ctrl.LoggerFrom(ctx).Info("ScannerConfig is absent; keeping the last applied settings")
 		}
-		if err := errors.Join(r.restore(ctx, digest), r.Jobs.checkCluster(ctx, r.Discovery)); err != nil {
-			return ctrl.Result{}, err
+		restoreErr := r.restore(ctx, digest)
+		checkErr := r.Jobs.checkCluster(ctx, r.Discovery)
+		if restoreErr != nil {
+			return ctrl.Result{}, restoreErr
 		}
-		return periodic, nil
+		if checkErr != nil {
+			return ctrl.Result{}, checkErr
+		}
+		return result, nil
 	}
 
 	before := obj.DeepCopy()
@@ -112,9 +119,12 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		// A restart can coincide with a bad edit or a missing Secret.
 		restoreErr = r.restore(ctx, digest)
 	}
-	var sourceErr error
 	if ref != nil {
-		sourceErr = r.reconcileVEX(ctx, obj, *ref)
+		if err := r.reconcileVEX(ctx, obj, *ref); err != nil {
+			result.RequeueAfter = r.sourceLimiter.When(req)
+		} else {
+			r.sourceLimiter.Forget(req)
+		}
 	}
 	if !equality.Semantic.DeepEqual(before.Status, obj.Status) {
 		patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
@@ -127,12 +137,10 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, restoreErr
 	case err != nil && !errors.Is(err, reconcile.TerminalError(nil)):
 		return ctrl.Result{}, err
-	case sourceErr != nil:
-		return ctrl.Result{}, sourceErr
 	case checkErr != nil:
 		return ctrl.Result{}, checkErr
 	}
-	return periodic, nil
+	return result, nil
 }
 
 // apply resolves the spec and publishes the Job settings only after the scanner accepts its own.

@@ -461,7 +461,8 @@ persists the verified documents on its volume. The message of `VEXSourceReady`
 says what failed. For a rejected revision or a failed download,
 `.status.vexSource.lastAttemptedRevision` on `ScannerConfig/flux-scanner` holds
 the revision that failed and `.status.vexSource.lastAppliedRevision` the one in
-force. The controller retries with backoff up to 10 minutes.
+force. The controller retries with a delay that doubles from 750 ms up to
+two minutes.
 
 If you change `.spec.vex.sourceRef` to a different source or path and that new
 source fails, the statements from the previous source are cleared instead of
