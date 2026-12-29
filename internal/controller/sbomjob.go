@@ -106,9 +106,18 @@ type SBOMJobOptions struct {
 	// as a Job reaches it, such as http://flux-scanner.flux-system.svc:9292.
 	UploadURL string
 
+	sbomJobSettings
+}
+
+// sbomJobSettings holds the Job options supplied by ScannerConfig.
+type sbomJobSettings struct {
 	// Provider is where the sbom command gets registry credentials
 	// besides the pull secrets: generic, aws, azure or gcp.
 	Provider string
+
+	// RegistryCertSecret and RegistryProxySecret are mounted by name when set.
+	RegistryCertSecret  string
+	RegistryProxySecret string
 
 	// MemoryLimit is the memory limit of the container of a Job.
 	MemoryLimit resource.Quantity
@@ -123,6 +132,48 @@ type SBOMJobOptions struct {
 
 	// MaxJobs is the number of Jobs that run at once.
 	MaxJobs int
+}
+
+// sameJob compares the settings of one Job, excluding how many Jobs may run at once.
+func (s sbomJobSettings) sameJob(other sbomJobSettings) bool {
+	return s.Provider == other.Provider && s.RegistryCertSecret == other.RegistryCertSecret &&
+		s.RegistryProxySecret == other.RegistryProxySecret && s.Deadline == other.Deadline &&
+		s.MemoryLimit.Equal(other.MemoryLimit) && s.TempLimit.Equal(other.TempLimit)
+}
+
+// adoptedJobSettings recovers the settings of a Job started by an earlier controller.
+func adoptedJobSettings(job *batchv1.Job) sbomJobSettings {
+	var settings sbomJobSettings
+	pod := &job.Spec.Template.Spec
+	for _, c := range pod.Containers {
+		if c.Name != sbomContainerName {
+			continue
+		}
+		settings.MemoryLimit = *c.Resources.Limits.Memory()
+		for _, arg := range c.Args {
+			flag, value, _ := strings.Cut(arg, "=")
+			switch flag {
+			case "--" + scanner.FlagProvider:
+				settings.Provider = value
+			case "--" + scanner.FlagDeadline:
+				deadline, err := time.ParseDuration(value)
+				if err == nil {
+					settings.Deadline = deadline + sbomCommandMargin
+				}
+			}
+		}
+	}
+	for _, v := range pod.Volumes {
+		switch {
+		case v.Name == "temp" && v.EmptyDir != nil && v.EmptyDir.SizeLimit != nil:
+			settings.TempLimit = *v.EmptyDir.SizeLimit
+		case v.Name == "registry-cert" && v.Secret != nil:
+			settings.RegistryCertSecret = v.Secret.SecretName
+		case v.Name == "registry-proxy" && v.Secret != nil:
+			settings.RegistryProxySecret = v.Secret.SecretName
+		}
+	}
+	return settings
 }
 
 // Validate checks the settings of the SBOM Jobs.
@@ -151,8 +202,14 @@ func (o SBOMJobOptions) Validate() error {
 	if o.Deadline < 2*sbomCommandMargin {
 		errs = append(errs, fmt.Errorf("the deadline of an SBOM job must be at least %s", 2*sbomCommandMargin))
 	}
+	if o.Deadline > 24*time.Hour {
+		errs = append(errs, errors.New("the deadline of an SBOM job must be at most 24h"))
+	}
 	if o.MaxJobs < 1 {
 		errs = append(errs, errors.New("the number of SBOM jobs at once must be at least 1"))
+	}
+	if o.MaxJobs > 64 {
+		errs = append(errs, errors.New("the number of SBOM jobs at once must be at most 64"))
 	}
 	return errors.Join(errs...)
 }
@@ -227,10 +284,7 @@ func sbomJobFinished(job *batchv1.Job) (finished, succeeded bool) {
 	return finished, false
 }
 
-// sbomJobPullSecrets returns the names of the image pull secrets of the
-// service account of the SBOM Jobs. The service account is read from the
-// API server every time, as nothing watches it. The controller reads the
-// names only and never a Secret.
+// sbomJobPullSecrets reads the pull Secret names from the Job service account.
 func sbomJobPullSecrets(ctx context.Context, reader client.Reader, namespace string) ([]string, error) {
 	var account corev1.ServiceAccount
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: SBOMJobName}, &account); err != nil {
@@ -298,9 +352,7 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, tem
 	if len(pullSecrets) > 0 {
 		args = append(args, arg(scanner.FlagPullSecretsDir, sbomPullSecretsDir))
 	}
-	for i, name := range pullSecrets {
-		// The name of a Secret can be longer than the name of a volume.
-		volume := fmt.Sprintf("pull-secret-%d", i)
+	mountSecret := func(volume, name, path string) {
 		volumes = append(volumes, corev1.Volume{
 			Name: volume,
 			VolumeSource: corev1.VolumeSource{
@@ -310,9 +362,21 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, tem
 		})
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      volume,
-			MountPath: sbomPullSecretsDir + "/" + name,
+			MountPath: path,
 			ReadOnly:  true,
 		})
+	}
+	for i, name := range pullSecrets {
+		// The name of a Secret can be longer than the name of a volume.
+		mountSecret(fmt.Sprintf("pull-secret-%d", i), name, sbomPullSecretsDir+"/"+name)
+	}
+	if opts.RegistryCertSecret != "" {
+		mountSecret("registry-cert", opts.RegistryCertSecret, "/registry-cert")
+		args = append(args, arg(scanner.FlagRegistryCertDir, "/registry-cert"))
+	}
+	if opts.RegistryProxySecret != "" {
+		mountSecret("registry-proxy", opts.RegistryProxySecret, "/registry-proxy")
+		args = append(args, arg(scanner.FlagRegistryProxyDir, "/registry-proxy"))
 	}
 
 	memoryRequest := sbomMemoryRequest

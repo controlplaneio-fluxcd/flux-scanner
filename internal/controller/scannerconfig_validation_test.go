@@ -16,7 +16,37 @@ import (
 	"sigs.k8s.io/yaml"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
+
+func TestScannerConfig_DatabaseMirrors(t *testing.T) {
+	g := NewWithT(t)
+	for _, uri := range []string{"https://mirror.example/v6/latest.json", "http://[::1]:8080/db"} {
+		cfg := scanner.Config{}
+		db := fluxcdv1.DatabaseConfig{Grype: &fluxcdv1.GrypeDatabaseConfig{URL: uri}}
+		g.Expect(databaseMirrors(&cfg, db, "grype")).To(Succeed())
+		g.Expect(cfg.Grype.URL).To(Equal(uri))
+		g.Expect(databaseMirrors(&cfg, db, "trivy")).NotTo(Succeed())
+	}
+	for _, uri := range []string{"ftp://host", "https://:443", "https://host:port", "http://host/%zz",
+		"https://host:65536", "https://host:80:80", "https://[not-an-address]:80",
+		"https://user@host", "https://user:pass@host", "https://host?", "https://host/#", "https://host/path with space"} {
+		db := fluxcdv1.DatabaseConfig{Grype: &fluxcdv1.GrypeDatabaseConfig{URL: uri}}
+		g.Expect(databaseMirrors(&scanner.Config{}, db, "grype")).NotTo(Succeed(), uri)
+	}
+	vuln := []string{"mirror.example:5000/db:2", "ghcr.io/aquasecurity/trivy-db:2"}
+	java := []string{"mirror.example/trivy-java-db:1"}
+	db := fluxcdv1.DatabaseConfig{Trivy: &fluxcdv1.TrivyDatabaseConfig{Repositories: vuln, JavaRepositories: java}}
+	cfg := scanner.Config{}
+	g.Expect(databaseMirrors(&cfg, db, "trivy")).To(Succeed())
+	g.Expect(cfg.Trivy).To(Equal(&scanner.TrivyConfig{Repositories: vuln, JavaRepositories: java}))
+	g.Expect(databaseMirrors(&cfg, db, "grype")).NotTo(Succeed())
+	for _, ref := range []string{"repo", "mirror.example:5000/db", "repo:tag@" + testDigest("1234"), "https://mirror.example/db:2"} {
+		for _, section := range []*fluxcdv1.TrivyDatabaseConfig{{Repositories: []string{ref}}, {JavaRepositories: []string{ref}}} {
+			g.Expect(databaseMirrors(&cfg, fluxcdv1.DatabaseConfig{Trivy: section}, "trivy")).NotTo(Succeed(), ref)
+		}
+	}
+}
 
 // The messages of the CEL rules of the ScannerConfig CRD.
 const (

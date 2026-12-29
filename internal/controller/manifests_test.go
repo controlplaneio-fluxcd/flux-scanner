@@ -190,6 +190,9 @@ func TestManifests_Overlays(t *testing.T) {
 			}
 			g.Expect(kinds).ToNot(HaveKey("Namespace"))
 			g.Expect(kinds).To(HaveKeyWithValue("CustomResourceDefinition", 2))
+			settings := findManifest[fluxcdv1.ScannerConfig](g, objects, fluxcdv1.ScannerConfigKind, fluxcdv1.ScannerConfigName)
+			g.Expect(settings.Namespace).To(Equal(installNamespace))
+			g.Expect(settings.Spec).To(Equal(fluxcdv1.ScannerConfigSpec{}))
 
 			// The scanner is the one of the engine, next to the controller.
 			deployment := findManifest[appsv1.Deployment](g, objects, "Deployment", "flux-scanner")
@@ -291,11 +294,12 @@ func TestManifests_Overlays(t *testing.T) {
 			account := findManifest[corev1.ServiceAccount](g, objects, "ServiceAccount", SBOMJobName)
 			g.Expect(*account.AutomountServiceAccountToken).To(BeFalse())
 
-			// The role of the controller in its namespace, for the Jobs,
-			// their pods and their service account, bound to its account.
 			role := findManifest[rbacv1.Role](g, objects, "Role", "flux-scanner-manager-role")
+			configGroup := []string{fluxcdv1.GroupVersion.Group}
 			g.Expect(role.Rules).To(ConsistOf(
-				rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"}},
+				rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods", "secrets"}, Verbs: []string{"get"}},
+				rbacv1.PolicyRule{APIGroups: configGroup, Resources: []string{"scannerconfigs"}, Verbs: []string{"get", "list", "watch"}},
+				rbacv1.PolicyRule{APIGroups: configGroup, Resources: []string{"scannerconfigs/status"}, Verbs: []string{"get", "patch"}},
 				rbacv1.PolicyRule{
 					APIGroups:     []string{""},
 					Resources:     []string{"serviceaccounts"},
@@ -308,14 +312,19 @@ func TestManifests_Overlays(t *testing.T) {
 			g.Expect(binding.RoleRef).To(Equal(rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "flux-scanner-manager-role"}))
 			g.Expect(binding.Subjects).To(ConsistOf(
 				rbacv1.Subject{Kind: "ServiceAccount", Name: pod.ServiceAccountName, Namespace: installNamespace}))
-			// No role of the install reads a Secret.
 			clusterRole := findManifest[rbacv1.ClusterRole](g, objects, "ClusterRole", "flux-scanner-manager-role")
 			var artifacts []rbacv1.PolicyRule
-			for _, rule := range append(role.Rules, clusterRole.Rules...) {
-				g.Expect(rule.Resources).ToNot(ContainElement("secrets"))
-				g.Expect(rule.Resources).ToNot(ContainElement("*"))
+			for _, rule := range clusterRole.Rules {
 				if slices.Contains(rule.APIGroups, "source.toolkit.fluxcd.io") {
 					artifacts = append(artifacts, rule)
+				}
+			}
+			for _, name := range []string{clusterRole.Name, "flux-scanner-vulnerabilityscan-editor-role", "flux-scanner-vulnerabilityscan-viewer-role"} {
+				for _, rule := range findManifest[rbacv1.ClusterRole](g, objects, "ClusterRole", name).Rules {
+					for _, res := range rule.Resources {
+						g.Expect(res).NotTo(BeElementOf("*", "secrets"))
+						g.Expect(res).NotTo(HavePrefix("scannerconfigs"))
+					}
 				}
 			}
 			group := []string{"source.toolkit.fluxcd.io"}

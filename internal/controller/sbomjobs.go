@@ -22,6 +22,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 	scannerclient "github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
@@ -42,39 +44,9 @@ const (
 	podGoneGrace = time.Minute
 )
 
-// SBOMJobs starts the SBOM Jobs of the images that the scanner has no
-// SBOM of, in the namespace of the controller, and reads how they end.
-//
-// One image, which is a digest on a platform, has one Job at a time,
-// whatever number of VulnerabilityScans run it. At most Options.MaxJobs
-// Jobs hold a place at any time: the images over that number wait in a
-// queue, first come first served. A Job holds its place from the moment
-// the controller decides to create it until its pod has ended or is gone,
-// which can be after the Job itself has failed or was deleted, so that no
-// more pods run than Jobs can. No Job is started while the scanner cannot
-// scan.
-//
-// A Job that ended is read once, with its pod, and deleted. An image whose
-// Job failed gets another one after a delay that grows with every failure:
-// see retryDelay. A pull that failed at the registry is a failure of the
-// repository that was pulled from, and not of the image: an image that
-// runs under several repositories is pulled from the next one, and is
-// failed only for the VulnerabilityScans that run it from the repository
-// that failed. The failures and the delays are kept in memory: a
-// controller that starts finds the Jobs that exist, by their labels and
-// their annotations, and every image that failed before is tried again at
-// once.
-//
-// The Jobs and their pods are read from the cache, which can be behind: a
-// Job that was just created counts before the cache shows it, a Job that
-// the cache still shows after its end was read is not read twice, and a
-// pod that the cache does not show, or not as ended, is read from the API
-// server before anything is concluded from it.
-//
-// Its methods can be called from several goroutines. Sync calls wait for
-// the startup check. The lock of the Jobs is held for what is in memory
-// and for reads of the cache, never for a call to the API server or to
-// the scanner. Every call to the scanner has a time limit.
+// SBOMJobs shares one Job per image and platform across VulnerabilityScans.
+// It queues missing SBOMs, starts Jobs under the current concurrency limit
+// and tracks their uploads and retries.
 type SBOMJobs struct {
 	// Client reads the Jobs and their pods from the cache, and creates and
 	// deletes the Jobs.
@@ -94,8 +66,8 @@ type SBOMJobs struct {
 	// Monitor says whether the scanner can scan.
 	Monitor *ScannerMonitor
 
-	// Options holds the settings of the Jobs.
-	Options SBOMJobOptions
+	// options holds the fixed pod wiring and, under mu, the current settings.
+	options SBOMJobOptions
 
 	// now is the clock, which is time.Now when it is not set.
 	now func() time.Time
@@ -109,6 +81,11 @@ type SBOMJobs struct {
 	checkedUnscheduled bool
 
 	mu sync.Mutex
+
+	// Scans waiting for the first settings or requeued for a longer retry
+	// delay need a new reconciliation when the Job settings change.
+	jobChanges   chan event.TypedGenericEvent[struct{}]
+	changedScans map[types.NamespacedName]struct{}
 
 	// images holds what is known of every image that a VulnerabilityScan
 	// runs, that has a Job, or that waits for the delay after a failure.
@@ -234,6 +211,9 @@ type sbomJob struct {
 	// reference is the image that the Job pulls.
 	reference string
 
+	// settings are the options this Job started with.
+	settings sbomJobSettings
+
 	// uid is the UID of the Job, once it is known: a Job of the same
 	// name with another UID is another Job.
 	uid types.UID
@@ -270,16 +250,18 @@ func NewSBOMJobs(c client.Client,
 	monitor *ScannerMonitor,
 	opts SBOMJobOptions) *SBOMJobs {
 	return &SBOMJobs{
-		Client:    c,
-		APIReader: apiReader,
-		Scanner:   scannerClient,
-		Monitor:   monitor,
-		Options:   opts,
-		images:    make(map[scanner.ImageKey]*sbomImage),
-		jobs:      make(map[string]*sbomJob),
-		recorded:  make(map[types.UID]struct{}),
-		uploads:   make(map[types.UID]struct{}),
-		objects:   make(map[types.NamespacedName]map[imageRequest]struct{}),
+		Client:       c,
+		APIReader:    apiReader,
+		Scanner:      scannerClient,
+		Monitor:      monitor,
+		options:      opts,
+		images:       make(map[scanner.ImageKey]*sbomImage),
+		jobs:         make(map[string]*sbomJob),
+		recorded:     make(map[types.UID]struct{}),
+		uploads:      make(map[types.UID]struct{}),
+		objects:      make(map[types.NamespacedName]map[imageRequest]struct{}),
+		jobChanges:   make(chan event.TypedGenericEvent[struct{}], 1),
+		changedScans: make(map[types.NamespacedName]struct{}),
 	}
 }
 
@@ -362,6 +344,7 @@ func (s *SBOMJobs) SetImages(obj types.NamespacedName, images []imageRequest) {
 
 	if len(next) == 0 {
 		delete(s.objects, obj)
+		delete(s.changedScans, obj)
 		return
 	}
 	s.objects[obj] = next
@@ -404,33 +387,91 @@ func (s *SBOMJobs) Objects(key scanner.ImageKey) []types.NamespacedName {
 func (s *SBOMJobs) Retry(obj types.NamespacedName) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	// cut moves the end of a delay that has not passed to the earliest
-	// time a retry can bring it to, and says whether that is earlier.
 	now := s.clock()
-	cut := func(retryAt *time.Time, endedAt time.Time) bool {
-		earliest := endedAt.Add(minRetryDelay)
-		if !now.Before(*retryAt) || !earliest.Before(*retryAt) {
-			return false
-		}
-		*retryAt = earliest
-		return true
-	}
-
 	retried := make(map[scanner.ImageKey]struct{})
 	for image := range s.objects[obj] {
 		img, ok := s.images[image.Key]
 		if !ok {
 			continue
 		}
-		if img.failure != nil && cut(&img.retryAt, img.endedAt) {
+		if img.failure != nil && shortenRetry(now, &img.retryAt, img.endedAt) {
 			retried[image.Key] = struct{}{}
 		}
-		if pull, ok := img.pulls[image.Reference]; ok && cut(&pull.retryAt, pull.endedAt) {
+		if pull, ok := img.pulls[image.Reference]; ok && shortenRetry(now, &pull.retryAt, pull.endedAt) {
 			retried[image.Key] = struct{}{}
 		}
 	}
 	return len(retried)
+}
+
+// shortenRetry cuts a pending delay to the minimum from the end of the failed Job.
+func shortenRetry(now time.Time, retryAt *time.Time, endedAt time.Time) bool {
+	earliest := endedAt.Add(minRetryDelay)
+	if !now.Before(*retryAt) || !earliest.Before(*retryAt) {
+		return false
+	}
+	*retryAt = earliest
+	return true
+}
+
+// configure applies settings to future Jobs and dispatches waiting work.
+func (s *SBOMJobs) configure(ctx context.Context, settings sbomJobSettings) error {
+	s.mu.Lock()
+	old := s.options.sbomJobSettings
+	s.options.sbomJobSettings = settings
+	if !old.sameJob(settings) {
+		now := s.clock()
+		for _, img := range s.images {
+			if img.failure != nil && shortenRetry(now, &img.retryAt, img.endedAt) {
+				for _, objects := range img.references {
+					maps.Copy(s.changedScans, objects)
+				}
+			}
+			for ref, pull := range img.pulls {
+				if shortenRetry(now, &pull.retryAt, pull.endedAt) {
+					maps.Copy(s.changedScans, img.references[ref])
+				}
+			}
+		}
+	}
+	if len(s.changedScans) > 0 {
+		select {
+		case s.jobChanges <- event.TypedGenericEvent[struct{}]{}:
+		default:
+		}
+	}
+	s.mu.Unlock()
+	return s.dispatch(ctx)
+}
+
+// currentOptions returns the Job settings in effect at the time of the call.
+func (s *SBOMJobs) currentOptions() SBOMJobOptions {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.options
+}
+
+// waitForSettings registers a scan for the first settings if they have not arrived.
+func (s *SBOMJobs) waitForSettings(obj types.NamespacedName) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.options.MaxJobs != 0 {
+		return false
+	}
+	s.changedScans[obj] = struct{}{}
+	return true
+}
+
+// requestsForJobSettings wakes the scans affected by new Job settings.
+func (s *SBOMJobs) requestsForJobSettings(context.Context, struct{}) []reconcile.Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	requests := make([]reconcile.Request, 0, len(s.changedScans))
+	for name := range s.changedScans {
+		requests = append(requests, reconcile.Request{NamespacedName: name})
+	}
+	clear(s.changedScans)
+	return requests
 }
 
 // Uploaded records that the scanner acknowledged an upload for the Job
@@ -588,7 +629,7 @@ func (s *SBOMJobs) deleteUnscheduled(ctx context.Context) error {
 		return nil
 	}
 	var list batchv1.JobList
-	if err := s.APIReader.List(ctx, &list, client.InNamespace(s.Options.Namespace),
+	if err := s.APIReader.List(ctx, &list, client.InNamespace(s.options.Namespace),
 		client.MatchingLabelsSelector{Selector: SBOMJobSelector()}); err != nil {
 		return fmt.Errorf("failed to list the SBOM jobs: %w", err)
 	}
@@ -670,7 +711,7 @@ func (s *SBOMJobs) observe(ctx context.Context) (observed, error) {
 
 	var list batchv1.JobList
 	if err := s.List(ctx, &list,
-		client.InNamespace(s.Options.Namespace),
+		client.InNamespace(s.options.Namespace),
 		client.MatchingLabelsSelector{Selector: SBOMJobSelector()},
 	); err != nil {
 		return seen, fmt.Errorf("failed to list the SBOM jobs: %w", err)
@@ -704,6 +745,9 @@ func (s *SBOMJobs) observe(ctx context.Context) (observed, error) {
 		if !ok || (entry.uid != "" && entry.uid != job.UID) {
 			entry = &sbomJob{key: key, reference: job.Annotations[ImageAnnotation]}
 			s.jobs[job.Name] = entry
+		}
+		if entry.uid != job.UID {
+			entry.settings = adoptedJobSettings(job)
 		}
 		entry.uid = job.UID
 		entry.seen = true
@@ -803,8 +847,8 @@ func (s *SBOMJobs) readEnd(ctx context.Context, job *batchv1.Job) error {
 	// The place of the name can be the one of a newer Job by now, when
 	// another call read the end of this one first.
 	entry := s.jobs[job.Name]
-	if entry != nil && entry.uid != job.UID {
-		entry = nil
+	if entry == nil || entry.uid != job.UID {
+		entry = &sbomJob{settings: adoptedJobSettings(job)}
 	}
 	if _, ok := s.recorded[job.UID]; !ok {
 		s.recorded[job.UID] = struct{}{}
@@ -871,7 +915,7 @@ func (s *SBOMJobs) readGone(ctx context.Context, missing missingJob) error {
 	if !missing.seen {
 		meta := &metav1.PartialObjectMetadata{}
 		meta.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
-		err := s.APIReader.Get(ctx, client.ObjectKey{Namespace: s.Options.Namespace, Name: missing.name}, meta)
+		err := s.APIReader.Get(ctx, client.ObjectKey{Namespace: s.options.Namespace, Name: missing.name}, meta)
 		if err == nil {
 			return nil
 		}
@@ -889,14 +933,8 @@ func (s *SBOMJobs) readGone(ctx context.Context, missing missingJob) error {
 	return nil
 }
 
-// record records how a Job ended for its image: the upload, or a failure
-// with the delay before the next Job. The Job, whose place is given when
-// it still has one, keeps it. The caller holds the lock.
-//
-// A pull that failed at the registry is recorded for the reference that
-// was pulled, and the image joins the queue again at once when it runs
-// under another reference that can be pulled. Any other failure is one of
-// the image, wherever it is pulled from.
+// record records an upload or a failed Job and its retry time. A failed pull
+// delays only the reference that the Job pulled. The caller holds the lock.
 func (s *SBOMJobs) record(ctx context.Context,
 	name string,
 	entry *sbomJob,
@@ -905,14 +943,18 @@ func (s *SBOMJobs) record(ctx context.Context,
 	failure *imageFailure) {
 	log := ctrl.LoggerFrom(ctx).WithValues("job", name, "image", reference, "key", key.String())
 
-	if entry != nil {
-		entry.ended = true
-	}
+	entry.ended = true
 	img := s.image(key)
 	if img.job == name {
 		img.job = ""
 	}
 	now := s.clock()
+	delayAfter := func(failures int) time.Duration {
+		if !entry.settings.sameJob(s.options.sbomJobSettings) {
+			return minRetryDelay
+		}
+		return retryDelay(failure.Reason, failures)
+	}
 
 	switch {
 	case failure == nil:
@@ -929,7 +971,7 @@ func (s *SBOMJobs) record(ctx context.Context,
 		}
 		pull.failure = failure
 		pull.failures++
-		delay := retryDelay(failure.Reason, pull.failures)
+		delay := delayAfter(pull.failures)
 		pull.retryAt, pull.endedAt = now.Add(delay), now
 
 		next := img.nextReference(now)
@@ -942,7 +984,7 @@ func (s *SBOMJobs) record(ctx context.Context,
 	default:
 		img.failure = failure
 		img.failures++
-		delay := retryDelay(failure.Reason, img.failures)
+		delay := delayAfter(img.failures)
 		img.retryAt, img.endedAt = now.Add(delay), now
 		log.Info("SBOM job failed", "reason", failure.Reason, "message", failure.Message, "detail", failure.Detail,
 			"failures", img.failures, "retryAfter", delay.String())
@@ -954,7 +996,7 @@ func (s *SBOMJobs) record(ctx context.Context,
 func (s *SBOMJobs) free(name string, job *sbomJob) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if job != nil && s.jobs[name] == job {
+	if s.jobs[name] == job {
 		delete(s.jobs, name)
 	}
 }
@@ -989,7 +1031,7 @@ func (s *SBOMJobs) release(ctx context.Context) error {
 // shows none: a pod that was just created may not be in the cache yet.
 func (s *SBOMJobs) podRuns(ctx context.Context, name string) (bool, error) {
 	selector := []client.ListOption{
-		client.InNamespace(s.Options.Namespace),
+		client.InNamespace(s.options.Namespace),
 		client.MatchingLabels{jobNameLabel: name},
 	}
 	var pods corev1.PodList
@@ -1020,35 +1062,26 @@ func (s *SBOMJobs) findings(ctx context.Context, key scanner.ImageKey) (*scanner
 	return s.Scanner.Findings(ctx, key)
 }
 
-// dispatch starts the Jobs of the images of the queue, in their order,
-// while fewer Jobs hold a place than can and the scanner can scan.
-//
-// The places are taken with the lock held and the Jobs are created
-// without it. A Job that cannot be created because a Job of its name
-// exists is read from the API server: when it is the Job of the image,
-// which the cache does not show yet, it is taken as the Job that was to be
-// created, with its place. Any other Job of that name is a failure of the
-// image, and the images behind it get their Jobs. Any other error gives the
-// places back, puts the images at the head of the queue again and is
-// returned.
+// dispatch starts queued Jobs with the settings in effect when they took a place.
+// It restores reservations to the queue if the Jobs cannot be created.
 func (s *SBOMJobs) dispatch(ctx context.Context) error {
 	log := ctrl.LoggerFrom(ctx)
 
 	if !s.Monitor.Ready() {
 		return nil
 	}
-	starts := s.reserve()
+	starts, opts := s.reserve()
 	if len(starts) == 0 {
 		return nil
 	}
 
 	// One read of the service account and controller pod serves all these Jobs.
-	pullSecrets, err := sbomJobPullSecrets(ctx, s.APIReader, s.Options.Namespace)
+	pullSecrets, err := sbomJobPullSecrets(ctx, s.APIReader, opts.Namespace)
 	if err != nil {
 		s.unreserve(starts)
 		return err
 	}
-	template, ready, err := s.Options.JobTemplate(ctx, s.APIReader)
+	template, ready, err := opts.JobTemplate(ctx, s.APIReader)
 	if err != nil {
 		s.unreserve(starts)
 		return err
@@ -1062,7 +1095,7 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 	}
 
 	for i, start := range starts {
-		job := newSBOMJob(s.Options, start.key, start.reference, template, pullSecrets)
+		job := newSBOMJob(opts, start.key, start.reference, template, pullSecrets)
 		err := s.Create(ctx, job)
 		switch {
 		case err == nil:
@@ -1072,7 +1105,7 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 			s.mu.Unlock()
 			log.Info("SBOM job started", "job", job.Name, "image", start.reference, "key", start.key.String())
 		case apierrors.IsAlreadyExists(err):
-			existing, getErr := readSBOMJob(ctx, s.APIReader, s.Options.Namespace, start.key)
+			existing, getErr := readSBOMJob(ctx, s.APIReader, opts.Namespace, start.key)
 			switch {
 			case getErr != nil:
 				s.unreserve(starts[i:])
@@ -1082,6 +1115,7 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 				// not show yet: it has the place that was taken for it.
 				s.mu.Lock()
 				start.uid = existing.UID
+				start.settings = adoptedJobSettings(existing)
 				start.reference = existing.Annotations[ImageAnnotation]
 				start.creating = false
 				s.mu.Unlock()
@@ -1124,13 +1158,8 @@ func readSBOMJob(ctx context.Context, reader client.Reader, namespace string, ke
 	return job, nil
 }
 
-// reserve takes a place for every image of the queue that can get its Job
-// now, in the order of the queue, and returns their reserved Jobs.
-//
-// An image whose last Job still holds its place, because its pod has not
-// ended, waits in the queue without keeping the images behind it: its next
-// Job has the name of that one.
-func (s *SBOMJobs) reserve() []*sbomJob {
+// reserve takes places for queued Jobs and snapshots their settings together.
+func (s *SBOMJobs) reserve() ([]*sbomJob, SBOMJobOptions) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1142,7 +1171,7 @@ func (s *SBOMJobs) reserve() []*sbomJob {
 		if !ok || !img.queued {
 			continue
 		}
-		if len(s.jobs) >= s.Options.MaxJobs {
+		if len(s.jobs) >= s.options.MaxJobs {
 			waiting = append(waiting, s.queue[i:]...)
 			break
 		}
@@ -1158,14 +1187,14 @@ func (s *SBOMJobs) reserve() []*sbomJob {
 			continue
 		}
 
-		job := &sbomJob{key: key, reference: reference, creating: true}
+		job := &sbomJob{key: key, reference: reference, settings: s.options.sbomJobSettings, creating: true}
 		s.jobs[name] = job
 		img.queued = false
 		img.job = name
 		starts = append(starts, job)
 	}
 	s.queue = waiting
-	return starts
+	return starts, s.options
 }
 
 // unreserve gives back the places of Jobs that were not created, and puts

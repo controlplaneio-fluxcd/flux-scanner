@@ -59,7 +59,7 @@ scanner keeps SBOMs and findings.
 | `retention` | `720h` (30 days) | At least `1h`. How long to keep the SBOM and findings of an image after no scanned pod runs it. A change applies at the next hourly check of the images in use. |
 | `job.memoryLimit` | `2Gi` | Memory limit of the Job container. A positive Kubernetes quantity, such as `4Gi`, or a positive integer number of bytes. |
 | `job.tempLimit` | `12Gi` | Size limit of the Job's `emptyDir` volume for image layers. A positive Kubernetes quantity, such as `24Gi`, or a positive integer number of bytes. |
-| `job.timeout` | `15m` | At least `2m`. Time for the pod to pull the image, build its SBOM and upload it. |
+| `job.timeout` | `15m` | From `2m` to `24h`. Time to pull the image, build its SBOM and upload it. |
 
 Running Jobs finish with their original settings. Raising `concurrency` allows
 more waiting Jobs to start. Changing registry settings or a Job's limits
@@ -198,9 +198,9 @@ to check which spec it describes.
 | `Ready` | `True` with reason `ReconciliationSucceeded` when the configuration is applied. `False` with `InvalidSpec` for a stalled configuration or `ReconciliationFailed` for a failed reconciliation that will retry. |
 | `Reconciling` | `True` with `ProgressingWithRetry` while the controller retries applying the settings. |
 | `Stalled` | `True` with `InvalidSpec` when the settings cannot be applied until the spec is corrected. |
-| `DatabaseReady` | `True` with `Succeeded` when every database the engine needs is in use and the vulnerability database is fresh enough. `False` while a required database is missing, or with `DatabaseTooOld` once the vulnerability database exceeds `maxAge`. `Unknown` when the scanner does not answer. |
-| `FetchFailed` | Present and `True` with `DownloadFailed` while the last database check or download failed. Its message names the database. The next successful check or download clears the condition. |
-| `DiskPressure` | Present and `True` while the scanner refuses SBOMs because its volume is low on space. It clears when the volume has room again. |
+| `DatabaseReady` | `True` (`Succeeded`) when scanning can run. `False` if a required database is missing (`DatabaseMissing`) or the vulnerability database exceeds `maxAge` (`DatabaseTooOld`). `Unknown` (`ScannerNotReady`) while the scanner is unreachable or unconfigured. |
+| `FetchFailed` | `True` (`DownloadFailed`) while a database check or download has failed. The message names the database. A successful check clears it. |
+| `DiskPressure` | `True` (`VolumeFull`) while the scanner refuses SBOMs because its volume is low on space. |
 
 The three scanner conditions do not change `Ready`. For example, if a mirror
 goes down while its database is still fresh, both `FetchFailed` and

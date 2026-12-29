@@ -1,0 +1,86 @@
+// Copyright 2026 Stefan Prodan.
+// SPDX-License-Identifier: AGPL-3.0
+
+package controller
+
+import (
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/fluxcd/pkg/runtime/conditions"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
+)
+
+// setScannerStatus reports the last poll independently of whether the spec was applied.
+func setScannerStatus(obj *fluxcdv1.ScannerConfig, status *scanner.Status) {
+	obj.Status.Database = nil
+	obj.Status.Engine = nil
+	if status != nil {
+		obj.Status.Engine = &fluxcdv1.EngineStatus{Name: status.Engine, Version: status.EngineVersion}
+		if db := status.Database; db.Build != "" {
+			obj.Status.Database = &fluxcdv1.DatabaseStatus{Build: db.Build}
+			if db.Built != nil {
+				// metav1.Time persists whole seconds.
+				obj.Status.Database.BuiltAt = new(metav1.NewTime(db.Built.UTC().Truncate(time.Second)))
+			}
+		}
+	}
+	const ready = fluxcdv1.DatabaseReadyCondition
+	switch {
+	case status == nil:
+		conditions.MarkUnknown(obj, ready, fluxcdv1.ScannerNotReadyReason, "The scanner does not answer")
+	case !status.Configured:
+		conditions.MarkUnknown(obj, ready, fluxcdv1.ScannerNotReadyReason, "The scanner is not configured")
+	case status.Database.TooOld:
+		msg := "The vulnerability database is too old"
+		if built := status.Database.Built; built != nil {
+			msg += ": built at " + built.UTC().Format(time.RFC3339)
+		}
+		conditions.MarkFalse(obj, ready, "DatabaseTooOld", "%s", msg)
+	case !status.Database.Downloaded:
+		conditions.MarkFalse(obj, ready, "DatabaseMissing", "The vulnerability database has not been downloaded")
+	case status.JavaIndex != nil && !status.JavaIndex.Downloaded:
+		conditions.MarkFalse(obj, ready, "DatabaseMissing", "The Java index has not been downloaded")
+	default:
+		conditions.MarkTrue(obj, ready, "Succeeded", "Databases are ready")
+	}
+	if msg := fetchFailure(status); msg != "" {
+		conditions.MarkTrue(obj, fluxcdv1.FetchFailedCondition, "DownloadFailed", "%s", msg)
+	} else {
+		conditions.Delete(obj, fluxcdv1.FetchFailedCondition)
+	}
+	if status != nil && status.Volume.Full {
+		conditions.MarkTrue(obj, fluxcdv1.DiskPressureCondition, scanner.ReasonVolumeFull, "The scanner volume is full")
+	} else {
+		conditions.Delete(obj, fluxcdv1.DiskPressureCondition)
+	}
+}
+
+// fetchFailure fits the scanner's redacted download errors and database names in 256 bytes.
+func fetchFailure(status *scanner.Status) string {
+	if status == nil {
+		return ""
+	}
+	var messages []string
+	if status.Database.Error != "" {
+		messages = append(messages, "vulnerability database: "+status.Database.Error)
+	}
+	if index := status.JavaIndex; index != nil && index.Error != "" {
+		messages = append(messages, "Java index: "+index.Error)
+	}
+	for i, msg := range messages {
+		limit := (256 - (len(messages)-1)*2) / len(messages)
+		if len(msg) > limit {
+			end := limit - 3
+			for !utf8.RuneStart(msg[end]) {
+				end--
+			}
+			messages[i] = msg[:end] + "..."
+		}
+	}
+	return strings.Join(messages, "; ")
+}

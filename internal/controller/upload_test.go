@@ -90,7 +90,7 @@ func (u *uploadTest) serve(t *testing.T, g *WithT) {
 
 // createJob creates an SBOM Job on the API server without reconciling a scan.
 func (u *uploadTest) createJob(ctx context.Context, g *WithT, image testImage) *batchv1.Job {
-	job := newSBOMJob(u.Jobs.Options, image.key, image.reference, testScannerImage, nil)
+	job := newSBOMJob(u.Jobs.options, image.key, image.reference, testScannerImage, nil)
 	g.Expect(testClient.Create(ctx, job)).To(Succeed())
 	return job
 }
@@ -163,7 +163,7 @@ func TestUploadServer_ActiveJobs(t *testing.T) {
 			ctx := t.Context()
 			u := newUploadTest(t, g)
 			if tt.job != nil {
-				job := newSBOMJob(u.Jobs.Options, tt.job.key, tt.job.reference, testScannerImage, nil)
+				job := newSBOMJob(u.Jobs.options, tt.job.key, tt.job.reference, testScannerImage, nil)
 				if tt.change != nil {
 					tt.change(job)
 				}
@@ -195,19 +195,23 @@ func TestUploadServer_ActiveJobs(t *testing.T) {
 	}
 }
 
-// A Job that spans a restart can upload as soon as the replica is leader,
-// without a VulnerabilityScan having reconciled.
+// A Job that spans a restart can upload before the first settings or scan reconciliation.
 func TestUploadServer_Restart(t *testing.T) {
 	g := NewWithT(t)
 	ctx := t.Context()
 	u := newUploadTest(t, g)
 	image := newTestImages(1)[0]
 	job := u.createJob(ctx, g, image)
+	pod := testJobPod(job)
+	pod.Spec.NodeName = "scanner-node"
+	g.Expect(testClient.Create(ctx, pod)).To(Succeed())
 	cached := testEnv.Manager.GetClient()
 	u.Jobs.Client = cached
 	g.Eventually(func() error {
 		return cached.Get(ctx, client.ObjectKeyFromObject(job), &batchv1.Job{})
 	}, timeout).Should(Succeed())
+	u.Jobs.options.sbomJobSettings = sbomJobSettings{}
+	g.Expect(u.Jobs.Sync(ctx)).To(Succeed())
 	handler := u.endpoint.Handler()
 
 	sbom, err := fake.CompressedSBOM(image.reference, testPlatform)
@@ -450,6 +454,7 @@ func TestUploadServer_PassThrough(t *testing.T) {
 		{http.MethodGet, "/v1/sboms/" + image.key.String()},
 		{http.MethodDelete, "/v1/sboms/" + image.key.String()},
 		{http.MethodPut, "/v1/images"},
+		{http.MethodPut, "/v1/config"},
 		{http.MethodGet, "/v1/java/lookups"},
 		{http.MethodGet, "/"},
 	} {
@@ -506,10 +511,12 @@ func TestUploadServer_NotLeader(t *testing.T) {
 func TestUploadServer_TooManyRequests(t *testing.T) {
 	g := NewWithT(t)
 	u := newUploadTest(t, g)
-	u.Jobs.Options.MaxJobs = 2
-	u.createJob(t.Context(), g, newTestImages(1)[0])
+	u.Jobs.options.MaxJobs = 2
+	for _, image := range newTestImages(2) {
+		request(t.Context(), g, u.Jobs, image)
+	}
 
-	started := make(chan struct{}, 4)
+	started := make(chan struct{}, 5)
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -529,7 +536,10 @@ func TestUploadServer_TooManyRequests(t *testing.T) {
 		return rec
 	}
 
-	results := make(chan int, 4)
+	settings := u.Jobs.currentOptions().sbomJobSettings
+	settings.MaxJobs = 1
+	g.Expect(u.Jobs.configure(t.Context(), settings)).To(Succeed())
+	results := make(chan int, 5)
 	for range 4 {
 		go func() { results <- send().Code }()
 	}
@@ -548,12 +558,18 @@ func TestUploadServer_TooManyRequests(t *testing.T) {
 		Message: "the upload endpoint serves as many requests as it takes"}))
 	g.Expect(started).NotTo(Receive())
 
+	settings.MaxJobs = 3
+	g.Expect(u.Jobs.configure(t.Context(), settings)).To(Succeed())
+	go func() { results <- send().Code }()
+	g.Eventually(started, timeout).Should(Receive())
+	settings.MaxJobs = 1
+	g.Expect(u.Jobs.configure(t.Context(), settings)).To(Succeed())
+	g.Expect(send().Code).To(Equal(http.StatusTooManyRequests))
 	unblock()
-	for range 4 {
+	for range 5 {
 		g.Eventually(results, timeout).Should(Receive(Equal(http.StatusOK)))
 	}
 	g.Expect(send().Code).To(Equal(http.StatusOK))
-	g.Expect(u.endpoint.slots).To(BeEmpty())
 }
 
 // A scanner that cannot be reached is a 502 of the endpoint.

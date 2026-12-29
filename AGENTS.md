@@ -6,7 +6,6 @@
 - Never change the number of an `sbom` exit code.
 - Import Grype and Syft only in `scanners/grype`, and Trivy only in
   `scanners/trivy`.
-- Never give the controller access to Secrets.
 - Never put what a Job, the kubelet or the scanner said about a failed
   image in the status, an event or the artifact. It goes to the log.
 - Never send the scanner a partial list of the images in use: it deletes

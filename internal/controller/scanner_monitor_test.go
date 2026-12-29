@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 	scannerclient "github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/fake"
 )
@@ -29,6 +31,61 @@ func unreachableScanner(g *WithT) *scannerclient.Client {
 	c, err := scannerclient.New("http://127.0.0.1:1", nil)
 	g.Expect(err).ToNot(HaveOccurred())
 	return c
+}
+
+func TestScannerMonitor_ConfigChanges(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	status := scanner.Status{Engine: "trivy", JavaIndex: &scanner.DatabaseStatus{}}
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		_ = json.NewEncoder(w).Encode(status)
+	}))
+	t.Cleanup(srv.Close)
+	sc, err := scannerclient.New(srv.URL, nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	m := NewScannerMonitor(sc, 0)
+	m.Poll(ctx)
+	g.Expect(m.ConfigChanges()).To(Receive())
+	g.Expect(m.Changes()).To(Receive())
+	for _, tt := range []struct {
+		name         string
+		change       func()
+		config, scan bool
+	}{
+		{"configured", func() { status.Configured = true }, true, true},
+		{"digest", func() { status.ConfigDigest = "accepted" }, true, false},
+		{"engine", func() { status.Engine = "fake" }, true, true},
+		{"version", func() { status.EngineVersion = "v2" }, true, true},
+		{"database build", func() { status.Database.Build = "build-1" }, true, true},
+		{"build time", func() { status.Database.Built = new(time.Now().UTC()) }, true, false},
+		{"Java build", func() { status.JavaIndex.Build = "build-2" }, true, true},
+		{"downloaded", func() { status.Database.Downloaded = true }, true, false},
+		{"Java downloaded", func() { status.JavaIndex.Downloaded = true }, true, false},
+		{"ready", func() { status.Ready = true }, true, true},
+		{"too old", func() { status.Database.TooOld = true }, true, false},
+		{"error", func() { status.Database.Error = "failed" }, true, false},
+		{"another error", func() { status.Database.Error = "failed again" }, true, false},
+		{"Java error", func() { status.JavaIndex.Error = "failed" }, true, false},
+		{"volume full", func() { status.Volume.Full = true }, true, false},
+		{"age and free space", func() { status.Database.AgeSeconds++; status.JavaIndex.AgeSeconds++; status.Volume.AvailableBytes++ }, false, false},
+		{"unchanged", func() {}, false, false},
+		{"unavailable", func() { m.Scanner = unreachableScanner(g) }, true, true},
+		{"still unavailable", func() {}, false, false},
+		{"available again", func() { m.Scanner = sc }, true, true},
+	} {
+		mu.Lock()
+		tt.change()
+		mu.Unlock()
+		m.Poll(ctx)
+		g.Expect(len(m.ConfigChanges()) != 0).To(Equal(tt.config), tt.name)
+		if tt.config {
+			g.Expect(m.ConfigChanges()).To(Receive())
+		}
+		g.Expect(changed(m)).To(Equal(tt.scan), tt.name)
+	}
 }
 
 // changed says whether the monitor has an event that is not read,
