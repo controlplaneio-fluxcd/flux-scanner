@@ -9,16 +9,58 @@ and patch the affected workloads.
 > Flux Scanner is experimental. Its API and the format of the published
 > artifact can change between releases.
 
-- Opt in a namespace with a `VulnerabilityScan` and select pods by label.
-- Read scan totals from the object and per-image findings from CSV files.
-- Filter findings by severity and suppress them with VEX statements.
-- Identify distribution releases past their end of life.
+## Features
+
+- Opt in a namespace with a `VulnerabilityScan`, selecting pods by label and
+  filtering findings by severity.
+- Scan running pods as workloads change and rescan stored SBOMs when
+  vulnerability databases update.
+- Read totals from the `VulnerabilityScan` status and per-image CSV findings
+  from its Flux artifact.
+- Let AI agents read the status and search the artifact through the
+  [Flux MCP Server](https://fluxoperator.dev/mcp-server/).
+- Suppress findings with OpenVEX documents from a Flux source or inline in a
+  `VulnerabilityScan`.
+- Flag distribution releases past their end of life.
 - Choose Grype or Trivy as the scanner engine.
+
+## Use AI agents to triage and fix vulnerabilities
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/agent-scan-results-dark.png">
-  <img alt="An AI agent greps CVEs through the Flux MCP Server, which reads the scan status from the app namespace and the CSV findings from Flux Scanner; Flux Scanner creates an SBOM Job per image, passes the SBOMs to the Grype or Trivy engine and publishes the result in the app namespace" src="docs/diagrams/agent-scan-results.png">
+  <img alt="An AI agent greps CVEs through the Flux MCP Server, which reads the scan status from the app namespace and the CSV findings from Flux Scanner, and opens a pull request in the app repository; the fix is built and deployed to the app namespace; Flux Scanner creates an SBOM Job per image, passes the SBOMs to the Grype or Trivy engine and publishes the result in the app namespace" src="docs/diagrams/agent-scan-results.png">
 </picture>
+
+Through the [Flux MCP Server](https://fluxoperator.dev/mcp-server/), an AI agent
+reads a namespace's scan status and searches the findings for its images. It can
+identify the affected images and workloads, inspect package and severity data,
+and see a fixed version when the scanner reports one.
+
+The agent triages the findings, then follows the workflow its team has defined.
+That workflow might create an issue, send a notification, or propose a fix in a
+pull request. When the changed image is deployed, Flux Scanner scans it and
+publishes the current findings.
+
+## Suppress findings with VEX documents
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/vex-source-dark.png">
+  <img alt="An AI agent proposes a VEX statement in a pull request to a Git repository of OpenVEX documents, and the platform team reviews and merges it; Flux source-controller pulls and verifies the repository; Flux Scanner reads the reference to that source from its ScannerConfig, downloads the documents and publishes the results of the app namespaces with the findings they suppress" src="docs/diagrams/vex-source.png">
+</picture>
+
+[OpenVEX](https://github.com/openvex/spec) documents kept in a Git repository
+suppress findings that do not affect a workload. An AI agent or a person
+proposes a statement in a pull request, and the platform team reviews and
+merges it.
+
+Flux source-controller pulls and verifies the repository, and `ScannerConfig`
+points Flux Scanner at that source. Flux Scanner applies the documents to every
+namespace: suppressed findings leave the severity counts and stay recorded with
+their reason. See [VEX](docs/api/v1/scannerconfig.md#vex) in the ScannerConfig
+API.
+
+Statements for a single namespace can also be written inline in its
+`VulnerabilityScan`.
 
 ## Get started
 
@@ -29,6 +71,7 @@ Follow the [install guide](docs/install.md) to run your first scan.
 
 - [Install guide](docs/install.md): install and configure Flux Scanner.
 - [VulnerabilityScan API](docs/api/v1/vulnerabilityscan.md): scan spec and status.
+- [ScannerConfig API](docs/api/v1/scannerconfig.md): registries, databases and the VEX source.
 - [Artifact format](docs/api/v1/artifact.md): CSV files and columns in the result.
 
 ## Development

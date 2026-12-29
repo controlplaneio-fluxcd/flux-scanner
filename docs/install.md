@@ -197,10 +197,6 @@ spec:
             concurrency: 2
 ```
 
-To apply OpenVEX documents to every namespace, create their Flux source in
-`flux-system` and set [`.spec.vex.sourceRef`](api/v1/scannerconfig.md#vex)
-in the ScannerConfig.
-
 ### Dedicated or tainted nodes
 
 SBOM Jobs use the tolerations, node selector and node affinity of the controller
@@ -263,6 +259,33 @@ For cloud registries, set `spec.registry.provider` on the ScannerConfig to
 
 For registries with a private CA, a client certificate or behind a proxy, see the
 [registry settings](api/v1/scannerconfig.md#registry).
+
+### VEX documents
+
+To suppress findings in every namespace with OpenVEX documents, point the
+ScannerConfig at the Flux source that holds them. The source must be in
+`flux-system`. This patch reads the documents under `security/vex` of the
+cluster's repository:
+
+```yaml
+spec:
+  patches:
+    - target: {kind: ScannerConfig, name: flux-scanner}
+      patch: |
+        apiVersion: fluxcd.controlplane.io/v1
+        kind: ScannerConfig
+        metadata:
+          name: flux-scanner
+        spec:
+          vex:
+            sourceRef:
+              kind: GitRepository
+              name: flux-system
+              path: security/vex
+```
+
+For the other source kinds and the documents that are accepted, see the
+[VEX settings](api/v1/scannerconfig.md#vex).
 
 ## Verify the release
 
