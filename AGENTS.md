@@ -36,8 +36,8 @@ Update in the same pull request:
 
 ## Upgrading an engine
 
-- Compare the findings, and for Trivy the SBOMs, with the CLI of the same
-  version.
+- Compare the findings with the CLI of the same version, and Trivy's SBOMs
+  with the CLI run on the same directory.
 - Compare the code we copied from the engine with the new version.
 - Raise `sbomRevision` when the SBOMs change, and `scanRevision` when the
   findings change for the same SBOM and database.
@@ -64,11 +64,9 @@ Accepted by design. Do not report these or add guards for them:
   (`127.0.0.1:9090`) and refuses to start on any other address.
 - Who can create pods or read Secrets in the namespace of the controller
   is trusted.
-- Every SBOM Job mounts all the pull secrets of its service account.
 - Who can edit the VulnerabilityScan of a namespace can hide findings of
   that namespace with VEX statements.
 - Who can edit the ScannerConfig, the sources of the namespace of the
   controller or what they fetch can hide findings of every namespace with
   VEX statements.
 - The publishers of the vulnerability databases are trusted.
-- Registries on private addresses can be pulled from over plain HTTP.

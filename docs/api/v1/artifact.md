@@ -219,7 +219,8 @@ column, such as `container has not started`.
 Malformed references that have the same image identity after cell cleaning
 share one line with all their workloads and failure reasons.
 
-An image whose SBOM Job failed, or whose SBOM the scanner engine failed on, holds
+An image whose platform is not supported, whose SBOM Job failed, or whose SBOM
+the scanner engine failed on, holds
 [the sentence of the failure](vulnerabilityscan.md#images-whose-scan-failed) in
 the `error` column, such as `SBOM job was killed for using more memory than its
 limit`.
@@ -305,8 +306,7 @@ The registry and the repository are those of the [name](#image-names) of the ima
   organisation.
 - The name depends only on the image, so it is the same in every scan.
 - The platform is always in the name. On a cluster with arm64 and amd64 nodes,
-  one digest can be scanned for two platforms. An architecture with a variant,
-  such as `arm/v7`, is written as `arm-v7`: `88a0bd7f3e80-linux-arm-v7.csv`.
+  one digest can be scanned for two platforms.
 - The full digest is in the index.
 
 Of two images that would get the same file, only the one that comes first in the
