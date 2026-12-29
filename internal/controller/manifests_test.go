@@ -256,19 +256,18 @@ func TestManifests_Overlays(t *testing.T) {
 			sources := []corev1.VolumeProjection{
 				{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token", ExpirationSeconds: new(int64(3607))}},
 				{ConfigMap: &corev1.ConfigMapProjection{
-					LocalObjectReference: corev1.LocalObjectReference{Name: "kube-root-ca.crt"},
-					Items:                []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
+					Name:  "kube-root-ca.crt",
+					Items: []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
 				}},
 				{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{
 					Path: "namespace", FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"},
 				}}}},
 			}
 			g.Expect(pod.Volumes).To(ConsistOf(
-				corev1.Volume{Name: "data", VolumeSource: corev1.VolumeSource{
-					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "flux-scanner"},
-				}},
-				corev1.Volume{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-				corev1.Volume{Name: "kube-api-access", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: sources}}}))
+				corev1.Volume{Name: "data",
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "flux-scanner"}},
+				corev1.Volume{Name: "tmp", EmptyDir: &corev1.EmptyDirVolumeSource{}},
+				corev1.Volume{Name: "kube-api-access", Projected: &corev1.ProjectedVolumeSource{Sources: sources}}))
 			g.Expect(*pod.SecurityContext.FSGroup).To(BeEquivalentTo(65532))
 			g.Expect(*pod.SecurityContext.FSGroupChangePolicy).To(Equal(corev1.FSGroupChangeOnRootMismatch))
 

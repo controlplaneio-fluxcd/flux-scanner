@@ -204,7 +204,7 @@ func TestAPI_JSON(t *testing.T) {
 		},
 		{
 			name:  "images in use",
-			value: ImagesInUse{Images: []ImageKey{{Digest: testDigest, Platform: Platform{OS: "linux", Arch: "amd64"}}}},
+			value: ImagesInUse{Images: []ImageKey{{Digest: testDigest, OS: "linux", Arch: "amd64"}}},
 			want:  `{"images":[{"digest":"` + testDigest + `","os":"linux","arch":"amd64"}]}`,
 		},
 		{name: "retention", value: Retention{Removed: 3}, want: `{"removed":3}`},

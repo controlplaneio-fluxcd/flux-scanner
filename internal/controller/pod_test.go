@@ -349,7 +349,7 @@ func Test_podContainers(t *testing.T) {
 						{Name: "proxy", Image: "proxy:v1"},
 					},
 					EphemeralContainers: []corev1.EphemeralContainer{
-						{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", Image: "busybox"}},
+						{Name: "debug", Image: "busybox"},
 					},
 				},
 				Status: corev1.PodStatus{
@@ -380,7 +380,7 @@ func Test_podContainers(t *testing.T) {
 						{Name: "worker", Image: "worker:v1"},
 					},
 					EphemeralContainers: []corev1.EphemeralContainer{
-						{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", Image: "busybox"}},
+						{Name: "debug", Image: "busybox"},
 					},
 				},
 				Status: corev1.PodStatus{

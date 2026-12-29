@@ -17,39 +17,37 @@ import (
 // of every part that the controller reads and that it does not.
 func fullPod() *corev1.Pod {
 	return &corev1.Pod{
-		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:         "nubis",
-			Name:              "cache-5d4f8c7b9c-x7k2p",
-			GenerateName:      "cache-5d4f8c7b9c-",
-			UID:               "0a4d0b8e-6a3a-4a57-9a44-5a1b4b6a1c11",
-			ResourceVersion:   "1042",
-			Generation:        1,
-			CreationTimestamp: metav1.Date(2026, 12, 27, 14, 2, 11, 0, time.UTC),
-			Labels: map[string]string{
-				"app.kubernetes.io/name": "valkey",
-				podTemplateHashLabel:     "5d4f8c7b9c",
-			},
-			Annotations: map[string]string{"kubectl.kubernetes.io/restartedAt": "2026-12-27T14:02:11Z"},
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: "apps/v1",
-				Kind:       "ReplicaSet",
-				Name:       "cache-5d4f8c7b9c",
-				UID:        "6c1f4a52-0d6e-4d0b-9b1e-2f6a7c3e9d10",
-				Controller: new(true),
-			}, {
-				APIVersion: "example.com/v1",
-				Kind:       "Tenant",
-				Name:       "nubis",
-				UID:        "9d2b7e61-3c4f-4f0a-8a5d-7b1c2e3f4a55",
-			}},
-			Finalizers: []string{"example.com/finalizer"},
-			ManagedFields: []metav1.ManagedFieldsEntry{{
-				Manager:   "kubelet",
-				Operation: metav1.ManagedFieldsOperationUpdate,
-				FieldsV1:  metav1.NewFieldsV1(`{"f:status":{}}`),
-			}},
+		APIVersion: "v1", Kind: "Pod",
+		Namespace:         "nubis",
+		Name:              "cache-5d4f8c7b9c-x7k2p",
+		GenerateName:      "cache-5d4f8c7b9c-",
+		UID:               "0a4d0b8e-6a3a-4a57-9a44-5a1b4b6a1c11",
+		ResourceVersion:   "1042",
+		Generation:        1,
+		CreationTimestamp: metav1.Date(2026, 12, 27, 14, 2, 11, 0, time.UTC),
+		Labels: map[string]string{
+			"app.kubernetes.io/name": "valkey",
+			podTemplateHashLabel:     "5d4f8c7b9c",
 		},
+		Annotations: map[string]string{"kubectl.kubernetes.io/restartedAt": "2026-12-27T14:02:11Z"},
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: "apps/v1",
+			Kind:       "ReplicaSet",
+			Name:       "cache-5d4f8c7b9c",
+			UID:        "6c1f4a52-0d6e-4d0b-9b1e-2f6a7c3e9d10",
+			Controller: new(true),
+		}, {
+			APIVersion: "example.com/v1",
+			Kind:       "Tenant",
+			Name:       "nubis",
+			UID:        "9d2b7e61-3c4f-4f0a-8a5d-7b1c2e3f4a55",
+		}},
+		Finalizers: []string{"example.com/finalizer"},
+		ManagedFields: []metav1.ManagedFieldsEntry{{
+			Manager:   "kubelet",
+			Operation: metav1.ManagedFieldsOperationUpdate,
+			FieldsV1:  metav1.NewFieldsV1(`{"f:status":{}}`),
+		}},
 		Spec: corev1.PodSpec{
 			NodeName:           "node-1",
 			HostNetwork:        true,
@@ -72,12 +70,10 @@ func fullPod() *corev1.Pod {
 				VolumeMounts: []corev1.VolumeMount{{Name: "data", MountPath: "/data"}},
 			}},
 			EphemeralContainers: []corev1.EphemeralContainer{{
-				EphemeralContainerCommon: corev1.EphemeralContainerCommon{
-					Name:    "debug",
-					Image:   "busybox:1.37",
-					Command: []string{"sh"},
-					Stdin:   true,
-				},
+				Name:                "debug",
+				Image:               "busybox:1.37",
+				Command:             []string{"sh"},
+				Stdin:               true,
 				TargetContainerName: "valkey",
 			}},
 		},
@@ -131,30 +127,28 @@ func TestNewPodTransform_Workload(t *testing.T) {
 	// The whole trimmed pod is compared, so that
 	// a field that is kept by mistake fails the test.
 	want := &corev1.Pod{
-		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       "nubis",
-			Name:            "cache-5d4f8c7b9c-x7k2p",
-			UID:             "0a4d0b8e-6a3a-4a57-9a44-5a1b4b6a1c11",
-			ResourceVersion: "1042",
-			Labels: map[string]string{
-				"app.kubernetes.io/name": "valkey",
-				podTemplateHashLabel:     "5d4f8c7b9c",
-			},
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: "apps/v1",
-				Kind:       "ReplicaSet",
-				Name:       "cache-5d4f8c7b9c",
-				UID:        "6c1f4a52-0d6e-4d0b-9b1e-2f6a7c3e9d10",
-				Controller: new(true),
-			}},
+		APIVersion: "v1", Kind: "Pod",
+		Namespace:       "nubis",
+		Name:            "cache-5d4f8c7b9c-x7k2p",
+		UID:             "0a4d0b8e-6a3a-4a57-9a44-5a1b4b6a1c11",
+		ResourceVersion: "1042",
+		Labels: map[string]string{
+			"app.kubernetes.io/name": "valkey",
+			podTemplateHashLabel:     "5d4f8c7b9c",
 		},
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: "apps/v1",
+			Kind:       "ReplicaSet",
+			Name:       "cache-5d4f8c7b9c",
+			UID:        "6c1f4a52-0d6e-4d0b-9b1e-2f6a7c3e9d10",
+			Controller: new(true),
+		}},
 		Spec: corev1.PodSpec{
 			NodeName:       "node-1",
 			InitContainers: []corev1.Container{{Name: "init", Image: "busybox:1.37"}},
 			Containers:     []corev1.Container{{Name: "valkey", Image: "docker.io/valkey/valkey:9.2.2"}},
 			EphemeralContainers: []corev1.EphemeralContainer{{
-				EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", Image: "busybox:1.37"},
+				Name: "debug", Image: "busybox:1.37",
 			}},
 		},
 		Status: corev1.PodStatus{
@@ -260,15 +254,13 @@ func TestTransformNode(t *testing.T) {
 	g := NewWithT(t)
 
 	node := &corev1.Node{
-		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Node"},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            "node-1",
-			UID:             "3b2f8a0c-1d0e-4a6e-8f7b-9f5c2d1e0a33",
-			ResourceVersion: "77",
-			Labels:          map[string]string{"kubernetes.io/arch": "arm64"},
-			Annotations:     map[string]string{"node.alpha.kubernetes.io/ttl": "0"},
-			ManagedFields:   []metav1.ManagedFieldsEntry{{Manager: "kubelet"}},
-		},
+		APIVersion: "v1", Kind: "Node",
+		Name:            "node-1",
+		UID:             "3b2f8a0c-1d0e-4a6e-8f7b-9f5c2d1e0a33",
+		ResourceVersion: "77",
+		Labels:          map[string]string{"kubernetes.io/arch": "arm64"},
+		Annotations:     map[string]string{"node.alpha.kubernetes.io/ttl": "0"},
+		ManagedFields:   []metav1.ManagedFieldsEntry{{Manager: "kubelet"}},
 		Spec: corev1.NodeSpec{
 			PodCIDR: "10.244.1.0/24",
 			Taints:  []corev1.Taint{{Key: "dedicated", Effect: corev1.TaintEffectNoSchedule}},
@@ -297,12 +289,10 @@ func TestTransformNode(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 
 	want := &corev1.Node{
-		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Node"},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            "node-1",
-			UID:             "3b2f8a0c-1d0e-4a6e-8f7b-9f5c2d1e0a33",
-			ResourceVersion: "77",
-		},
+		APIVersion: "v1", Kind: "Node",
+		Name:            "node-1",
+		UID:             "3b2f8a0c-1d0e-4a6e-8f7b-9f5c2d1e0a33",
+		ResourceVersion: "77",
 		Status: corev1.NodeStatus{
 			NodeInfo: corev1.NodeSystemInfo{
 				OperatingSystem: "linux", Architecture: "arm64",
@@ -461,7 +451,7 @@ func TestNewPodTransform(t *testing.T) {
 	}
 
 	// What is not a pod is returned as it is.
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}}
+	node := &corev1.Node{Name: "node-1"}
 	other, err := transform(node)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(other).To(BeIdenticalTo(node))

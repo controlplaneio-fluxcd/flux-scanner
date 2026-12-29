@@ -200,7 +200,7 @@ func (s *Store) findingsKeys() ([]scanner.ImageKey, error) {
 	err := s.walkImages(findingsDir, func(digest string, entry fs.DirEntry) error {
 		m := findingsFileRegexp.FindStringSubmatch(entry.Name())
 		if m != nil {
-			keys = append(keys, scanner.ImageKey{Digest: digest, Platform: scanner.Platform{OS: m[1], Arch: m[2]}})
+			keys = append(keys, scanner.ImageKey{Digest: digest, OS: m[1], Arch: m[2]})
 		}
 		return nil
 	})

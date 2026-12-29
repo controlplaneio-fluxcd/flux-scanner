@@ -107,14 +107,12 @@ func getSBOMJob(ctx context.Context, g *WithT, namespace string, key scanner.Ima
 // testJobPod returns a pod of the Job as its controller would create it.
 func testJobPod(job *batchv1.Job) *corev1.Pod {
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:    job.Namespace,
-			GenerateName: job.Name + "-",
-			Labels:       maps.Clone(job.Spec.Template.Labels),
-			Annotations:  maps.Clone(job.Spec.Template.Annotations),
-			OwnerReferences: []metav1.OwnerReference{
-				*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job")),
-			},
+		Namespace:    job.Namespace,
+		GenerateName: job.Name + "-",
+		Labels:       maps.Clone(job.Spec.Template.Labels),
+		Annotations:  maps.Clone(job.Spec.Template.Annotations),
+		OwnerReferences: []metav1.OwnerReference{
+			*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job")),
 		},
 		Spec: *job.Spec.Template.Spec.DeepCopy(),
 	}
@@ -995,7 +993,7 @@ func TestSBOMJobs_AdoptSchedulingDeadline(t *testing.T) {
 				g.Expect(jobs.Sync(ctx)).To(Succeed())
 				g.Expect(getSBOMJob(ctx, g, tc.namespace, image.key).UID).To(Equal(job.UID))
 				if tt.bind {
-					binding := &corev1.Binding{ObjectMeta: metav1.ObjectMeta{Name: pod.Name, Namespace: pod.Namespace},
+					binding := &corev1.Binding{Name: pod.Name, Namespace: pod.Namespace,
 						Target: corev1.ObjectReference{Kind: "Node", Name: tc.node.Name}}
 					g.Expect(testClient.SubResource("binding").Create(ctx, pod, binding)).To(Succeed())
 				}
@@ -1679,7 +1677,7 @@ func TestSBOMJobs_ScannerImage(t *testing.T) {
 
 	// The scanner container has not started.
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: tc.namespace, Name: jobs.options.PodName},
+		Namespace: tc.namespace, Name: jobs.options.PodName,
 		Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{"pool": "controller"},
 			Tolerations: []corev1.Toleration{{

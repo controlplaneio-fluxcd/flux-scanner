@@ -431,7 +431,7 @@ func TestRun_JavaLookupFails(t *testing.T) {
 			g := NewWithT(t)
 			j := javaJob(t)
 			if tt.swallow {
-				j.cmd.engine = swallowingEngine{JavaEngine: fake.JavaEngine{Engine: j.engine}}
+				j.cmd.engine = swallowingEngine{Engine: j.engine}
 			}
 			lookups := 0
 			controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

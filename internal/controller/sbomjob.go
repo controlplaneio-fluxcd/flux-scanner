@@ -284,7 +284,7 @@ func parseImageKey(text string) (scanner.ImageKey, error) {
 	if len(parts) != 3 {
 		return scanner.ImageKey{}, fmt.Errorf("image key %q is not written as digest/os/arch", text)
 	}
-	key := scanner.ImageKey{Digest: parts[0], Platform: scanner.Platform{OS: parts[1], Arch: parts[2]}}
+	key := scanner.ImageKey{Digest: parts[0], OS: parts[1], Arch: parts[2]}
 	if err := key.Validate(); err != nil {
 		return scanner.ImageKey{}, fmt.Errorf("image key %q is not valid: %w", text, err)
 	}
@@ -352,12 +352,10 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, tem
 	}
 
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:   opts.Namespace,
-			Name:        sbomJobName(key),
-			Labels:      sbomJobLabels(),
-			Annotations: annotations,
-		},
+		Namespace:   opts.Namespace,
+		Name:        sbomJobName(key),
+		Labels:      sbomJobLabels(),
+		Annotations: annotations,
 		Spec: batchv1.JobSpec{
 			// With RestartPolicyNever and no retries, the failed pod stays
 			// so the controller can read the reason for its failure.
@@ -424,12 +422,10 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, tem
 						},
 					}},
 					Volumes: []corev1.Volume{
-						{Name: "temp", VolumeSource: corev1.VolumeSource{
-							EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: new(opts.TempLimit.DeepCopy())},
-						}},
-						{Name: "image", VolumeSource: corev1.VolumeSource{
-							Image: &corev1.ImageVolumeSource{Reference: reference, PullPolicy: corev1.PullIfNotPresent},
-						}},
+						{Name: "temp",
+							EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: new(opts.TempLimit.DeepCopy())}},
+						{Name: "image",
+							Image: &corev1.ImageVolumeSource{Reference: reference, PullPolicy: corev1.PullIfNotPresent}},
 					},
 				},
 			},

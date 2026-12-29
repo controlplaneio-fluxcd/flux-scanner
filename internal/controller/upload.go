@@ -263,8 +263,8 @@ func (s *UploadServer) guard(next http.Handler, timeout time.Duration) http.Hand
 		var key *scanner.ImageKey
 		if r.Method == http.MethodPut {
 			key = &scanner.ImageKey{
-				Digest:   r.PathValue("digest"),
-				Platform: scanner.Platform{OS: r.PathValue("os"), Arch: r.PathValue("arch")},
+				Digest: r.PathValue("digest"),
+				OS:     r.PathValue("os"), Arch: r.PathValue("arch"),
 			}
 			if err := key.Validate(); err != nil {
 				refuse(http.StatusBadRequest, scanner.ReasonInvalidRequest, err.Error())
