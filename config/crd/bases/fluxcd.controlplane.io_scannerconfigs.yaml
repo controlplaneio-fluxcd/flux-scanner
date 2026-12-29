@@ -161,52 +161,6 @@ spec:
                 x-kubernetes-validations:
                 - message: database.grype and database.trivy cannot both be set
                   rule: '!(has(self.grype) && has(self.trivy))'
-              registry:
-                description: Registry configures access to the registries that the
-                  scanned images are pulled from.
-                properties:
-                  certSecretRef:
-                    description: |-
-                      CertSecretRef names a local Opaque or kubernetes.io/tls Secret mounted by the SBOM Jobs.
-                      Its PEM-encoded ca.crt extends system trust; tls.crt and tls.key provide a client
-                      certificate. The Secret can hold the CA, the client certificate and key, or both.
-                    properties:
-                      name:
-                        description: Name of the referent.
-                        type: string
-                    required:
-                    - name
-                    type: object
-                    x-kubernetes-validations:
-                    - message: certSecretRef.name must not be empty
-                      rule: self.name != ''
-                  provider:
-                    description: |-
-                      Provider is the cloud provider whose workload identity is used in addition
-                      to the imagePullSecrets of the flux-scanner-sbom service account.
-                      Defaults to generic, which uses the imagePullSecrets only.
-                    enum:
-                    - generic
-                    - aws
-                    - azure
-                    - gcp
-                    type: string
-                  proxySecretRef:
-                    description: |-
-                      ProxySecretRef names a local Secret mounted by the SBOM Jobs to reach the registries.
-                      It holds the proxy URL in address, and optionally username, password and noProxy
-                      (a list of hosts in NO_PROXY format).
-                    properties:
-                      name:
-                        description: Name of the referent.
-                        type: string
-                    required:
-                    - name
-                    type: object
-                    x-kubernetes-validations:
-                    - message: proxySecretRef.name must not be empty
-                      rule: self.name != ''
-                type: object
               sbom:
                 description: SBOM configures how the SBOMs of the images are built
                   and kept.
@@ -220,8 +174,8 @@ spec:
                     minimum: 1
                     type: integer
                   job:
-                    description: Job sets the limits of each Job that pulls an image
-                      and builds its SBOM.
+                    description: Job sets the limits and tolerations of each Job that
+                      builds an SBOM.
                     properties:
                       memoryLimit:
                         anyOf:
@@ -239,8 +193,8 @@ spec:
                         - type: integer
                         - type: string
                         description: |-
-                          TempLimit is the size limit of the emptyDir temp volume, which
-                          holds the pulled image layers. Defaults to 12Gi.
+                          TempLimit is the size limit of the emptyDir holding the SBOM file and
+                          the engine's temporary files. Defaults to 1Gi.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                         x-kubernetes-validations:
@@ -248,8 +202,9 @@ spec:
                           rule: quantity(string(self)).isGreaterThan(quantity('0'))
                       timeout:
                         description: |-
-                          Timeout is how long the pod may run to pull the image, build its
-                          SBOM and upload it. Must be between 2m and 24h. Defaults to 15m.
+                          Timeout is how long the pod has to mount the image, build its SBOM and
+                          upload it. This includes the kubelet's pull if the node does not have
+                          the image. Must be between 2m and 24h. Defaults to 15m.
                         pattern: ^([0-9]+(\.[0-9]+)?(s|m|h))+$
                         type: string
                         x-kubernetes-validations:
@@ -257,6 +212,48 @@ spec:
                           rule: duration(self) >= duration('2m')
                         - message: timeout must be at most 24h
                           rule: duration(self) <= duration('24h')
+                      tolerations:
+                        description: |-
+                          Tolerations lists the node taints that an SBOM Job tolerates.
+                          Defaults to none. The supported operators are Equal (the default) and Exists.
+                        items:
+                          description: |-
+                            The pod this Toleration is attached to tolerates any taint that matches
+                            the triple <key,value,effect> using the matching operator <operator>.
+                          properties:
+                            effect:
+                              description: |-
+                                Effect indicates the taint effect to match. Empty means match all taint effects.
+                                When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                              type: string
+                            key:
+                              description: |-
+                                Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                                If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                              type: string
+                            operator:
+                              description: |-
+                                Operator represents a key's relationship to the value.
+                                Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                                Exists is equivalent to wildcard for value, so that a pod can
+                                tolerate all taints of a particular category.
+                                Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                              type: string
+                            tolerationSeconds:
+                              description: |-
+                                TolerationSeconds represents the period of time the toleration (which must be
+                                of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                                it is not set, which means tolerate the taint forever (do not evict). Zero and
+                                negative values will be treated as 0 (evict immediately) by the system.
+                              format: int64
+                              type: integer
+                            value:
+                              description: |-
+                                Value is the taint value the toleration matches to.
+                                If the operator is Exists, the value should be empty, otherwise just a regular string.
+                              type: string
+                          type: object
+                        type: array
                     type: object
                   retention:
                     description: |-

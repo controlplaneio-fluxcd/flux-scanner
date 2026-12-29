@@ -27,13 +27,11 @@ spec:
       - args:
         - sbom
         - --image=docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000
+        - --image-dir=/image
         - --platform=linux/arm64
         - --upload-url=http://flux-scanner.flux-system.svc:9292
         - --temp-dir=/tmp
-        - --temp-limit=12Gi
         - --deadline=14m0s
-        - --provider=generic
-        - --pull-secrets-dir=/pull-secrets
         env:
         - name: SBOM_MEMORY_LIMIT
           valueFrom:
@@ -56,19 +54,18 @@ spec:
             drop:
             - ALL
           readOnlyRootFilesystem: true
+          runAsGroup: 0
           runAsNonRoot: true
           seccompProfile:
             type: RuntimeDefault
         volumeMounts:
         - mountPath: /tmp
           name: temp
-        - mountPath: /pull-secrets/ghcr-auth
-          name: pull-secret-0
-          readOnly: true
-        - mountPath: /pull-secrets/registry-credentials
-          name: pull-secret-1
+        - mountPath: /image
+          name: image
           readOnly: true
       nodeSelector:
+        kubernetes.io/arch: arm64
         kubernetes.io/os: linux
       restartPolicy: Never
       securityContext:
@@ -78,15 +75,11 @@ spec:
       serviceAccountName: flux-scanner-sbom
       volumes:
       - emptyDir:
-          sizeLimit: 12Gi
+          sizeLimit: 1Gi
         name: temp
-      - name: pull-secret-0
-        secret:
-          optional: true
-          secretName: ghcr-auth
-      - name: pull-secret-1
-        secret:
-          optional: true
-          secretName: registry-credentials
+      - image:
+          pullPolicy: IfNotPresent
+          reference: docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000
+        name: image
   ttlSecondsAfterFinished: 3600
 status: {}

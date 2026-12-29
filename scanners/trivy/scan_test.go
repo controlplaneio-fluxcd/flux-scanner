@@ -18,7 +18,6 @@ import (
 	dbtypes "github.com/aquasecurity/trivy-db/pkg/types"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/types"
-	v1 "github.com/google/go-containerregistry/pkg/v1"
 	. "github.com/onsi/gomega"
 	"github.com/package-url/packageurl-go"
 
@@ -26,11 +25,11 @@ import (
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
 
-// sbomOf pushes an image to a registry of its own and returns the file
+// sbomOf reads a mounted image and returns the file
 // of the SBOM that the engine makes without Java lookups.
-func sbomOf(t *testing.T, engine *Engine, image v1.Image) string {
+func sbomOf(t *testing.T, engine *Engine, root string) string {
 	t.Helper()
-	req := newRequest(t, newRegistry(t).push(t, "image", image), linuxAMD64)
+	req := newRequest(t, root, linuxAMD64)
 	if err := engine.CreateSBOM(ctx, req); err != nil {
 		t.Fatal(err)
 	}
@@ -84,12 +83,12 @@ func TestScan(t *testing.T) {
 
 	tests := []struct {
 		name  string
-		image func(t *testing.T) v1.Image
+		image func(t *testing.T) string
 		want  []scanner.Finding
 	}{
 		{
 			name:  "OS packages and a Go program",
-			image: func(t *testing.T) v1.Image { return debianImage(t, linuxAMD64) },
+			image: func(t *testing.T) string { return debianImage(t, linuxAMD64) },
 			want: []scanner.Finding{
 				// The severity is the one of Debian, not the one of NVD.
 				fixed,
@@ -117,26 +116,26 @@ func TestScan(t *testing.T) {
 		},
 		{
 			name: "an image with no packages",
-			image: func(t *testing.T) v1.Image {
-				return newImage(t, linuxAMD64, newLayer(t, file{"etc/hostname", []byte("empty\n")}))
+			image: func(t *testing.T) string {
+				return imageRoot(t, file{"etc/hostname", []byte("empty\n")})
 			},
 			want: []scanner.Finding{},
 		},
 		{
 			name:  "Alpine with the package repositories of its release",
-			image: func(t *testing.T) v1.Image { return alpineImage(t, "v3.20") },
+			image: func(t *testing.T) string { return alpineImage(t, "v3.20") },
 			want:  []scanner.Finding{musl(alpine320Fix)},
 		},
 		{
 			name:  "Alpine with no package repositories",
-			image: func(t *testing.T) v1.Image { return alpineImage(t, "") },
+			image: func(t *testing.T) string { return alpineImage(t, "") },
 			want:  []scanner.Finding{musl(alpine320Fix)},
 		},
 		{
 			// The advisories are the ones of the release of the package
 			// repositories, as they are when Trivy scans the image.
 			name:  "Alpine with the package repositories of a newer release",
-			image: func(t *testing.T) v1.Image { return alpineImage(t, "v3.21") },
+			image: func(t *testing.T) string { return alpineImage(t, "v3.21") },
 			want:  []scanner.Finding{musl(alpine321Fix)},
 		},
 	}
@@ -173,7 +172,7 @@ func TestScan_EndOfLife(t *testing.T) {
 	tests := []struct {
 		name  string
 		now   time.Time
-		image func(t *testing.T) v1.Image
+		image func(t *testing.T) string
 		// want says that the scan has the finding.
 		want bool
 		// others is the number of the other findings.
@@ -184,13 +183,13 @@ func TestScan_EndOfLife(t *testing.T) {
 		{
 			name:   "a release that gets security updates",
 			now:    beforeEndOfLife,
-			image:  func(t *testing.T) v1.Image { return alpineImage(t, "v3.20") },
+			image:  func(t *testing.T) string { return alpineImage(t, "v3.20") },
 			others: 1,
 		},
 		{
 			name:   "a release past its end of life",
 			now:    afterEndOfLife,
-			image:  func(t *testing.T) v1.Image { return alpineImage(t, "v3.20") },
+			image:  func(t *testing.T) string { return alpineImage(t, "v3.20") },
 			want:   true,
 			others: 1,
 		},
@@ -200,21 +199,21 @@ func TestScan_EndOfLife(t *testing.T) {
 			// advisories for.
 			name:        "a release past its end of life with the package repositories of edge",
 			now:         afterEndOfLife,
-			image:       func(t *testing.T) v1.Image { return alpineImage(t, "edge") },
+			image:       func(t *testing.T) string { return alpineImage(t, "edge") },
 			want:        true,
 			unsupported: "alpine edge",
 		},
 		{
 			name:   "a release whose end of life Trivy does not know of",
 			now:    afterEndOfLife,
-			image:  func(t *testing.T) v1.Image { return debianImage(t, linuxAMD64) },
+			image:  func(t *testing.T) string { return debianImage(t, linuxAMD64) },
 			others: 6,
 		},
 		{
 			name: "an image with no packages",
 			now:  afterEndOfLife,
-			image: func(t *testing.T) v1.Image {
-				return newImage(t, linuxAMD64, newLayer(t, file{"etc/hostname", []byte("empty\n")}))
+			image: func(t *testing.T) string {
+				return imageRoot(t, file{"etc/hostname", []byte("empty\n")})
 			},
 		},
 	}
@@ -254,7 +253,7 @@ func TestScan_UnsupportedOS(t *testing.T) {
 	tests := []struct {
 		name string
 		// image is the image whose SBOM is scanned, or sbom the SBOM.
-		image func(t *testing.T) v1.Image
+		image func(t *testing.T) string
 		sbom  func(t *testing.T) string
 		want  string
 		// findings is the number of findings of the scan.
@@ -267,10 +266,10 @@ func TestScan_UnsupportedOS(t *testing.T) {
 		},
 		{
 			name: "packages of a distribution that the image does not name",
-			image: func(t *testing.T) v1.Image {
-				return newImage(t, linuxAMD64, newLayer(t,
+			image: func(t *testing.T) string {
+				return imageRoot(t,
 					file{"var/lib/dpkg/status", []byte(debianPackage("zlib1g", "zlib", zlibVersion, "amd64"))},
-					file{widgetBinary, widget}))
+					file{widgetBinary, widget})
 			},
 			want: "unknown",
 			// The Go program is scanned as in any image.
@@ -292,17 +291,17 @@ func TestScan_UnsupportedOS(t *testing.T) {
 		},
 		{
 			name: "a distribution with no packages",
-			image: func(t *testing.T) v1.Image {
-				return newImage(t, linuxAMD64, newLayer(t,
+			image: func(t *testing.T) string {
+				return imageRoot(t,
 					file{"etc/fedora-release", []byte("Fedora release 40 (Forty)\n")},
-					file{widgetBinary, widget}))
+					file{widgetBinary, widget})
 			},
 			findings: 1,
 		},
 		{
 			name: "no distribution and no packages of one",
-			image: func(t *testing.T) v1.Image {
-				return newImage(t, linuxAMD64, newLayer(t, file{widgetBinary, widget}))
+			image: func(t *testing.T) string {
+				return imageRoot(t, file{widgetBinary, widget})
 			},
 			findings: 1,
 		},
@@ -345,7 +344,7 @@ func TestScan_Warnings(t *testing.T) {
 		name string
 		// now is the time of the scan, beforeEndOfLife when not set.
 		now   time.Time
-		image func(t *testing.T) v1.Image
+		image func(t *testing.T) string
 		// made is what Trivy warns about while the SBOM is made.
 		made []string
 		// want is the warning of Trivy, empty when it has none.
@@ -353,7 +352,7 @@ func TestScan_Warnings(t *testing.T) {
 	}{
 		{
 			name:  "a scan that Trivy warns about",
-			image: func(t *testing.T) v1.Image { return alpineImage(t, "v3.21") },
+			image: func(t *testing.T) string { return alpineImage(t, "v3.21") },
 			want:  `Mixing Alpine versions is unsupported os="3.20" repository="3.21"`,
 		},
 		{
@@ -363,7 +362,7 @@ func TestScan_Warnings(t *testing.T) {
 		},
 		{
 			name:  "a scan that Trivy does not warn about",
-			image: func(t *testing.T) v1.Image { return alpineImage(t, "v3.20") },
+			image: func(t *testing.T) string { return alpineImage(t, "v3.20") },
 		},
 		{
 			// Trivy says once in a process that it takes severities
@@ -372,22 +371,22 @@ func TestScan_Warnings(t *testing.T) {
 			// is left out. One of them has no details in the database,
 			// which Trivy warns about.
 			name:  "a scan with a hint of Trivy",
-			image: func(t *testing.T) v1.Image { return debianImage(t, linuxAMD64) },
+			image: func(t *testing.T) string { return debianImage(t, linuxAMD64) },
 			want:  `Unable to get vulnerability details (CVE may be rejected) err="failed to get vulnerability: no vulnerability details"`,
 		},
 		{
 			// Trivy adds that the detection may be insufficient.
 			name:  "a release past its end of life",
 			now:   afterEndOfLife,
-			image: func(t *testing.T) v1.Image { return alpineImage(t, "v3.20") },
+			image: func(t *testing.T) string { return alpineImage(t, "v3.20") },
 			want:  `This OS version is no longer supported by the distribution family="alpine" version="3.20.3"`,
 		},
 		{
 			// Trivy adds where the files of the packages would be,
 			// when the SBOM is made and when it is scanned.
 			name: "a distribution with no packages",
-			image: func(t *testing.T) v1.Image {
-				return newImage(t, linuxAMD64, newLayer(t, file{"etc/alpine-release", []byte("3.20.3\n")}))
+			image: func(t *testing.T) string {
+				return imageRoot(t, file{"etc/alpine-release", []byte("3.20.3\n")})
 			},
 			made: []string{noPackagesWarning},
 			want: noPackagesWarning,

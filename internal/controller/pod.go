@@ -30,9 +30,8 @@ const (
 	// anyName stands for the name of a custom resource in a workload.
 	anyName = "*"
 
-	// reasonWaitingForImage is the one waiting reason that the cache keeps
-	// for a container that waits for its image, whichever reason of
-	// waitingForImage the kubelet gave.
+	// reasonWaitingForImage marks a workload container waiting for its image
+	// in the trimmed pod status.
 	reasonWaitingForImage = "ErrImagePull"
 )
 

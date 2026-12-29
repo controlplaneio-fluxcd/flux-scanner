@@ -74,23 +74,11 @@ func TestLibraryLogger(t *testing.T) {
 		{"level": "WARN", "msg": "no fields", "library": "syft"},
 	}))
 
-	// No line shows a credential, in its message or in a field. A value
-	// that is too short to be told from a word is not one.
-	state.hide("hunter2", "", "abc", "hunter2", "t0ken-of-the-registry")
-	g.Expect(state.secrets).To(Equal([]string{"hunter2", "t0ken-of-the-registry"}))
-	log.WithFields("request", "GET https://flux:hunter2@registry.example.com/v2/", "abc", "abc").
-		Errorf("failed with Bearer %s", "t0ken-of-the-registry")
-	g.Expect(linesOf(g, &logs)).To(Equal([]map[string]any{{
-		"level": "ERROR", "msg": "failed with Bearer ***", "library": "syft",
-		"request": "GET https://flux:***@registry.example.com/v2/", "abc": "abc",
-	}}))
-
-	// A long value is cut, a credential in it replaced first.
-	log.WithFields("record", strings.Repeat("r", maxLogValue-3)+"hunter2").Warn(strings.Repeat("m", maxLogValue+1))
+	log.WithFields("record", strings.Repeat("r", maxLogValue+1)).Warn(strings.Repeat("m", maxLogValue+1))
 	lines := linesOf(g, &logs)
 	g.Expect(lines).To(HaveLen(1))
 	g.Expect(lines[0]["msg"]).To(Equal(strings.Repeat("m", maxLogValue) + "..."))
-	g.Expect(lines[0]["record"]).To(Equal(strings.Repeat("r", maxLogValue-3) + "***"))
+	g.Expect(lines[0]["record"]).To(Equal(strings.Repeat("r", maxLogValue) + "..."))
 
 	// A logger that takes errors only gets no warning.
 	state.use(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError})))

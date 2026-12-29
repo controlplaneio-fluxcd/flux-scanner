@@ -34,7 +34,7 @@ reason and the path of the document that suppressed it.
    `ScannerConfig/flux-scanner`, downloads and verifies the artifact, and
    applies its statements to every `VulnerabilityScan` in the cluster. When the
    OpenVEX documents change, every active scan runs a new round automatically,
-   reusing stored SBOMs instead of pulling scanned images again.
+   reusing the findings from stored SBOMs.
 
 This repository-backed flow is for reviewed suppressions that apply across
 namespaces, and for consuming upstream OpenVEX documents. Statements that belong

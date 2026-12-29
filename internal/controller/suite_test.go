@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/discovery"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -42,6 +43,7 @@ var (
 	timeout        = 30 * time.Second
 	testEnv        *testenv.Environment
 	testClient     client.Client
+	testDiscovery  *discovery.DiscoveryClient
 	artifactServer *testserver.ArtifactServer
 	testCtx        = ctrl.SetupSignalHandler()
 )
@@ -69,6 +71,7 @@ func TestMain(m *testing.M) {
 	)
 
 	var err error
+	testDiscovery = discovery.NewDiscoveryClientForConfigOrDie(testEnv.Config)
 	testClient, err = client.New(testEnv.Config, client.Options{Scheme: NewTestScheme(), Cache: nil})
 	if err != nil {
 		panic(fmt.Sprintf("Failed to create test environment client: %v", err))
@@ -146,7 +149,7 @@ func testJobOptions(namespace string) SBOMJobOptions {
 		ScannerImage: "ghcr.io/controlplaneio-fluxcd/flux-scanner-fake:v1.0.0",
 		UploadURL:    "http://flux-scanner." + namespace + ".svc:9292",
 		sbomJobSettings: sbomJobSettings{
-			Provider: "generic", MemoryLimit: resource.MustParse("2Gi"), TempLimit: resource.MustParse("12Gi"),
+			MemoryLimit: resource.MustParse("2Gi"), TempLimit: resource.MustParse("1Gi"),
 			Deadline: 15 * time.Minute, MaxJobs: 4,
 		},
 	}
@@ -164,15 +167,15 @@ type testController struct {
 	// namespace is the namespace of the SBOM Jobs.
 	namespace string
 
+	// node can run SBOM Jobs for the test images.
+	node *corev1.Node
+
 	// clock is the clock of the SBOM Jobs: moving it lets the delay
 	// after a failed Job pass.
 	clock *fake.Clock
 }
 
-// newTestController returns a reconciler that talks to the API server of
-// the test environment and to a scanner of its own, started with the given
-// options. The scanner was asked for its status once. The SBOM Jobs run in
-// a new namespace, which has their service account. Artifacts have their own directory.
+// newTestController gives a reconciler its own scanner, Job namespace and capable Linux node.
 func newTestController(t *testing.T, opts ...fake.Option) *testController {
 	t.Helper()
 	g := NewWithT(t)
@@ -192,6 +195,8 @@ func newTestController(t *testing.T, opts ...fake.Option) *testController {
 	clock := fake.NewClock()
 	jobs := NewSBOMJobs(testClient, testClient, sc.Client, monitor, testJobOptions(ns.Name))
 	jobs.now = clock.Now
+	node := createNode(ctx, t, g, testPlatform.OS, testPlatform.Arch)
+	g.Expect(jobs.checkCluster(ctx, testDiscovery)).To(Succeed())
 
 	return &testController{
 		VulnerabilityScanReconciler: &VulnerabilityScanReconciler{
@@ -208,6 +213,7 @@ func newTestController(t *testing.T, opts ...fake.Option) *testController {
 		},
 		scanner:   sc,
 		namespace: ns.Name,
+		node:      node,
 		clock:     clock,
 	}
 }

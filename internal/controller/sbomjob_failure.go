@@ -22,9 +22,17 @@ import (
 // (scanner.ReasonScanFailed). A reason is one word that does not change
 // between releases. The sentence next to it can: see failureMessages.
 const (
-	// ReasonImageNotIdentified says that the image of a container cannot
-	// be told by a digest and a platform, so nothing can be pulled.
+	// ReasonImageNotIdentified says that the digest or platform of a container image is unknown.
 	ReasonImageNotIdentified = "ImageNotIdentified"
+
+	// ReasonPlatformNotSupported means no SBOM Job can scan the image's platform.
+	ReasonPlatformNotSupported = "PlatformNotSupported"
+
+	// ReasonImagePullFailed says that the node could not pull the image volume.
+	ReasonImagePullFailed = "ImagePullFailed"
+
+	// ReasonUnschedulable means no node took the Job within a minute.
+	ReasonUnschedulable = "Unschedulable"
 
 	// ReasonOutOfMemory says that the container of the SBOM Job was
 	// killed for its memory limit.
@@ -39,9 +47,8 @@ const (
 	// command that gives up at its own deadline, a little earlier.
 	ReasonDeadlineExceeded = "DeadlineExceeded"
 
-	// ReasonJobDeadlineExceeded says that the SBOM Job was ended at its
-	// own deadline, which is longer than the one of its pod: the pod
-	// started late or never, as when no node has room for it.
+	// ReasonJobDeadlineExceeded means the Job reached its own deadline,
+	// which is longer than its pod's deadline.
 	ReasonJobDeadlineExceeded = "JobDeadlineExceeded"
 
 	// ReasonInterrupted says that the SBOM Job was stopped by something
@@ -66,38 +73,29 @@ const (
 	ReasonUnknown = "Unknown"
 )
 
-// failureMessages holds the sentence of every reason of a failed image.
-//
-// The sentence is what the status, the events and the artifact of a
-// namespace show, so every word of it is written here: nothing that an
-// SBOM Job, the kubelet or the scanner said is part of it. A Job reads an
-// image that nobody vouches for with the registry credentials mounted, and
-// what it writes as its termination message is not to be trusted with the
-// eyes of every tenant. What was said goes to the log of the controller:
-// see imageFailure.Detail.
+// failureMessages holds the sentences used in status, events and artifacts.
+// What the Job, kubelet or scanner said goes only to the log, in imageFailure.Detail.
 var failureMessages = map[string]string{
-	ReasonOutOfMemory:         "SBOM job was killed for using more memory than its limit",
-	ReasonTempDirFull:         "SBOM job was evicted because the image does not fit in its temp directory",
-	ReasonDeadlineExceeded:    "SBOM job did not finish before its deadline",
-	ReasonJobDeadlineExceeded: "SBOM job was ended at its deadline, as its pod started late or not at all",
-	ReasonInterrupted:         "SBOM job was interrupted",
-	ReasonSBOMNotUploaded:     "SBOM job completed and the scanner has no SBOM of the image",
-	ReasonJobExists:           "SBOM job could not be created because a job of its name exists",
-	ReasonUnknown:             "SBOM job failed in a way that the controller cannot tell",
+	ReasonPlatformNotSupported: "this cluster cannot run an SBOM job for the image's operating system and architecture",
+	ReasonImagePullFailed:      "node could not pull the image",
+	ReasonUnschedulable:        "no node can run the SBOM job",
+	ReasonOutOfMemory:          "SBOM job was killed for using more memory than its limit",
+	ReasonTempDirFull:          "SBOM job was evicted because its temp directory is full",
+	ReasonDeadlineExceeded:     "SBOM job did not finish before its deadline",
+	ReasonJobDeadlineExceeded:  "SBOM job was ended at its deadline, as its pod started late or not at all",
+	ReasonInterrupted:          "SBOM job was interrupted",
+	ReasonSBOMNotUploaded:      "SBOM job completed and the scanner has no SBOM of the image",
+	ReasonJobExists:            "SBOM job could not be created because a job of its name exists",
+	ReasonUnknown:              "SBOM job failed in a way that the controller cannot tell",
 
-	scanner.ExitUsage.Reason():                "SBOM job was started with a setting that its command does not accept",
-	scanner.ExitCredentials.Reason():          "SBOM job could not read the registry credentials",
-	scanner.ExitRegistryUnauthorized.Reason(): "registry refused the credentials of the SBOM job",
-	scanner.ExitImageNotFound.Reason():        "registry does not have the image",
-	scanner.ExitRegistryRateLimited.Reason():  "registry answered that it gets too many requests",
-	scanner.ExitRegistryError.Reason():        "registry could not be reached or answered with an error",
-	scanner.ExitNoSuchPlatform.Reason():       "image has no manifest for the platform of the node",
-	scanner.ExitImageTooLarge.Reason():        "image is larger than the temp directory of the SBOM job",
-	scanner.ExitSBOMFailed.Reason():           "scanner engine could not make the SBOM of the image",
-	scanner.ExitJavaLookupFailed.Reason():     "lookups of the Java archives of the image got no answer",
-	scanner.ExitUploadRefused.Reason():        "scanner refused the SBOM of the image",
-	scanner.ExitUploadFailed.Reason():         "SBOM of the image could not be uploaded",
-	scanner.ExitInternal.Reason():             "SBOM job failed in its own work",
+	scanner.ExitUsage.Reason():            "SBOM job was started with a setting that its command does not accept",
+	scanner.ExitImageNotMounted.Reason():  "SBOM job did not get the image mounted",
+	scanner.ExitImageNotReadable.Reason(): "SBOM job cannot read the package database of the image",
+	scanner.ExitSBOMFailed.Reason():       "scanner engine could not make the SBOM of the image",
+	scanner.ExitJavaLookupFailed.Reason(): "lookups of the Java archives of the image got no answer",
+	scanner.ExitUploadRefused.Reason():    "scanner refused the SBOM of the image",
+	scanner.ExitUploadFailed.Reason():     "SBOM of the image could not be uploaded",
+	scanner.ExitInternal.Reason():         "SBOM job failed in its own work",
 
 	scanner.ReasonScanFailed: "scanner engine failed on the SBOM of the image",
 }
@@ -156,23 +154,6 @@ func newImageFailure(reason, format string, args ...any) *imageFailure {
 	return &imageFailure{Reason: reason, Message: message, Detail: detail}
 }
 
-// registryFailure says whether a reason is one of a pull that failed at
-// the registry: the image is not there, not for the platform, the registry
-// refuses the credentials, limits the requests or does not answer. Such a
-// failure is one of the repository that the Job pulled from, and says
-// nothing of another repository that holds the same image.
-func registryFailure(reason string) bool {
-	switch reason {
-	case scanner.ExitImageNotFound.Reason(),
-		scanner.ExitNoSuchPlatform.Reason(),
-		scanner.ExitRegistryUnauthorized.Reason(),
-		scanner.ExitRegistryRateLimited.Reason(),
-		scanner.ExitRegistryError.Reason():
-		return true
-	}
-	return false
-}
-
 // kubeletText returns a text of the kubelet or of a controller of
 // Kubernetes as the end of a sentence: without the spaces around it and
 // without its period.
@@ -180,68 +161,82 @@ func kubeletText(text string) string {
 	return strings.TrimSuffix(strings.TrimSpace(text), ".")
 }
 
-// sbomJobFailure says why an SBOM Job that did not succeed failed, from
-// its conditions and from the status of its pod. The pod is nil when it is
-// gone.
-//
-// The Job alone says little: without a pod failure policy every failed pod
-// gives BackoffLimitExceeded. What happened is read in this order, the
-// first that applies:
-//
-//   - the container was killed for its memory limit: OutOfMemory;
-//   - the sbom command ended with one of its exit codes, other than the
-//     one of a SIGTERM: the reason of the code;
-//   - the pod was evicted for the size limit of its temp directory:
-//     TempDirFull;
-//   - the pod was evicted for anything else, is the target of a
-//     disruption such as a drain or a preemption, or its node is lost:
-//     Interrupted;
-//   - the pod passed its deadline: DeadlineExceeded;
-//   - the Job passed its own, longer, deadline: JobDeadlineExceeded;
-//   - the sbom command ended on a SIGTERM, the container was lost with
-//     its node, the pod was deleted or is gone, or the Job was deleted:
-//     Interrupted;
-//   - anything else: Unknown.
-//
-// The command's own exit code comes before what the pod says, because a
-// command that gave up for the image must not be read as an interruption
-// when its pod is evicted a moment later. The exit code of a SIGTERM
-// comes after: the pod says who sent the signal.
-//
-// Only the container of the sbom command is read. A container that
-// something else added to the pod, such as the proxy of a service mesh,
-// ends with codes of its own, which say nothing of the image.
-//
-// What the command, the kubelet and the scheduler said is the detail of
-// the failure, for the log: the message of the failure is the sentence of
-// its reason.
-func sbomJobFailure(job *batchv1.Job, pod *corev1.Pod) *imageFailure {
-	var terminated *corev1.ContainerStateTerminated
-	var waiting *corev1.ContainerStateWaiting
-	if pod != nil {
-		for i := range pod.Status.ContainerStatuses {
-			if pod.Status.ContainerStatuses[i].Name != sbomContainerName {
-				continue
+// earlyFailure returns the reason to end an unfinished Job and the detail for the log.
+// An empty reason leaves the Job running.
+func earlyFailure(job *batchv1.Job, pod *corev1.Pod, now time.Time) (reason, detail string) {
+	if pod != nil && podEnded(pod) {
+		return "", ""
+	}
+	if !now.Before(job.CreationTimestamp.Add(schedulingTimeout)) {
+		if pod == nil {
+			return ReasonUnschedulable, ""
+		}
+		if pod.Spec.NodeName == "" {
+			if scheduled := podScheduled(pod); scheduled.Status == corev1.ConditionFalse {
+				return ReasonUnschedulable, kubeletText(scheduled.Message)
 			}
-			terminated = pod.Status.ContainerStatuses[i].State.Terminated
-			waiting = pod.Status.ContainerStatuses[i].State.Waiting
-			break
 		}
 	}
+	if wait := sbomContainerState(pod).Waiting; wait != nil && wait.Reason == "ImagePullBackOff" {
+		ref := imageVolumeReference(job)
+		if ref != "" && strings.HasPrefix(wait.Message, `Back-off pulling image "`+ref+`"`) {
+			return ReasonImagePullFailed, wait.Message
+		}
+	}
+	return "", ""
+}
+
+// imageVolumeReference returns the reference mounted by the Job, if it has an image volume.
+func imageVolumeReference(job *batchv1.Job) string {
+	for _, v := range job.Spec.Template.Spec.Volumes {
+		if v.Name == "image" && v.Image != nil {
+			return v.Image.Reference
+		}
+	}
+	return ""
+}
+
+// podScheduled returns the scheduling condition as kept in the cache, without timestamps.
+func podScheduled(pod *corev1.Pod) corev1.PodCondition {
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodScheduled {
+			return corev1.PodCondition{Type: c.Type, Status: c.Status, Reason: c.Reason, Message: c.Message}
+		}
+	}
+	return corev1.PodCondition{}
+}
+
+// sbomContainerState returns the state of the sbom command if its pod is present.
+func sbomContainerState(pod *corev1.Pod) corev1.ContainerState {
+	if pod != nil {
+		for _, c := range pod.Status.ContainerStatuses {
+			if c.Name == sbomContainerName {
+				return c.State
+			}
+		}
+	}
+	return corev1.ContainerState{}
+}
+
+// sbomJobFailure says why an SBOM Job that did not succeed failed, from
+// its conditions and from the status of its pod. The pod is nil when it is gone.
+func sbomJobFailure(job *batchv1.Job, pod *corev1.Pod) *imageFailure {
+	state := sbomContainerState(pod)
+	terminated, waiting := state.Terminated, state.Waiting
 
 	if terminated != nil && terminated.Reason == oomKilledReason {
 		return newImageFailure(ReasonOutOfMemory, "the container was killed with exit code %d", terminated.ExitCode)
 	}
 
-	// The exit codes of the sbom command start at 10 and are its own:
-	// see scanner.ExitCode.
 	var code scanner.ExitCode
 	if terminated != nil {
 		code = scanner.ExitCode(terminated.ExitCode)
-	}
-	ownCode := code != scanner.ExitOK && code.Reason() != ReasonUnknown
-	if ownCode && code != scanner.ExitTerminated {
-		return newImageFailure(code.Reason(), "%s", terminationText(terminated))
+		// An eviction can follow a command failure. For a signal, the pod
+		// and Job conditions below say why the command was stopped.
+		reason := code.Reason()
+		if _, known := failureMessages[reason]; known && reason != ReasonUnknown {
+			return newImageFailure(reason, "%s", terminationText(terminated))
+		}
 	}
 
 	if pod != nil {
@@ -282,8 +277,7 @@ func sbomJobFailure(job *batchv1.Job, pod *corev1.Pod) *imageFailure {
 
 	finished, _ := sbomJobFinished(job)
 	switch {
-	case ownCode:
-		// What is left is the exit code of a SIGTERM.
+	case code == scanner.ExitTerminated:
 		return newImageFailure(ReasonInterrupted, "%s", terminationText(terminated))
 	case terminated != nil && terminated.ExitCode == lostContainerExitCode:
 		return newImageFailure(ReasonInterrupted, "the container was lost, as when a node restarts")
@@ -301,12 +295,20 @@ func sbomJobFailure(job *batchv1.Job, pod *corev1.Pod) *imageFailure {
 	}
 }
 
+// commandMessage reads the sbom command's JSON, returning an empty message if it is unreadable.
+func commandMessage(terminated *corev1.ContainerStateTerminated) scanner.TerminationMessage {
+	var message scanner.TerminationMessage
+	if err := json.Unmarshal([]byte(terminated.Message), &message); err != nil {
+		return scanner.TerminationMessage{}
+	}
+	return message
+}
+
 // terminationText returns what the sbom command said when it ended: the
 // message of its termination message, and the reason of its exit code when
 // the message cannot be read. It is the word of the Job, for the log.
 func terminationText(terminated *corev1.ContainerStateTerminated) string {
-	var message scanner.TerminationMessage
-	if err := json.Unmarshal([]byte(terminated.Message), &message); err == nil && message.Message != "" {
+	if message := commandMessage(terminated); message.Message != "" {
 		return message.Message
 	}
 	return fmt.Sprintf("sbom command ended with exit code %d (%s)",
@@ -343,21 +345,12 @@ const (
 	maxRetryDelay = 30 * time.Minute
 )
 
-// retryDelay returns the time before an image gets another SBOM Job,
-// after the given number of failures in a row, the last one for the given
-// reason: one minute, doubled with every failure, up to 30 minutes.
-//
-// A failure that the same Job would meet again starts at one hour: an
-// image that is too large for the temp directory or for the memory limit,
-// an image that the registry does not have, or not for the platform, and
-// a Job that was made wrong. Someone has to change the image or the
-// settings of the controller first. The failures of a pull are counted for
-// the repository that was pulled from: see SBOMJobs.
+// retryDelay returns an hour for failures the same Job would meet again.
+// For other failures the delay doubles from one minute up to 30 minutes.
 func retryDelay(reason string, failures int) time.Duration {
 	switch reason {
-	case scanner.ExitImageTooLarge.Reason(),
-		scanner.ExitNoSuchPlatform.Reason(),
-		scanner.ExitImageNotFound.Reason(),
+	case scanner.ExitImageNotMounted.Reason(),
+		scanner.ExitImageNotReadable.Reason(),
 		scanner.ExitUsage.Reason(),
 		ReasonTempDirFull,
 		ReasonOutOfMemory:

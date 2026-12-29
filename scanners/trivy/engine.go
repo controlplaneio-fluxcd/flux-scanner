@@ -29,14 +29,9 @@ const (
 	// volume.
 	engineName = "trivy"
 
-	// sbomRevision is our own revision of the SBOMs that this program
-	// makes. It is raised when an upgrade of Trivy or a change of the
-	// settings in sbom.go changes what an SBOM holds, so that every image
-	// gets a new SBOM. Revision 2 added the release of the package
-	// repositories of an Alpine image (alpineReleaseProperty), which a
-	// scan needs to give the fixed versions that Trivy gives for the
-	// image.
-	sbomRevision = 2
+	// sbomRevision identifies the SBOMs this engine makes. Revision 3 reads
+	// the mounted filesystem and combines the surviving Red Hat build information.
+	sbomRevision = 3
 
 	// scanRevision is our revision of Trivy scans. Revision 2 reports
 	// Red Hat releases without advisories as unsupported.

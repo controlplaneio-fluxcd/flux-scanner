@@ -4,20 +4,12 @@
 package main
 
 import (
-	"archive/tar"
-	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"database/sql"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
-	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,192 +19,24 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/anchore/syft/syft"
 	"github.com/anchore/syft/syft/artifact"
 	syftfile "github.com/anchore/syft/syft/file"
 	"github.com/anchore/syft/syft/format/syftjson"
 	syftpkg "github.com/anchore/syft/syft/pkg"
 	"github.com/anchore/syft/syft/sbom"
 	syftsource "github.com/anchore/syft/syft/source"
-	"github.com/google/go-containerregistry/pkg/name"
-	"github.com/google/go-containerregistry/pkg/registry"
-	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/google/go-containerregistry/pkg/v1/empty"
-	"github.com/google/go-containerregistry/pkg/v1/mutate"
-	"github.com/google/go-containerregistry/pkg/v1/remote"
-	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
-	"github.com/google/go-containerregistry/pkg/v1/tarball"
+	"github.com/anchore/syft/syft/source/directorysource"
 	. "github.com/onsi/gomega"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
-	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/fake"
 )
 
-// testRegistry is the in-process registry of go-containerregistry behind
-// a local HTTP server.
-type testRegistry struct {
-	t *testing.T
-
-	// host is the address of the registry.
-	host string
-
-	// mu guards the fields below.
-	mu sync.Mutex
-
-	// accepted holds the Authorization headers that the registry
-	// takes. With none, the registry takes everyone.
-	accepted []string
-
-	// intercept can answer a request in the place of the registry.
-	intercept func(w http.ResponseWriter, r *http.Request) bool
-}
-
-// newTestRegistry starts an empty registry.
-func newTestRegistry(t *testing.T) *testRegistry {
-	t.Helper()
-	r := &testRegistry{t: t}
-	images := registry.New(registry.Logger(log.New(io.Discard, "", 0)))
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		r.mu.Lock()
-		accepted, intercept := r.accepted, r.intercept
-		r.mu.Unlock()
-		if intercept != nil && intercept(w, req) {
-			return
-		}
-		if len(accepted) > 0 && !slices.Contains(accepted, req.Header.Get("Authorization")) {
-			w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"errors":[{"code":"UNAUTHORIZED","message":"authentication required"}]}`))
-			return
-		}
-		images.ServeHTTP(w, req)
-	}))
-	t.Cleanup(server.Close)
-	r.host = strings.TrimPrefix(server.URL, "http://")
-	return r
-}
-
-// require makes the registry take only requests with one of the given
-// Authorization headers.
-func (r *testRegistry) require(headers ...string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.accepted = headers
-}
-
-// setIntercept sets the function that can answer in the registry's place.
-func (r *testRegistry) setIntercept(fn func(w http.ResponseWriter, r *http.Request) bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.intercept = fn
-}
-
-// push pushes an image and returns its reference with its digest.
-func (r *testRegistry) push(repository string, image v1.Image) string {
-	r.t.Helper()
-	digest, err := image.Digest()
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	ref, err := name.NewDigest(r.host + "/" + repository + "@" + digest.String())
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	if err := remote.Write(ref, image); err != nil {
-		r.t.Fatal(err)
-	}
-	return ref.String()
-}
-
-// pushIndexes pushes a platform index inside an index whose child has no
-// platform. Both indexes are then pullable by the returned references.
-func (r *testRegistry) pushIndexes(repository string, images ...v1.Image) (plain, nested string) {
-	r.t.Helper()
-	var index v1.ImageIndex = empty.Index
-	for _, image := range images {
-		config, err := image.ConfigFile()
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		index = mutate.AppendManifests(index, mutate.IndexAddendum{
-			Add:        image,
-			Descriptor: v1.Descriptor{Platform: config.Platform()},
-		})
-	}
-	child, err := index.Digest()
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	index = mutate.AppendManifests(empty.Index, mutate.IndexAddendum{Add: index})
-	digest, err := index.Digest()
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	ref, err := name.NewDigest(r.host + "/" + repository + "@" + digest.String())
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	if err := remote.WriteIndex(ref, index); err != nil {
-		r.t.Fatal(err)
-	}
-	return ref.Context().Digest(child.String()).Name(), ref.String()
-}
-
-// imageOf returns an image for a platform with one layer of the given
-// files, by their paths.
-func imageOf(t *testing.T, platform scanner.Platform, files map[string][]byte) v1.Image {
-	t.Helper()
-	var layer bytes.Buffer
-	w := tar.NewWriter(&layer)
-	paths := make([]string, 0, len(files))
-	for path := range files {
-		paths = append(paths, path)
-	}
-	slices.Sort(paths)
-	for _, path := range paths {
-		header := &tar.Header{Name: strings.TrimPrefix(path, "/"), Mode: 0o755, Size: int64(len(files[path]))}
-		if err := w.WriteHeader(header); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Write(files[path]); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	content, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(layer.Bytes())), nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	image, err := mutate.AppendLayers(empty.Image, content)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config, err := image.ConfigFile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	config = config.DeepCopy()
-	config.OS, config.Architecture = platform.OS, platform.Arch
-	image, err = mutate.ConfigFile(image, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return image
-}
-
-// debianFiles returns the files of a small Debian 13 image with the
-// packages of the test SBOM, openssl at the given version, and the files
-// of openssl with the files in which dpkg lists them.
-func debianFiles(platform scanner.Platform, opensslVersion string) map[string][]byte {
+// debianFiles returns a Debian 13 fixture with openssl, zlib1g and dpkg's records of their installation.
+func debianFiles(platform scanner.Platform) map[string][]byte {
 	status := fmt.Sprintf(`Package: openssl
 Status: install ok installed
 Priority: optional
@@ -220,7 +44,7 @@ Section: utils
 Installed-Size: 2000
 Maintainer: Debian OpenSSL Team <pkg-openssl-devel@alioth-lists.debian.net>
 Architecture: %[1]s
-Version: %[2]s
+Version: 3.5.0-1
 Depends: zlib1g (>= 1:1.1.4)
 Description: Secure Sockets Layer toolkit - cryptographic utility
 
@@ -235,7 +59,7 @@ Source: zlib
 Version: 1:1.3.1-1
 Description: compression library - runtime
 
-`, platform.Arch, opensslVersion)
+`, platform.Arch)
 	return map[string][]byte{
 		"/etc/os-release": []byte(`PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
 NAME="Debian GNU/Linux"
@@ -380,17 +204,16 @@ func main() {
 	return content
 }
 
-// createSBOM makes the SBOM of an image with an engine and reads it back.
-// It checks that the call leaves the temp directory of the request empty
-// and the temp directory of the process as it was.
-func createSBOM(t *testing.T, e *Engine, image string, platform scanner.Platform, auth scanner.RegistryAuth) (*sbom.SBOM, string, error) {
+// createSBOM catalogs the mounted image and reads the written SBOM back,
+// checking that the engine cleaned up its temp directory.
+func createSBOM(t *testing.T, e *Engine, root, image string) (*sbom.SBOM, string) {
 	t.Helper()
 	g := NewWithT(t)
 	dir := t.TempDir()
 	req := scanner.SBOMRequest{
 		Image:       image,
-		Platform:    platform,
-		Auth:        auth,
+		Platform:    linuxArm64,
+		Root:        root,
 		TempDir:     filepath.Join(dir, "tmp"),
 		Output:      filepath.Join(dir, "sbom.json"),
 		Parallelism: 2,
@@ -398,20 +221,16 @@ func createSBOM(t *testing.T, e *Engine, image string, platform scanner.Platform
 	g.Expect(os.Mkdir(req.TempDir, 0o755)).To(Succeed())
 
 	before := os.Getenv(tempDirEnv)
-	err := e.CreateSBOM(ctx, req)
+	g.Expect(e.CreateSBOM(ctx, req)).To(Succeed())
 	g.Expect(os.Getenv(tempDirEnv)).To(Equal(before))
 	g.Expect(entries(t, req.TempDir)).To(BeEmpty())
-	if err != nil {
-		g.Expect(req.Output).NotTo(BeAnExistingFile())
-		return nil, "", err
-	}
 
 	file, err := os.Open(req.Output)
 	g.Expect(err).NotTo(HaveOccurred())
 	defer file.Close()
 	decoded, _, _, err := syftjson.NewFormatDecoder().Decode(file)
 	g.Expect(err).NotTo(HaveOccurred())
-	return decoded, req.Output, nil
+	return decoded, req.Output
 }
 
 // packagesOf returns the packages of an SBOM as name@version, sorted.
@@ -426,38 +245,36 @@ func packagesOf(s *sbom.SBOM) []string {
 
 func TestCreateSBOM(t *testing.T) {
 	g := NewWithT(t)
-	images := newTestRegistry(t)
-	files := debianFiles(linuxArm64, "3.5.0-1")
+
+	files := debianFiles(linuxArm64)
 	files["/usr/local/bin/app"] = goBinary(t)
-	image := images.push("apps/demo", imageOf(t, linuxArm64, files))
+	root := imageRoot(t, files)
 
 	engine := mustEngine(Options{Version: "1.2.3"})
-
-	// While the image is pulled, its files are in the temp directory
-	// of the request. The lookup of the platform and the pull give the
-	// registry the same name.
-	program := os.Args[0]
-	var mu sync.Mutex
-	var pulling, agents []string
-	images.setIntercept(func(_ http.ResponseWriter, r *http.Request) bool {
-		mu.Lock()
-		defer mu.Unlock()
-		agents = append(agents, r.UserAgent())
-		if strings.Contains(r.URL.Path, "/blobs/") {
-			if matches, err := filepath.Glob(filepath.Join(os.Getenv(tempDirEnv), "stereoscope-*")); err == nil {
-				pulling = append(pulling, matches...)
-			}
-		}
-		return false
-	})
-	result, path, err := createSBOM(t, engine, image, linuxArm64, scanner.RegistryAuth{})
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(pulling).NotTo(BeEmpty())
-	g.Expect(pulling).To(HaveEach(HavePrefix(filepath.Dir(path))))
-	g.Expect(agents).To(HaveEach(HavePrefix("fluxcd-scanner/1.2.3 ")))
-	g.Expect(os.Args[0]).To(Equal(program), "the name of the process is put back")
-
-	// The packages of dpkg and of the Go binary.
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request to the image registry: %s", r.URL)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(registry.Close)
+	repository := registry.Listener.Addr().String() + "/apps/demo"
+	image := repository + "@" + testDigest
+	original := http.DefaultTransport
+	http.DefaultTransport = &http.Transport{DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+		t.Errorf("unexpected network request to %s while making the SBOM", addr)
+		return nil, fmt.Errorf("unexpected dial to %s", addr)
+	}}
+	t.Cleanup(func() { http.DefaultTransport = original })
+	result, path := createSBOM(t, engine, root, image)
+	g.Expect(result.Source.Name).To(Equal(repository))
+	g.Expect(result.Source.Version).To(Equal(testDigest))
+	g.Expect(result.Source.ID).To(Equal(strings.TrimPrefix(testDigest, "sha256:")))
+	meta := result.Source.Metadata.(syftsource.ImageMetadata)
+	g.Expect(meta.UserInput).To(Equal(image))
+	g.Expect(meta.RepoDigests).To(ConsistOf(image))
+	g.Expect(meta.ID).To(Equal(testDigest))
+	g.Expect(meta.ManifestDigest).To(Equal(testDigest))
+	g.Expect(meta.OS).To(Equal(linuxArm64.OS))
+	g.Expect(meta.Architecture).To(Equal(linuxArm64.Arch))
 	g.Expect(packagesOf(result)).To(ContainElements("openssl@3.5.0-1", "zlib1g@1:1.3.1-1"))
 	g.Expect(result.Artifacts.LinuxDistribution.ID).To(Equal("debian"))
 	g.Expect(result.Artifacts.LinuxDistribution.VersionID).To(Equal("13"))
@@ -527,17 +344,16 @@ func TestCreateSBOM(t *testing.T) {
 
 func TestCreateSBOM_Environment(t *testing.T) {
 	g := NewWithT(t)
-	images := newTestRegistry(t)
-	files := debianFiles(linuxArm64, "3.5.0-1")
+
+	files := debianFiles(linuxArm64)
 	files["/usr/local/bin/app"] = goBinary(t)
-	image := images.push("apps/demo", imageOf(t, linuxArm64, files))
+	root := imageRoot(t, files)
 	engine := mustEngine(Options{Version: "1.2.3"})
 
 	// descriptor returns what the SBOM of the image says about how it
 	// was made, after checking that the SBOM has none of the values.
 	descriptor := func(values ...string) string {
-		_, path, err := createSBOM(t, engine, image, linuxArm64, scanner.RegistryAuth{})
-		g.Expect(err).NotTo(HaveOccurred())
+		_, path := createSBOM(t, engine, root, testImage)
 		raw, err := os.ReadFile(path)
 		g.Expect(err).NotTo(HaveOccurred())
 		for _, value := range values {
@@ -585,22 +401,6 @@ func TestCreateSBOM_Environment(t *testing.T) {
 	g.Expect(settings.Configuration.Packages.Golang.Proxies).To(Equal([]string{"https://proxy.golang.org", "direct"}))
 }
 
-// withLabels returns an image with labels in its config.
-func withLabels(t *testing.T, image v1.Image, labels map[string]string) v1.Image {
-	t.Helper()
-	config, err := image.ConfigFile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	config = config.DeepCopy()
-	config.Config.Labels = labels
-	image, err = mutate.ConfigFile(image, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return image
-}
-
 func TestCreateSBOM_DistroMarker(t *testing.T) {
 	// The file by which Grype knows an image of RapidFort.
 	const marker = "/usr/share/rapidfort/curated.json"
@@ -608,50 +408,42 @@ func TestCreateSBOM_DistroMarker(t *testing.T) {
 	// what a package owns.
 	const md5sums = "/var/lib/dpkg/info/openssl.md5sums"
 	owned := func() map[string][]byte {
-		files := debianFiles(linuxArm64, "3.5.0-1")
+		files := debianFiles(linuxArm64)
 		files[marker] = []byte("{}\n")
 		files[md5sums] = append(files[md5sums], "d41d8cd98f00b204e9800998ecf8427e  "+marker[1:]+"\n"...)
 		return files
 	}
 	notOwned := func() map[string][]byte {
-		files := debianFiles(linuxArm64, "3.5.0-1")
+		files := debianFiles(linuxArm64)
 		files[marker] = []byte("{}\n")
 		return files
 	}
 	notThere := func() map[string][]byte {
-		files := debianFiles(linuxArm64, "3.5.0-1")
+		files := debianFiles(linuxArm64)
 		files[md5sums] = append(files[md5sums], "d41d8cd98f00b204e9800998ecf8427e  "+marker[1:]+"\n"...)
 		return files
 	}
 	tests := []struct {
-		name   string
-		files  map[string][]byte
-		labels map[string]string
+		name  string
+		files map[string][]byte
 		// wantFiles holds the files that the SBOM lists.
 		wantFiles []string
 		// wantDistro is the distribution that Grype matches with.
 		wantDistro string
 	}{
-		{name: "image of Debian", files: debianFiles(linuxArm64, "3.5.0-1"), wantDistro: "debian"},
+		{name: "image of Debian", files: debianFiles(linuxArm64), wantDistro: "debian"},
 		{name: "marker that a package owns", files: owned(), wantFiles: []string{marker}, wantDistro: "rapidfort-debian"},
 		// As the grype program, which lists the files of packages only.
 		{name: "marker that no package owns", files: notOwned(), wantDistro: "debian"},
 		{name: "marker of a package that the image does not have", files: notThere(), wantDistro: "debian"},
-		{
-			name:       "label of the vendor",
-			files:      debianFiles(linuxArm64, "3.5.0-1"),
-			labels:     map[string]string{"maintainer": "RapidFort Curation Team <rfcurators@rapidfort.com>"},
-			wantDistro: "rapidfort-debian",
-		},
 	}
 	engine := mustEngine(Options{Version: "1.2.3"})
-	images := newTestRegistry(t)
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
-			image := images.push("apps/demo", withLabels(t, imageOf(t, linuxArm64, tt.files), tt.labels))
-			result, path, err := createSBOM(t, engine, image, linuxArm64, scanner.RegistryAuth{})
-			g.Expect(err).NotTo(HaveOccurred())
+			root := imageRoot(t, tt.files)
+			result, path := createSBOM(t, engine, root, testImage)
 
 			// The marker is the one file that the SBOM lists.
 			var listed []string
@@ -719,7 +511,7 @@ func TestCreateSBOM_FileLists(t *testing.T) {
 			"six.py,sha256=abc,6\nsix-1.16.0.dist-info/METADATA,sha256=abc,50\nsix-1.16.0.dist-info/RECORD,,\n")
 	}
 	debian := func(owned bool) map[string][]byte {
-		files := debianFiles(linuxArm64, "3.5.0-1")
+		files := debianFiles(linuxArm64)
 		if !owned {
 			pip(files)
 			return files
@@ -814,8 +606,8 @@ PLATFORM_ID="platform:el9"
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
-			images := newTestRegistry(t)
-			image := images.push("apps/demo", imageOf(t, linuxArm64, tt.files))
+
+			root := imageRoot(t, tt.files)
 			p := newPublisher(t)
 			p.publish(time.Now().Add(-time.Hour))
 			engine := newTestEngine(p)
@@ -824,7 +616,7 @@ PLATFORM_ID="platform:el9"
 			// The SBOM as Syft makes it, with the lists.
 			dir := t.TempDir()
 			req := scanner.SBOMRequest{
-				Image: image, Platform: linuxArm64, Parallelism: 2,
+				Image: testImage, Platform: linuxArm64, Root: root, Parallelism: 2,
 				TempDir: filepath.Join(dir, "tmp"), Output: filepath.Join(dir, "sbom.json"),
 			}
 			g.Expect(os.Mkdir(req.TempDir, 0o755)).To(Succeed())
@@ -849,8 +641,7 @@ PLATFORM_ID="platform:el9"
 
 			// The SBOM that is written has the same packages with the
 			// same IDs and the same relationships, and no list.
-			result, path, err := createSBOM(t, engine, image, linuxArm64, scanner.RegistryAuth{})
-			g.Expect(err).NotTo(HaveOccurred())
+			result, path := createSBOM(t, engine, root, testImage)
 			g.Expect(result.Artifacts.Packages.PackageCount()).To(Equal(withLists.Artifacts.Packages.PackageCount()))
 			for p := range result.Artifacts.Packages.Enumerate() {
 				if p.Type == syftpkg.RpmPkg {
@@ -1046,303 +837,135 @@ func TestDropFileLists(t *testing.T) {
 	g.Expect(none.Artifacts.Packages).To(BeNil())
 }
 
-func TestCreateSBOM_Platform(t *testing.T) {
-	images := newTestRegistry(t)
-	linuxArm := scanner.Platform{OS: "linux", Arch: "arm"}
-	platformImages := map[scanner.Platform]v1.Image{
-		linuxArm:   imageOf(t, linuxArm, debianFiles(linuxArm, "3.5.0-1")),
-		linuxAmd64: imageOf(t, linuxAmd64, debianFiles(linuxAmd64, "3.5.0-1")),
-		linuxArm64: imageOf(t, linuxArm64, debianFiles(linuxArm64, "3.5.2-1")),
-	}
-	single := images.push("apps/demo", platformImages[linuxArm])
-	index, nested := images.pushIndexes("apps/demo", platformImages[linuxAmd64], platformImages[linuxArm64])
-	images.require("Bearer registry-token")
-	engine := mustEngine(Options{Version: "1.2.3"})
+func TestCreateSBOM_Symlinks(t *testing.T) {
+	g := NewWithT(t)
+	files := debianFiles(linuxArm64)
+	const status = "/var/lib/dpkg/status"
+	// Only the link has the name that dpkg's cataloger looks for.
+	files["/data/packages"] = files[status]
+	delete(files, status)
+	root := imageRoot(t, files)
+	g.Expect(os.Symlink("packages", filepath.Join(root, "data/current"))).To(Succeed())
+	g.Expect(os.Symlink("/data/current", filepath.Join(root, status))).To(Succeed())
 
-	tests := []struct {
-		name     string
-		image    string
-		platform scanner.Platform
-		want     string
-		wantErr  string
-	}{
-		{"image", single, linuxArm, "openssl@3.5.0-1", ""},
-		{"index", index, linuxAmd64, "openssl@3.5.0-1", ""},
-		{"nested index", nested, linuxAmd64, "openssl@3.5.0-1", ""},
-		{"second platform", nested, linuxArm64, "openssl@3.5.2-1", ""},
-		{"missing platform", nested, scanner.Platform{OS: "linux", Arch: "s390x"}, "", "failed to pull the image"},
-		{"invalid platform", nested, scanner.Platform{OS: "linux"}, "", "arch"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			result, _, err := createSBOM(t, engine, tt.image, tt.platform, scanner.RegistryAuth{RegistryToken: "registry-token"})
-			if tt.wantErr != "" {
-				g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)))
-				return
-			}
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(packagesOf(result)).To(Equal([]string{tt.want, "zlib1g@1:1.3.1-1"}))
-			ref, err := name.NewDigest(tt.image)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(result.Source.Name).To(Equal(ref.Context().Name()))
-			g.Expect(result.Source.Version).To(Equal(ref.DigestStr()))
-			meta := result.Source.Metadata.(syftsource.ImageMetadata)
-			g.Expect(meta.UserInput).To(Equal(tt.image))
-			g.Expect(meta.RepoDigests).To(Equal([]string{tt.image}))
-			g.Expect(meta.Architecture).To(Equal(tt.platform.Arch))
-			g.Expect(meta.Variant).To(BeEmpty())
-			// Even for an index request, the manifest and source ID
-			// identify the selected platform image.
-			digest, err := platformImages[tt.platform].Digest()
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(meta.ManifestDigest).To(Equal(digest.String()))
-			g.Expect(result.Source.ID).To(Equal(digest.Hex))
-		})
-	}
+	outside := imageRoot(t, map[string][]byte{
+		"packages": []byte("Package: host-only\nStatus: install ok installed\nVersion: 1.0\nArchitecture: all\n\n"),
+	})
+	statusDir := filepath.Join(root, status+".d")
+	g.Expect(os.Mkdir(statusDir, 0o755)).To(Succeed())
+	g.Expect(os.Symlink(filepath.Join(outside, "packages"), filepath.Join(statusDir, "host"))).To(Succeed())
+	result, _ := createSBOM(t, mustEngine(Options{}), root, testImage)
+	g.Expect(packagesOf(result)).To(ConsistOf("openssl@3.5.0-1", "zlib1g@1:1.3.1-1"))
 }
 
-// A missing config of the selected platform reaches the command as a registry
-// error, even though stereoscope would return only its text.
-func TestCreateSBOM_MissingConfig(t *testing.T) {
+func TestCreateSBOM_ChainedOutsideSymlinks(t *testing.T) {
 	g := NewWithT(t)
-	images := newTestRegistry(t)
-	selected := imageOf(t, linuxArm64, nil)
-	index, _ := images.pushIndexes("apps/demo", imageOf(t, linuxAmd64, nil), selected)
-	config, err := selected.ConfigName()
+	root := imageRoot(t, debianFiles(linuxArm64))
+	outside := imageRoot(t, map[string][]byte{
+		"sub/var/lib/dpkg/status":        []byte("Package: host-only\nStatus: install ok installed\nVersion: 1.0\nArchitecture: all\n\n"),
+		"sub/pip-1.0.dist-info/METADATA": []byte("Metadata-Version: 2.1\nName: pip\nVersion: 1.0\n"),
+	})
+	// Two links reproduce Syft mapping only the first link into the image root.
+	g.Expect(os.Symlink(outside, filepath.Join(root, "a"))).To(Succeed())
+	g.Expect(os.Symlink("a/sub", filepath.Join(root, "b"))).To(Succeed())
+	result, _ := createSBOM(t, mustEngine(Options{}), root, testImage)
+	g.Expect(packagesOf(result)).To(ConsistOf("openssl@3.5.0-1", "zlib1g@1:1.3.1-1"))
+}
+
+func TestCreateSBOM_OutsideReferences(t *testing.T) {
+	g := NewWithT(t)
+	const status = "/var/lib/dpkg/status"
+	parent := imageRoot(t, map[string][]byte{
+		"image" + status:                             debianFiles(linuxArm64)[status],
+		"image-other/sub" + status:                   []byte("Package: other\nStatus: install ok installed\nVersion: 1.0\nArchitecture: all\n\n"),
+		"image/six-1.0.dist-info/METADATA":           []byte("Metadata-Version: 2.1\nName: six\nVersion: 1.0\n"),
+		"image-other/sub/pip-1.0.dist-info/METADATA": []byte("Metadata-Version: 2.1\nName: pip\nVersion: 1.0\n"),
+	})
+	root := filepath.Join(parent, "image")
+	g.Expect(os.Symlink(status, filepath.Join(root, "current"))).To(Succeed())
+	mount := filepath.Join(t.TempDir(), "mount")
+	g.Expect(os.Symlink(root, mount)).To(Succeed())
+	src, err := newImageSource(scanner.SBOMRequest{Root: mount, Image: testImage, Platform: linuxArm64})
 	g.Expect(err).NotTo(HaveOccurred())
-	images.setIntercept(func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodGet || r.URL.Path != "/v2/apps/demo/blobs/"+config.String() {
-			return false
+	defer src.Close()
+
+	// Model the index after Syft has added a second tree, independently of how it got there.
+	index, err := directorysource.New(directorysource.Config{Path: parent, Base: root})
+	g.Expect(err).NotTo(HaveOccurred())
+	defer index.Close()
+	src.Source = index
+	all, err := index.FileResolver(syftsource.SquashedScope)
+	g.Expect(err).NotTo(HaveOccurred())
+	locations, err := all.FilesByGlob("**/image-other/sub" + status)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(locations).To(HaveLen(1))
+	resolver, err := src.FileResolver(syftsource.SquashedScope)
+	g.Expect(err).NotTo(HaveOccurred())
+	// SBOM coordinates alone cannot distinguish files with the same image path.
+	outside := locations[0]
+	outside.RealPath = status
+	_, err = resolver.FileContentsByLocation(outside)
+	g.Expect(err).To(MatchError(os.ErrNotExist))
+	_, err = resolver.FileMetadataByLocation(outside)
+	g.Expect(err).To(MatchError(os.ErrNotExist))
+
+	var current []byte
+	for loc := range resolver.AllLocations(t.Context()) {
+		g.Expect(string(loc.Reference().RealPath)).NotTo(ContainSubstring("/image-other"))
+		if loc.RealPath == "/current" {
+			reader, err := resolver.FileContentsByLocation(loc)
+			g.Expect(err).NotTo(HaveOccurred())
+			current, err = io.ReadAll(reader)
+			g.Expect(reader.Close()).To(Succeed())
+			g.Expect(err).NotTo(HaveOccurred())
 		}
-		http.NotFound(w, r)
-		return true
-	})
-
-	_, _, err = createSBOM(t, mustEngine(Options{}), index, linuxArm64, scanner.RegistryAuth{})
-	var registryErr *transport.Error
-	g.Expect(errors.As(err, &registryErr)).To(BeTrue(), "%v", err)
-	g.Expect(registryErr.StatusCode).To(Equal(http.StatusNotFound))
+	}
+	g.Expect(current).To(Equal(debianFiles(linuxArm64)[status]))
+	result, err := syft.CreateSBOM(t.Context(), src, sbomConfig("1.2.3", 2))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(packagesOf(result)).To(ConsistOf("openssl@3.5.0-1", "zlib1g@1:1.3.1-1", "six@1.0"))
 }
 
-func TestCreateSBOM_Credentials(t *testing.T) {
-	images := newTestRegistry(t)
-	image := images.push("private/demo", imageOf(t, linuxArm64, debianFiles(linuxArm64, "3.5.0-1")))
-	images.require(
-		"Basic "+base64.StdEncoding.EncodeToString([]byte("flux:secret")),
-		"Bearer registry-token",
-	)
-	engine := mustEngine(Options{Version: "1.2.3"})
-
-	// A Docker config file with the login of the registry, which a
-	// request without credentials must not use.
-	dockerConfig := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dockerConfig, "config.json"), fmt.Appendf(nil,
-		`{"auths": {%q: {"username": "flux", "password": "secret"}}}`, images.host), 0o600); err != nil {
-		t.Fatal(err)
+func TestCreateSBOM_UnreadableDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read the closed directory")
 	}
-	t.Setenv("DOCKER_CONFIG", dockerConfig)
-
-	tests := []struct {
-		name    string
-		auth    scanner.RegistryAuth
-		wantErr bool
-	}{
-		{name: "no credentials", wantErr: true},
-		{name: "wrong password", auth: scanner.RegistryAuth{Username: "flux", Password: "wrong"}, wantErr: true},
-		{name: "user and password", auth: scanner.RegistryAuth{Username: "flux", Password: "secret"}},
-		{name: "registry token", auth: scanner.RegistryAuth{RegistryToken: "registry-token"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			result, _, err := createSBOM(t, engine, image, linuxArm64, tt.auth)
-			if tt.wantErr {
-				g.Expect(err).To(MatchError(ContainSubstring("failed to pull the image")))
-				g.Expect(err).To(MatchError(ContainSubstring("UNAUTHORIZED")))
-				return
-			}
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(packagesOf(result)).To(Equal([]string{"openssl@3.5.0-1", "zlib1g@1:1.3.1-1"}))
-		})
-	}
-
-	// What a request sends to the registry is in no line that the
-	// libraries log from then on.
 	g := NewWithT(t)
-	g.Expect(libraryLog.clean("Basic flux:secret, Bearer registry-token")).To(Equal("Basic flux:***, Bearer ***"))
-}
-
-func TestCreateSBOM_RegistryTLS(t *testing.T) {
-	g := NewWithT(t)
-	img := imageOf(t, linuxArm64, debianFiles(linuxArm64, "3.5.0-1"))
-	manifest, err := img.Manifest()
-	g.Expect(err).NotTo(HaveOccurred())
-	layer := manifest.Layers[0]
-	wantRange := fmt.Sprintf("bytes=%d-%d", layer.Size/2, layer.Size-1)
-	images := registry.New(registry.Logger(log.New(io.Discard, "", 0)))
-	plain := httptest.NewServer(images)
-	t.Cleanup(plain.Close)
-	index := mutate.AppendManifests(empty.Index, mutate.IndexAddendum{
-		Add: img, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}},
-	})
-	digest, err := index.Digest()
-	g.Expect(err).NotTo(HaveOccurred())
-	ref, err := name.NewDigest(plain.Listener.Addr().String() + "/apps/demo@" + digest.String())
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(remote.WriteIndex(ref, index)).To(Succeed())
-	engine := mustEngine(Options{})
-	result, path, err := createSBOM(t, engine, ref.Name(), linuxArm64, scanner.RegistryAuth{})
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(packagesOf(result)).To(ContainElement("openssl@3.5.0-1"))
-	meta := result.Source.Metadata.(syftsource.ImageMetadata)
-	g.Expect(meta.RepoDigests).To(Equal([]string{ref.Name()}))
-	leaf, err := img.Digest()
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(meta.ManifestDigest).To(Equal(leaf.String()))
-	baseline, err := os.ReadFile(path)
-	g.Expect(err).NotTo(HaveOccurred())
-
-	for _, tt := range []struct {
-		name      string
-		auth      tls.ClientAuthType
-		proxy     bool
-		interrupt bool
-	}{
-		{name: "private CA"},
-		{name: "client certificate", auth: tls.RequireAnyClientCert},
-		{name: "authenticated CONNECT", auth: tls.RequireAnyClientCert, proxy: true},
-		{name: "resume through authenticated CONNECT", auth: tls.RequireAnyClientCert, proxy: true, interrupt: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			var layerReads atomic.Int32
-			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodGet && r.URL.Path == "/v2/apps/demo/blobs/"+layer.Digest.String() {
-					n := layerReads.Add(1)
-					if tt.interrupt && n == 1 {
-						blob := httptest.NewRecorder()
-						images.ServeHTTP(blob, r)
-						w.Header().Set("Content-Length", fmt.Sprint(layer.Size))
-						_, _ = w.Write(blob.Body.Next(int(layer.Size / 2)))
-						return
-					}
-					if tt.interrupt && r.Header.Get("Range") != wantRange {
-						t.Errorf("resumed layer with Range %q, want %q", r.Header.Get("Range"), wantRange)
-					}
-				}
-				images.ServeHTTP(w, r)
-			}))
-			server.TLS = &tls.Config{ClientAuth: tt.auth, MinVersion: tls.VersionTLS12}
-			server.StartTLS()
-			t.Cleanup(server.Close)
-
-			host := server.Listener.Addr().String()
-			var proxy *scanner.ProxyConfig
-			if tt.proxy {
-				host = "mirror.example.com"
-				const user, password = "proxy-user", "proxy:p@ssword"
-				proxy = &scanner.ProxyConfig{Address: fake.ConnectProxy(t, server, user, password), Username: user, Password: password}
-			}
-			dir := t.TempDir()
-			req := scanner.SBOMRequest{
-				Image:       strings.Replace(ref.Name(), ref.RegistryStr(), host, 1),
-				Platform:    linuxArm64,
-				Parallelism: 2,
-				TempDir:     t.TempDir(),
-				Output:      filepath.Join(t.TempDir(), "sbom.json"),
-			}
-			material := &scanner.TLSConfig{CA: caOf(server)}
-			if tt.auth == tls.NoClientCert {
-				g.Expect(engine.CreateSBOM(ctx, req)).NotTo(Succeed())
-			}
-			req.CAFile = filepath.Join(dir, "ca.crt")
-			g.Expect(os.WriteFile(req.CAFile, []byte(material.CA), 0o600)).To(Succeed())
-			if tt.auth == tls.RequireAnyClientCert {
-				key, err := x509.MarshalPKCS8PrivateKey(server.TLS.Certificates[0].PrivateKey)
-				g.Expect(err).NotTo(HaveOccurred())
-				material.Cert = caOf(server)
-				material.Key = string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))
-				req.ClientCertFile = filepath.Join(dir, "tls.crt")
-				req.ClientKeyFile = filepath.Join(dir, "tls.key")
-				g.Expect(os.WriteFile(req.ClientCertFile, []byte(material.Cert), 0o600)).To(Succeed())
-				g.Expect(os.WriteFile(req.ClientKeyFile, []byte(material.Key), 0o600)).To(Succeed())
-			}
-			req.Transport, err = scanner.NewTransport(material, proxy)
-			g.Expect(err).NotTo(HaveOccurred())
-			t.Cleanup(req.Transport.CloseIdleConnections)
-			if proxy != nil {
-				req.Transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-					if addr != strings.TrimPrefix(proxy.Address, "http://") {
-						t.Errorf("direct dial to %s", addr)
-						return nil, fmt.Errorf("unexpected dial to %s", addr)
-					}
-					return (&net.Dialer{}).DialContext(ctx, network, addr)
-				}
-			}
-			// Stereoscope takes its proxy from the process default set by the sbom command.
-			original := http.DefaultTransport
-			http.DefaultTransport = req.Transport
-			t.Cleanup(func() { http.DefaultTransport = original })
-			g.Expect(engine.CreateSBOM(ctx, req)).To(Succeed())
-			g.Expect(entries(t, req.TempDir)).To(BeEmpty())
-			if tt.interrupt {
-				g.Expect(layerReads.Load()).To(Equal(int32(2)))
-			} else {
-				g.Expect(layerReads.Load()).To(BeNumerically(">", 0))
-			}
-			got, err := os.ReadFile(req.Output)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(got).To(MatchJSON(strings.ReplaceAll(string(baseline), ref.RegistryStr(), host)))
-		})
-	}
+	files := debianFiles(linuxArm64)
+	files["/private/lib/dpkg/status"] = []byte("Package: hidden\nStatus: install ok installed\nVersion: 1.0\nArchitecture: all\n\n")
+	root := imageRoot(t, files)
+	closed := filepath.Join(root, "private")
+	g.Expect(os.Chmod(closed, 0)).To(Succeed())
+	t.Cleanup(func() { g.Expect(os.Chmod(closed, 0o755)).To(Succeed()) })
+	result, _ := createSBOM(t, mustEngine(Options{}), root, testImage)
+	g.Expect(packagesOf(result)).To(ConsistOf("openssl@3.5.0-1", "zlib1g@1:1.3.1-1"))
 }
 
 func TestCreateSBOM_Context(t *testing.T) {
 	g := NewWithT(t)
-	images := newTestRegistry(t)
-	image := images.push("apps/demo", imageOf(t, linuxArm64, debianFiles(linuxArm64, "3.5.0-1")))
+
+	root := imageRoot(t, debianFiles(linuxArm64))
 	engine := mustEngine(Options{Version: "1.2.3"})
 	dir := t.TempDir()
 	req := scanner.SBOMRequest{
-		Image:       image,
+		Image:       testImage,
+		Root:        root,
 		Platform:    linuxArm64,
 		TempDir:     dir,
 		Output:      filepath.Join(t.TempDir(), "sbom.json"),
 		Parallelism: 1,
 	}
 
-	// A context that is done before the call.
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	g.Expect(engine.CreateSBOM(cancelled, req)).To(MatchError(context.Canceled))
 
-	// A context that ends while a layer is downloaded: the registry
-	// holds the layer back until the request is given up.
-	pullCtx, cancelPull := context.WithCancel(ctx)
-	defer cancelPull()
-	released := make(chan struct{})
-	images.setIntercept(func(_ http.ResponseWriter, r *http.Request) bool {
-		if !strings.Contains(r.URL.Path, "/blobs/") {
-			return false
-		}
-		cancelPull()
-		select {
-		case <-r.Context().Done():
-		case <-time.After(time.Minute):
-		}
-		close(released)
-		return true
-	})
-	g.Expect(engine.CreateSBOM(pullCtx, req)).To(MatchError(context.Canceled))
 	g.Expect(req.Output).NotTo(BeAnExistingFile())
 	g.Expect(entries(t, dir)).To(BeEmpty())
-	g.Eventually(released).Should(BeClosed())
 }
 
 func TestCreateSBOM_Errors(t *testing.T) {
-	images := newTestRegistry(t)
-	image := images.push("apps/demo", imageOf(t, linuxArm64, debianFiles(linuxArm64, "3.5.0-1")))
+	root := imageRoot(t, debianFiles(linuxArm64))
 	engine := mustEngine(Options{Version: "1.2.3"})
 
 	tests := []struct {
@@ -1351,9 +974,19 @@ func TestCreateSBOM_Errors(t *testing.T) {
 		want   string
 	}{
 		{
-			name:   "image that is not in the registry",
-			change: func(req *scanner.SBOMRequest) { req.Image = images.host + "/apps/missing:1.0.0" },
-			want:   "failed to pull the image",
+			name:   "empty image directory",
+			change: func(req *scanner.SBOMRequest) { req.Root = "" },
+			want:   "failed to open the mounted image",
+		},
+		{
+			name:   "missing image directory",
+			change: func(req *scanner.SBOMRequest) { req.Root = filepath.Join(root, "missing") },
+			want:   "failed to open the mounted image",
+		},
+		{
+			name:   "invalid platform",
+			change: func(req *scanner.SBOMRequest) { req.Platform.Arch = "" },
+			want:   "arch",
 		},
 		{
 			name:   "temp directory that is not there",
@@ -1370,8 +1003,9 @@ func TestCreateSBOM_Errors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			req := scanner.SBOMRequest{
-				Image:    image,
+				Image:    testImage,
 				Platform: linuxArm64,
+				Root:     root,
 				TempDir:  t.TempDir(),
 				Output:   filepath.Join(t.TempDir(), "sbom.json"),
 			}
@@ -1455,10 +1089,9 @@ func catalogersOf(t *testing.T, path string) []string {
 
 func TestCreateSBOM_Catalogers(t *testing.T) {
 	g := NewWithT(t)
-	images := newTestRegistry(t)
-	image := images.push("apps/demo", imageOf(t, linuxArm64, debianFiles(linuxArm64, "3.5.0-1")))
-	_, path, err := createSBOM(t, mustEngine(Options{Version: "1.2.3"}), image, linuxArm64, scanner.RegistryAuth{})
-	g.Expect(err).NotTo(HaveOccurred())
+
+	root := imageRoot(t, debianFiles(linuxArm64))
+	_, path := createSBOM(t, mustEngine(Options{Version: "1.2.3"}), root, testImage)
 
 	// The catalogers that Syft runs on an image. Each was read for what
 	// it reads besides the image and for its use of the network: see

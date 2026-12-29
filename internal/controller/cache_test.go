@@ -304,7 +304,10 @@ func TestTransformNode(t *testing.T) {
 			ResourceVersion: "77",
 		},
 		Status: corev1.NodeStatus{
-			NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "arm64"},
+			NodeInfo: corev1.NodeSystemInfo{
+				OperatingSystem: "linux", Architecture: "arm64",
+				KubeletVersion: "v1.36.1", ContainerRuntimeVersion: "containerd://2.3.1",
+			},
 		},
 	}
 	g.Expect(got).To(Equal(want))
@@ -366,7 +369,7 @@ func TestNewPodTransform(t *testing.T) {
 		pod.DeletionTimestamp = new(metav1.Date(2026, 12, 27, 14, 5, 0, 0, time.UTC))
 		pod.Status.Phase = corev1.PodFailed
 		pod.Status.Reason = "Evicted"
-		pod.Status.Message = `Usage of EmptyDir volume "temp" exceeds the limit "12Gi". `
+		pod.Status.Message = `Usage of EmptyDir volume "temp" exceeds the limit "1Gi". `
 		pod.Status.PodIP = "10.244.1.59"
 		pod.Status.PodIPs = []corev1.PodIP{{IP: "10.244.1.59"}}
 		pod.Status.HostIP = "172.18.0.6"
@@ -399,7 +402,7 @@ func TestNewPodTransform(t *testing.T) {
 	want.Status.Phase = corev1.PodFailed
 	want.DeletionTimestamp = new(metav1.Date(2026, 12, 27, 14, 5, 0, 0, time.UTC))
 	want.Status.Reason = "Evicted"
-	want.Status.Message = `Usage of EmptyDir volume "temp" exceeds the limit "12Gi". `
+	want.Status.Message = `Usage of EmptyDir volume "temp" exceeds the limit "1Gi". `
 	want.Status.Conditions = []corev1.PodCondition{{
 		Type:    corev1.DisruptionTarget,
 		Status:  corev1.ConditionTrue,

@@ -92,14 +92,6 @@ rules:
   verbs:
   - get
 - apiGroups:
-  - ""
-  resourceNames:
-  - flux-scanner-sbom
-  resources:
-  - serviceaccounts
-  verbs:
-  - get
-- apiGroups:
   - batch
   resources:
   - jobs

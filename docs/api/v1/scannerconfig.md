@@ -1,12 +1,12 @@
 ---
 title: ScannerConfig CRD
-description: Flux Scanner API for registry access, SBOM Jobs, scanning, vulnerability database updates and VEX documents
+description: Flux Scanner API for SBOM Jobs, scanning, vulnerability database updates and VEX documents
 ---
 
 # ScannerConfig CRD
 
 **ScannerConfig** configures flux-scanner for all namespaces. It controls how
-images are pulled, how their software bills of materials (SBOMs) are built and
+the software bills of materials (SBOMs) of workload images are built and
 scanned, and where the scanner gets its vulnerability database. It can also
 supply [OpenVEX documents](#vex) for every VulnerabilityScan. Its status shows
 the running engine and whether its databases are ready to scan with.
@@ -32,23 +32,6 @@ All fields of `.spec` are optional. Changes take effect without restarting the
 controller or scanner. Durations are written with `s`, `m` and `h`, such as `90s` or
 `1h30m`. There is no unit for days: one day is `24h`.
 
-### Registry
-
-The `.spec.registry` settings apply to the registries that SBOM Jobs pull
-workload images from. The OCI repositories of the Trivy databases have
-[their own settings](#database).
-
-| Field | Meaning |
-|---|---|
-| `provider` | `generic` (the default), `aws`, `azure` or `gcp`. With `generic`, Jobs use the `imagePullSecrets` of the `flux-scanner-sbom` service account. The other providers also use the cloud workload identity of that service account. |
-| `certSecretRef.name` | Name of the [certificate Secret](#certificate-secret) for the registries. |
-| `proxySecretRef.name` | Name of the [proxy Secret](#proxy-secret) for the registries and the cloud login. |
-
-Each Job mounts the two Secrets, so a rotated Secret is used by the Jobs that start
-after it. An image that failed before the rotation is tried again at its next retry, or
-on a [reconcile request](vulnerabilityscan.md#images-whose-scan-failed) of its
-VulnerabilityScan.
-
 ### SBOM
 
 The `.spec.sbom` settings control the Jobs that build SBOMs and how long the
@@ -59,11 +42,16 @@ scanner keeps SBOMs and findings.
 | `concurrency` | `4` | From 1 to 64. Maximum number of SBOM Jobs running at once across all namespaces. |
 | `retention` | `720h` (30 days) | At least `1h`. How long to keep the SBOM and findings of an image after no scanned pod runs it. A change applies at the next hourly check of the images in use. |
 | `job.memoryLimit` | `2Gi` | Memory limit of the Job container, as a Kubernetes quantity. |
-| `job.tempLimit` | `12Gi` | Size limit of the Job's `emptyDir` volume, which holds the pulled image layers. |
-| `job.timeout` | `15m` | From `2m` to `24h`. Time to pull the image, build its SBOM and upload it. |
+| `job.tempLimit` | `1Gi` | Size limit of the `emptyDir` holding the SBOM file and the engine's temporary files. |
+| `job.timeout` | `15m` | From `2m` to `24h`. Time the pod has to mount the image, build its SBOM and upload it. This includes the kubelet's pull if the node does not have the image. |
+| `job.tolerations` | None | Node taints an SBOM Job tolerates. The supported operators are `Equal` (the default) and `Exists`. |
+
+A Job runs on a Linux node of the image's architecture that can mount images.
+It prefers a node that already runs the image. To allow Jobs on a tainted pool,
+see [Dedicated or tainted nodes](../../install.md#dedicated-or-tainted-nodes).
 
 Running Jobs finish with their original settings. Raising `concurrency` allows
-more waiting Jobs to start. Changing registry settings or a Job's limits
+more waiting Jobs to start. Changing a Job's limits or tolerations
 shortens the wait before images whose Jobs failed are tried again.
 
 ### Scan
@@ -171,16 +159,16 @@ change, every VulnerabilityScan runs a scan round.
 
 ### Certificate Secret
 
-`certSecretRef` names a Secret of type `Opaque` or `kubernetes.io/tls` in the
-controller's namespace. The Secret holds one or both of the following:
+`.spec.database.certSecretRef` names a Secret of type `Opaque` or
+`kubernetes.io/tls` in the controller's namespace. The Secret holds one or
+both of the following:
 
 - `ca.crt`: a PEM-encoded CA certificate for verifying the server. The CA is
   added to the system CAs.
 - `tls.crt` and `tls.key`: a PEM-encoded client certificate and its private
   key for mutual TLS. Set both keys together.
 
-One Secret applies to all servers of its group: all workload registries under
-`registry`, or all database servers under `database`, including Trivy's Java
+One Secret applies to all database servers, including Trivy's Java
 repositories. Use a database client key that grants access only to the mirror.
 
 ```sh
@@ -190,7 +178,8 @@ kubectl -n flux-system create secret generic database-mirror-tls \
 
 ### Proxy Secret
 
-`proxySecretRef` names a Secret in the controller's namespace. Its keys are:
+`.spec.database.proxySecretRef` names a Secret in the controller's namespace.
+Its keys are:
 
 | Key | Required | Meaning |
 |---|---|---|
@@ -198,9 +187,6 @@ kubectl -n flux-system create secret generic database-mirror-tls \
 | `username` | No | Username for proxy authentication. |
 | `password` | No | Password for proxy authentication with `username`. |
 | `noProxy` | No | Comma-separated exceptions in `NO_PROXY` format, such as `registry.internal,10.0.0.0/8`. |
-
-A Job sends its SBOM to the controller directly, never through the proxy,
-so cluster addresses need no exception for it.
 
 ```sh
 kubectl -n flux-system create secret generic egress-proxy \
@@ -213,11 +199,11 @@ kubectl -n flux-system create secret generic egress-proxy \
 ### Reconciliation
 
 The controller reconciles the ScannerConfig when its spec changes and when
-the scanner reports a change of engine, database or health. It checks the
-database Secrets and the VEX source every 10 minutes. To apply a rotated
-Secret or check for a new database or a new revision of the VEX source without
-waiting for the interval or the next retry, set a new value of
-`reconcile.fluxcd.io/requestedAt`:
+the scanner reports a change of engine, database or health. It checks support
+for image volumes, the database Secrets and the VEX source every 10 minutes.
+To apply a rotated Secret or check for a new database or a new revision of
+the VEX source without waiting for the interval or the next retry, set a new
+value of `reconcile.fluxcd.io/requestedAt`:
 
 ```sh
 kubectl -n flux-system annotate --overwrite scannerconfig/flux-scanner \
@@ -228,22 +214,22 @@ The controller records the value it handled in `.status.lastHandledReconcileAt`.
 
 ### Invalid settings and a missing object
 
-The API server rejects a name other than `flux-scanner` and a value outside the
-limits above.
+The API server rejects a name other than `flux-scanner` and values outside the
+size, duration and concurrency limits above.
 
-If the scanner cannot use a spec that the API server accepted, such as settings for
-the other engine or an invalid OCI reference, the controller sets `Ready=False` and
-`Stalled=True` with reason `InvalidSpec` and emits a `Warning` event.
+For a spec that the API server accepts but the controller cannot apply, such
+as an invalid Job toleration or settings for the other engine, the controller
+sets `Ready=False` and `Stalled=True` with reason `InvalidSpec` and emits a
+`Warning` event.
 
-A missing or unusable **database** Secret or an unreachable scanner sets
+A missing or unusable database Secret or an unreachable scanner sets
 `Ready=False` (`ReconciliationFailed`) and `Reconciling=True`
-(`ProgressingWithRetry`). The controller retries with backoff. A missing or
-unusable **registry** Secret is reported by the SBOM Job as `Credentials`.
+(`ProgressingWithRetry`). The controller retries with backoff.
 
 At startup the scanner waits for a valid ScannerConfig. While it waits, no
-database is fetched, no SBOM Job starts and VulnerabilityScans report
-`Ready=False` with reason `ScannerNotReady`. To request the defaults, create
-the object with an empty spec.
+database is fetched and no SBOM Job starts. On a supported cluster,
+VulnerabilityScans report `Ready=False` with reason `ScannerNotReady`. To
+request the defaults, create the object with an empty spec.
 
 After a valid spec has been applied, an invalid edit or deletion of the
 ScannerConfig leaves the last applied settings in use. Deleting the ScannerConfig
@@ -270,20 +256,28 @@ build's age in the `DATABASE` column and the status of `VEXSourceReady` in the
 
 ### Conditions
 
-`Ready` answers whether the current settings were applied. A Flux Kustomization
-can wait for `Ready=True` without waiting for the first database download.
+`Ready` answers whether the current settings were applied and the cluster
+supports image volumes. A Flux Kustomization can wait for `Ready=True`
+without waiting for the first database download.
 Compare the `Ready` condition's `observedGeneration` with `.metadata.generation`
 to check which spec it describes.
 
 | Condition | When |
 |---|---|
-| `Ready` | `True` with reason `ReconciliationSucceeded` when the configuration is applied. `False` with `InvalidSpec` for a stalled configuration or `ReconciliationFailed` for a failed reconciliation that will retry. |
-| `Reconciling` | `True` with `ProgressingWithRetry` while the controller retries applying the settings. |
-| `Stalled` | `True` with `InvalidSpec` when the settings cannot be applied until the spec is corrected. |
-| `DatabaseReady` | `True` (`Succeeded`) when scanning can run. `False` if a required database is missing (`DatabaseMissing`) or the vulnerability database exceeds `maxAge` (`DatabaseTooOld`). `Unknown` (`ScannerNotReady`) while the scanner is unreachable or unconfigured. |
+| `Ready` | `True` with `ReconciliationSucceeded` when the settings are applied and the cluster supports image volumes. `False` with `InvalidSpec`, `ClusterNotSupported` or `ReconciliationFailed`. |
+| `Reconciling` | `True` with `ProgressingWithRetry` while the controller retries applying the settings or retries a failed first cluster check. |
+| `Stalled` | `True` with `InvalidSpec` when the settings cannot be applied until the spec is corrected, or with `ClusterNotSupported` when the settings are applied but the cluster does not support image volumes. |
+| `DatabaseReady` | `True` (`Succeeded`) when the databases are ready to scan with. `False` if a required database is missing (`DatabaseMissing`) or the vulnerability database exceeds `maxAge` (`DatabaseTooOld`). `Unknown` (`ScannerNotReady`) while the scanner is unreachable or unconfigured. |
 | `DatabaseFetchFailed` | `True` (`DownloadFailed`) while a database check or download has failed. The message names the database. A successful check clears it. |
 | `DiskPressure` | `True` (`VolumeFull`) while the scanner refuses SBOMs because its volume is low on space. |
 | `VEXSourceReady` | `True` (`Succeeded`) when the statements of the current artifact of the VEX source are in force. `False` (`ArtifactFailed`) when the source cannot be read or fetched, or its revision is rejected. Absent without `.spec.vex.sourceRef`. |
+
+`ClusterNotSupported` means the API server is older than 1.35 or no Linux node
+meets the [image volume requirements](../../install.md#prerequisites). Upgrade
+the API server or add or update a Linux node to meet the requirements. The
+controller checks again every 10 minutes, or at once on a
+[reconcile request](#reconciliation). Once the requirements are met,
+`Ready` becomes `True` and `Stalled` clears without editing the ScannerConfig.
 
 The three scanner conditions do not change `Ready`. For example, if a mirror
 goes down while its database is still fresh, both `DatabaseFetchFailed` and
@@ -308,10 +302,8 @@ skips and the log of the controller the first 100.
 
 ### Grype with a database mirror
 
-This configuration is for a cluster without direct internet access. Images
-come from an internal registry with a private CA or, for public registries,
-through the egress proxy. The Grype database comes from an HTTPS mirror. The
-status shows the build in use:
+This configuration is for a cluster without direct internet access. The Grype
+database comes from an HTTPS mirror. The status shows the build in use:
 
 ```yaml
 apiVersion: fluxcd.controlplane.io/v1
@@ -320,16 +312,11 @@ metadata:
   name: flux-scanner
   namespace: flux-system
 spec:
-  registry:
-    certSecretRef:
-      name: registry-tls
-    proxySecretRef:
-      name: egress-proxy
   sbom:
     concurrency: 6
     job:
       memoryLimit: 4Gi
-      tempLimit: 24Gi
+      tempLimit: 2Gi
       timeout: 20m
   scan:
     concurrency: 2
@@ -456,8 +443,8 @@ spec:
 ### Flux Kustomization patch
 
 Use `.spec.patches` on the Flux Kustomization that installs the scanner. This
-patch enables AWS workload identity on EKS, gives Jobs room for larger images
-and limits the scanner to two scans at once:
+patch raises the memory and temp limits of SBOM Jobs and limits the scanner
+to two scans at once:
 
 ```yaml
 spec:
@@ -471,12 +458,10 @@ spec:
         metadata:
           name: flux-scanner
         spec:
-          registry:
-            provider: aws
           sbom:
             job:
               memoryLimit: 4Gi
-              tempLimit: 24Gi
+              tempLimit: 2Gi
           scan:
             concurrency: 2
 ```

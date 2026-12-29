@@ -138,12 +138,12 @@ func Test_sbomJobFailure(t *testing.T) {
 			wantDetail:  "Usage of EmptyDir volume \"tmp\" exceeds the limit \"64Mi\"",
 		},
 		{
-			name:        "the sbom command refuses an image that is too large, and its pod is evicted after",
+			name:        "the sbom command cannot read a package database, and its pod is evicted after",
 			fixture:     "tempdir-sigterm",
-			exit:        new(scanner.ExitImageTooLarge),
-			exitMessage: "image needs about 14 GiB of temp space and the limit is 12Gi",
-			wantReason:  "ImageTooLarge",
-			wantDetail:  "image needs about 14 GiB of temp space and the limit is 12Gi",
+			exit:        new(scanner.ExitImageNotReadable),
+			exitMessage: "open /image/var/lib/dpkg/status: permission denied",
+			wantReason:  "ImageNotReadable",
+			wantDetail:  "open /image/var/lib/dpkg/status: permission denied",
 		},
 		{
 			name:       "another eviction is an interruption",
@@ -160,8 +160,8 @@ func Test_sbomJobFailure(t *testing.T) {
 		{
 			name:       "the exit code and the termination message of the program",
 			fixture:    "exit-code",
-			wantReason: "ImageNotFound",
-			wantDetail: "UNAUTHORIZED: authentication required",
+			wantReason: "ImageNotMounted",
+			wantDetail: "stat /image: no such file or directory",
 		},
 		{
 			name:       "an exit code of the sbom command without a termination message",
@@ -316,26 +316,28 @@ func Test_newImageFailure(t *testing.T) {
 	g.Expect(failure.Message).To(Equal(failureMessages[ReasonUnknown]))
 }
 
-// Every reason of a failed image has a sentence of the controller, which
-// fits the index of the artifact: the reasons of the exit codes of the sbom
-// command, the reasons that the controller reads from a Job and its pod, and
-// the reason of a scan that failed.
+// jobExitCodes are the failure codes the controller reads from the sbom container.
+var jobExitCodes = []scanner.ExitCode{
+	scanner.ExitUsage, scanner.ExitSBOMFailed, scanner.ExitJavaLookupFailed,
+	scanner.ExitUploadRefused, scanner.ExitUploadFailed, scanner.ExitDeadlineExceeded,
+	scanner.ExitTerminated, scanner.ExitInternal, scanner.ExitImageNotMounted, scanner.ExitImageNotReadable,
+}
+
+// Every failure reason has a sentence that fits the index of the artifact.
 func Test_failureMessages(t *testing.T) {
 	g := NewWithT(t)
 
 	reasons := []string{
-		ReasonOutOfMemory, ReasonTempDirFull, ReasonDeadlineExceeded, ReasonJobDeadlineExceeded,
+		ReasonPlatformNotSupported, ReasonUnschedulable,
+		ReasonImagePullFailed, ReasonOutOfMemory, ReasonTempDirFull, ReasonDeadlineExceeded, ReasonJobDeadlineExceeded,
 		ReasonInterrupted, ReasonSBOMNotUploaded, ReasonJobExists, ReasonUnknown, scanner.ReasonScanFailed,
 	}
-	// The exit codes of the sbom command are the numbers from ExitUsage
-	// to ExitInternal. The code of a SIGTERM is read as an interruption.
-	for code := scanner.ExitUsage; code <= scanner.ExitInternal; code++ {
+	for _, code := range jobExitCodes {
 		g.Expect(code.Reason()).ToNot(Equal(ReasonUnknown), "exit code %d", code)
 		if code != scanner.ExitTerminated {
 			reasons = append(reasons, code.Reason())
 		}
 	}
-	g.Expect((scanner.ExitInternal + 1).Reason()).To(Equal(ReasonUnknown))
 
 	for _, reason := range reasons {
 		message, ok := failureMessages[reason]
@@ -352,12 +354,9 @@ func Test_failureMessages(t *testing.T) {
 	g.Expect(slices.Sorted(maps.Keys(failureMessages))).To(Equal(slices.Compact(reasons)))
 }
 
-// Nothing that an SBOM Job, the kubelet or the scheduler wrote is in the
-// message of a failure, which the users of a namespace read: a Job that an
-// image takes over can write what it likes as its termination message, with
-// the registry credentials mounted. It is all in the detail, for the log.
+// Text from a Job, the kubelet or the scheduler stays in the log detail.
 func Test_sbomJobFailure_NothingFromTheJob(t *testing.T) {
-	const marker = "dockerconfigjson-of-the-pull-secret"
+	const marker = "private diagnostic detail"
 
 	fixtures := []string{
 		"oom", "tempdir", "tempdir-sigterm", "ephemeral-storage", "node-pressure", "exit-code", "exit-1",
@@ -395,14 +394,14 @@ func Test_sbomJobFailure_NothingFromTheJob(t *testing.T) {
 
 	// Every exit code of the sbom command, with a termination message
 	// that the command did not write.
-	for code := scanner.ExitUsage; code <= scanner.ExitInternal; code++ {
+	for _, code := range jobExitCodes {
 		t.Run(code.Reason(), func(t *testing.T) {
 			g := NewWithT(t)
 
 			job, pod := loadJobFixture(g, "exit-code").objects()
 			terminated := pod.Status.ContainerStatuses[0].State.Terminated
 			terminated.ExitCode = int32(code)
-			terminated.Message = terminationMessage(g, code, "pulled with "+marker)
+			terminated.Message = terminationMessage(g, code, marker)
 			failure := sbomJobFailure(job, pod)
 			wantReason := code.Reason()
 			if code == scanner.ExitTerminated {
@@ -411,7 +410,7 @@ func Test_sbomJobFailure_NothingFromTheJob(t *testing.T) {
 			g.Expect(failure.Reason).To(Equal(wantReason))
 			g.Expect(failure.Message).To(Equal(failureMessages[failure.Reason]))
 			g.Expect(failure.Message).ToNot(ContainSubstring(marker))
-			g.Expect(failure.Detail).To(Equal("pulled with " + marker))
+			g.Expect(failure.Detail).To(Equal(marker))
 
 			// A message that is not the one of the command is not shown
 			// either, not even in the log.
@@ -448,19 +447,19 @@ func Test_sbomJobFailure_OtherContainers(t *testing.T) {
 		{
 			name:       "the other container was killed for its memory",
 			fixture:    "exit-code",
-			exit:       scanner.ExitRegistryError,
+			exit:       scanner.ExitImageNotMounted,
 			sidecar:    corev1.ContainerStateTerminated{ExitCode: 137, Reason: oomKilledReason},
-			wantReason: "RegistryError",
+			wantReason: "ImageNotMounted",
 		},
 		{
 			name:    "the other container ends with a number of the sbom command",
 			fixture: "exit-code",
-			exit:    scanner.ExitRegistryError,
+			exit:    scanner.ExitImageNotMounted,
 			sidecar: corev1.ContainerStateTerminated{
-				ExitCode: int32(scanner.ExitImageTooLarge),
-				Message:  `{"code":17,"reason":"ImageTooLarge","message":"not the sbom command"}`,
+				ExitCode: int32(scanner.ExitImageNotReadable),
+				Message:  `{"code":26,"reason":"ImageNotReadable","message":"not the sbom command"}`,
 			},
-			wantReason: "RegistryError",
+			wantReason: "ImageNotMounted",
 		},
 		{
 			name:       "the other container was lost, and the sbom command was killed for its memory",
@@ -515,30 +514,30 @@ func Test_terminationText(t *testing.T) {
 	}{
 		{
 			name:    "the message of the command",
-			message: `{"code":17,"reason":"ImageTooLarge","message":"image is too large"}`,
-			want:    "image is too large",
+			message: `{"code":25,"reason":"ImageNotMounted","message":"directory missing"}`,
+			want:    "directory missing",
 		},
 		{
 			name:    "no message",
 			message: "",
-			want:    "sbom command ended with exit code 17 (ImageTooLarge)",
+			want:    "sbom command ended with exit code 25 (ImageNotMounted)",
 		},
 		{
 			name:    "a message that is cut",
-			message: `{"code":17,"reason":"ImageTooLarge","message":"image is t`,
-			want:    "sbom command ended with exit code 17 (ImageTooLarge)",
+			message: `{"code":25,"reason":"ImageNotMounted","message":"directory miss`,
+			want:    "sbom command ended with exit code 25 (ImageNotMounted)",
 		},
 		{
 			name:    "a message without a text",
-			message: `{"code":17,"reason":"ImageTooLarge"}`,
-			want:    "sbom command ended with exit code 17 (ImageTooLarge)",
+			message: `{"code":25,"reason":"ImageNotMounted"}`,
+			want:    "sbom command ended with exit code 25 (ImageNotMounted)",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
-			g.Expect(terminationText(&corev1.ContainerStateTerminated{ExitCode: 17, Message: tt.message})).To(Equal(tt.want))
+			g.Expect(terminationText(&corev1.ContainerStateTerminated{ExitCode: 25, Message: tt.message})).To(Equal(tt.want))
 		})
 	}
 }
@@ -553,18 +552,16 @@ func Test_retryDelay(t *testing.T) {
 		failures int
 		want     time.Duration
 	}{
-		{name: "the first failure", reason: ReasonInterrupted, failures: 1, want: time.Minute},
-		{name: "the second failure", reason: ReasonInterrupted, failures: 2, want: 2 * time.Minute},
-		{name: "the third failure", reason: "RegistryError", failures: 3, want: 4 * time.Minute},
-		{name: "the fourth failure", reason: "RegistryError", failures: 4, want: 8 * time.Minute},
-		{name: "the fifth failure", reason: "RegistryError", failures: 5, want: 16 * time.Minute},
-		{name: "the sixth failure reaches the longest delay", reason: "RegistryError", failures: 6, want: 30 * time.Minute},
-		{name: "the seventh failure has the same delay", reason: "RegistryError", failures: 7, want: 30 * time.Minute},
-		{name: "the delay stays there", reason: "RegistryError", failures: 500, want: 30 * time.Minute},
-		{name: "an image still too large", reason: "ImageTooLarge", failures: 500, want: time.Hour},
-		{name: "an image that is too large", reason: "ImageTooLarge", failures: 1, want: time.Hour},
-		{name: "an image without the platform", reason: "NoSuchPlatform", failures: 1, want: time.Hour},
-		{name: "an image that the registry does not have", reason: "ImageNotFound", failures: 1, want: time.Hour},
+		{name: "the first failure", reason: ReasonImagePullFailed, failures: 1, want: time.Minute},
+		{name: "the second failure", reason: ReasonImagePullFailed, failures: 2, want: 2 * time.Minute},
+		{name: "the third failure", reason: ReasonImagePullFailed, failures: 3, want: 4 * time.Minute},
+		{name: "the fourth failure", reason: ReasonImagePullFailed, failures: 4, want: 8 * time.Minute},
+		{name: "the fifth failure", reason: ReasonImagePullFailed, failures: 5, want: 16 * time.Minute},
+		{name: "the sixth failure reaches the longest delay", reason: ReasonImagePullFailed, failures: 6, want: 30 * time.Minute},
+		{name: "the seventh failure has the same delay", reason: ReasonImagePullFailed, failures: 7, want: 30 * time.Minute},
+		{name: "the delay stays there", reason: ReasonImagePullFailed, failures: 500, want: 30 * time.Minute},
+		{name: "a missing image mount", reason: "ImageNotMounted", failures: 1, want: time.Hour},
+		{name: "an unreadable package database", reason: "ImageNotReadable", failures: 1, want: time.Hour},
 		{name: "a Job that was made wrong", reason: "Usage", failures: 1, want: time.Hour},
 		{name: "a temp directory that is too small", reason: ReasonTempDirFull, failures: 1, want: time.Hour},
 		{name: "a memory limit that is too low", reason: ReasonOutOfMemory, failures: 1, want: time.Hour},
@@ -580,6 +577,43 @@ func Test_retryDelay(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			g.Expect(retryDelay(tt.reason, tt.failures)).To(Equal(tt.want))
+			if tt.reason == ReasonImagePullFailed {
+				g.Expect(retryDelay(ReasonUnschedulable, tt.failures)).To(Equal(tt.want))
+			}
+		})
+	}
+}
+
+func TestEarlyFailurePullAttribution(t *testing.T) {
+	image := newTestImages(1)[0]
+	job := newSBOMJob(testJobOptions("controller"), image.key, image.reference, testScannerImage)
+	job.Annotations[ImageAnnotation] = "other"
+	prefix := `Back-off pulling image "` + image.reference + `"`
+	scannerPull := `Back-off pulling image "` + testScannerImage.Image + `"`
+	for _, tt := range []struct {
+		name, container, reason, message, want string
+	}{
+		{"volume", "sbom", "ImagePullBackOff", prefix + ": pull access denied: no basic auth credentials", ReasonImagePullFailed},
+		{"scanner", "sbom", "ImagePullBackOff", scannerPull, ""},
+		{"volume named later", "sbom", "ImagePullBackOff", scannerPull + ": " + prefix, ""},
+		{"first pull", "sbom", "ErrImagePull", prefix, ""},
+		{"unknown form", "sbom", "ImagePullBackOff", "failed to pull and unpack " + image.reference, ""},
+		{"longer reference", "sbom", "ImagePullBackOff", strings.TrimSuffix(prefix, `"`) + `a"`, ""},
+		{"other container", "sidecar", "ImagePullBackOff", prefix, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := testJobPod(job)
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: tt.container,
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: tt.reason, Message: tt.message}},
+			}}
+			g := NewWithT(t)
+			reason, detail := earlyFailure(job, pod, time.Now())
+			g.Expect(reason).To(Equal(tt.want))
+			if reason == ReasonImagePullFailed {
+				g.Expect(detail).To(Equal(tt.message))
+			} else {
+				g.Expect(detail).To(BeEmpty())
+			}
 		})
 	}
 }

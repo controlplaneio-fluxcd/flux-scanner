@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,9 +20,9 @@ import (
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
 	"github.com/aquasecurity/trivy/pkg/fanal/applier"
 	"github.com/aquasecurity/trivy/pkg/fanal/artifact"
-	artifactimage "github.com/aquasecurity/trivy/pkg/fanal/artifact/image"
-	"github.com/aquasecurity/trivy/pkg/fanal/image"
+	artifactlocal "github.com/aquasecurity/trivy/pkg/fanal/artifact/local"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
+	"github.com/aquasecurity/trivy/pkg/fanal/walker"
 	"github.com/aquasecurity/trivy/pkg/sbom/cyclonedx"
 	"github.com/aquasecurity/trivy/pkg/scan"
 	"github.com/aquasecurity/trivy/pkg/scan/langpkg"
@@ -29,22 +31,16 @@ import (
 	"github.com/aquasecurity/trivy/pkg/types"
 	"github.com/aquasecurity/trivy/pkg/vulnerability"
 	xos "github.com/aquasecurity/trivy/pkg/x/os"
-	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/google/go-containerregistry/pkg/v1/remote"
-	v1types "github.com/google/go-containerregistry/pkg/v1/types"
+	"github.com/package-url/packageurl-go"
+	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
-	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/sbomcmd"
 )
 
 const (
-	// analysisParallelism is the number of layers that Trivy reads at
-	// once, and the number of files of a layer that an analyzer parses at
-	// once. It is Trivy's own default. The work is mostly waiting for the
-	// registry, so it does not follow the number of CPUs: with one at a
-	// time an SBOM took up to 2.5 times as long for at most 19% less
-	// memory.
+	// analysisParallelism is Trivy's default number of files analyzed at once.
 	analysisParallelism = 5
 
 	// licenseConfidence is how sure the classifier of license texts has
@@ -71,30 +67,8 @@ const (
 	alpineReleaseProperty = "flux-scanner:alpine:repository-release"
 )
 
-// disabledAnalyzers lists the analyzers that the trivy program switches
-// off when it makes the SBOM of an image: the lock files, which describe
-// what could be installed and not what is, and what is not about
-// packages. Trivy does not export the list, it is the result of
-// disabledAnalyzers in pkg/commands/artifact/run.go for an image and the
-// sbom scanner, and it is checked at every upgrade of Trivy. The last two
-// are not on that list.
-//
-// The trivy program leaves the analyzer of secrets in the config of the
-// image on, and drops what it finds when the secret scanner is off. Here
-// it is off: its findings are in no SBOM. With it, none of Trivy's three
-// analyzers of the config of an image is left on (the other two are the
-// one of the apk commands in the history and the one that reads the
-// history as a Dockerfile). Trivy itself still reads the config, for the
-// architecture, the creation time, the labels, the layers and their
-// history, which the SBOM and the choice of the base layers need.
-//
-// The last one is Trivy's analyzer of Java archives, which the one of
-// this program replaces.
-//
-// What stays on is what the trivy program has on. One of them, the
-// analyzer of NuGet, looks for license files in the packages directory
-// under the home directory of the user that runs the program, on the
-// machine and not in the image. A Job has no such directory.
+// disabledAnalyzers follows Trivy's image SBOM settings in pkg/commands/artifact/run.go.
+// The config secret analyzer has no input, and our Java analyzer replaces Trivy's.
 func disabledAnalyzers() []analyzer.Type {
 	disabled := slices.Clone(analyzer.TypeLockfiles)
 	disabled = append(disabled,
@@ -113,18 +87,13 @@ func disabledAnalyzers() []analyzer.Type {
 	)
 }
 
-// sbomOption returns the settings that Trivy reads an image with. They
-// are the ones the trivy program has for "trivy image --format cyclonedx"
-// (pkg/commands/artifact/run.go), but for the analyzers above. The
-// settings of the program that are not set here are for what this program
-// does not do: it opens the image itself, so the options of the registry
-// and of the image sources are not used, it asks no Rekor and no Maven
-// repository, and it scans for no secrets.
+// sbomOption returns the settings for an offline analysis of installed image packages.
 func sbomOption() artifact.Option {
 	return artifact.Option{
 		DisabledAnalyzers: disabledAnalyzers(),
 		Parallel:          analysisParallelism,
 		NoProgress:        true,
+		Offline:           true,
 		// The file digests are part of the SBOM that Trivy writes.
 		FileChecksum:         true,
 		DetectionPriority:    ftypes.PriorityPrecise,
@@ -132,26 +101,7 @@ func sbomOption() artifact.Option {
 	}
 }
 
-// CreateSBOM pulls the image of the request for its platform and writes
-// its SBOM, CycloneDX in JSON as Trivy writes it, to the file of the
-// request.
-//
-// The image is opened with the credentials of the request and no others,
-// and handed to Trivy, which reads its layers as they arrive. Trivy's
-// cache of the layers it has read is a directory in the temp directory of
-// the request, removed when the call returns, and TMPDIR is set to that
-// temp directory, since Trivy asks the process for its temp directory.
-// Trivy does so once, and keeps a directory of its own in it for as long
-// as the process runs: a process makes all its SBOMs with one temp
-// directory, and a request with another one fails.
-//
-// A Java archive is read with the answers of the JavaLookup function of
-// the request, asked once per layer. The call fails when a lookup fails,
-// when an archive needs a lookup and the request has no function, and
-// when Trivy logged that it could not read a package database. A file
-// that Trivy could not parse and that is no package database, such as a
-// Java archive, is skipped: the SBOM is made without it, and the engine
-// logs a warning with its path (logCapture).
+// CreateSBOM analyzes the mounted image and writes its CycloneDX JSON SBOM.
 func (e *Engine) CreateSBOM(ctx context.Context, req scanner.SBOMRequest) (err error) {
 	sbomMu.Lock()
 	defer sbomMu.Unlock()
@@ -173,11 +123,7 @@ func (e *Engine) CreateSBOM(ctx context.Context, req scanner.SBOMRequest) (err e
 	}
 	defer layerCache.Close()
 
-	img, err := openImage(ctx, req)
-	if err != nil {
-		return err
-	}
-	imageArtifact, err := artifactimage.NewArtifact(img, layerCache, sbomOption())
+	image, err := newImageArtifact(ctx, req, layerCache, filepath.Join(cacheDir, "root"))
 	if err != nil {
 		return fmt.Errorf("failed to prepare the image: %w", err)
 	}
@@ -187,7 +133,7 @@ func (e *Engine) CreateSBOM(ctx context.Context, req scanner.SBOMRequest) (err e
 		vulnerability.NewClient(trivydb.Config{}))
 
 	analyzerErrors.start()
-	report, err := scan.NewService(backend, imageArtifact).ScanArtifact(withJavaLookup(ctx, req.JavaLookup),
+	report, err := scan.NewService(backend, image).ScanArtifact(withJavaLookup(ctx, req.JavaLookup),
 		types.ScanOptions{
 			PkgTypes:         types.PkgTypes,
 			PkgRelationships: ftypes.Relationships,
@@ -211,6 +157,16 @@ func (e *Engine) CreateSBOM(ctx context.Context, req scanner.SBOMRequest) (err e
 		e.log.WarnContext(ctx, "skipped more files of the image that cannot be parsed",
 			"image", req.Image, "count", moreSkipped)
 	}
+	info := image.buildInfo()
+	for _, result := range report.Results {
+		for i := range result.Packages {
+			p := &result.Packages[i]
+			u := p.Identifier.PURL
+			if p.AnalyzedBy == analyzer.TypeRpm || p.AnalyzedBy == analyzer.TypeRpmqa || (u != nil && u.Type == packageurl.TypeRPM) {
+				p.BuildInfo = info
+			}
+		}
+	}
 	return writeSBOM(ctx, req.Output, report, layers.repository)
 }
 
@@ -230,10 +186,7 @@ func checkTempDir(tempDir string) error {
 	return nil
 }
 
-// repositoryRecorder is the applier of the layers of an image, which
-// puts together what the analyzers found in each layer. It keeps the
-// package repositories that Trivy found, which Trivy's report does not
-// hold.
+// repositoryRecorder keeps the package repository that Trivy omits from its report.
 type repositoryRecorder struct {
 	applier.Applier
 
@@ -306,82 +259,164 @@ func setAlpineRelease(bom *cdx.BOM, repository *ftypes.Repository) {
 	}
 }
 
-// userAgent returns what the program calls itself to a registry, with its
-// version.
-func userAgent() string {
-	return scanner.UserAgentFor(VERSION)
+// imageArtifact gives a local artifact the identity of the mounted image.
+type imageArtifact struct {
+	artifact.Artifact
+	name     string
+	platform scanner.Platform
+
+	ctx            context.Context
+	root           string
+	group          analyzer.AnalyzerGroup
+	otherAnalyzers []analyzer.Type
+	contentSets    map[string]struct{}
+	nvr, arch      string
+	seenBuild      bool
 }
 
-// openImage opens the image of the request on its registry, for the
-// platform of the request when the digest is of an index. Trivy's own way
-// in would also try the credentials of the machine, and it does not pass
-// the context on to the registry. The transport marks errors reading the
-// response body so a broken connection can be told from a damaged archive.
-//
-// The image of the platform is found as the sbom command finds it when it
-// checks the size of the image (sbomcmd.PlatformImages), also in an index
-// that the index holds. go-containerregistry's own choice takes an index
-// in an index that names no platform as linux/amd64, and finds no image
-// for another platform in it. Of the variants of a platform the first is
-// taken, as go-containerregistry takes it.
-func openImage(ctx context.Context, req scanner.SBOMRequest) (ftypes.Image, error) {
-	ref, err := name.NewDigest(req.Image)
+// newImageArtifact points Trivy's walker at the mount and its metadata probes at a private directory.
+func newImageArtifact(ctx context.Context, req scanner.SBOMRequest, c cache.ArtifactCache, view string) (*imageArtifact, error) {
+	if req.Root == "" {
+		return nil, errors.New("missing image directory")
+	}
+	root, err := filepath.Abs(req.Root)
 	if err != nil {
-		return nil, fmt.Errorf("image %q is not a repository with a digest: %w", req.Image, err)
+		return nil, err
 	}
-	images, err := sbomcmd.PlatformImages(ref, req.Platform,
-		remote.WithContext(ctx),
-		remote.WithTransport(sbomcmd.RegistryTransport{Base: req.Transport}),
-		remote.WithUserAgent(userAgent()),
-		remote.WithAuth(sbomcmd.Authenticator(req.Auth)),
-	)
+	option := sbomOption()
+	group, err := analyzer.NewAnalyzerGroup(option.AnalyzerOptions())
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the manifest of %s for %s: %w", req.Image, req.Platform, err)
+		return nil, err
 	}
-	descriptor := images[0]
-	// As Trivy does: an artifact type that is not the one of an image
-	// config is a Helm chart, a WASM module or another artifact.
-	if descriptor.ArtifactType != "" && !v1types.MediaType(descriptor.ArtifactType).IsConfig() {
-		return nil, fmt.Errorf("%s is not a container image, its artifact type is %q", req.Image, descriptor.ArtifactType)
+	image := &imageArtifact{
+		name:        req.Image,
+		platform:    req.Platform,
+		ctx:         ctx,
+		root:        root,
+		group:       group,
+		contentSets: make(map[string]struct{}),
 	}
-	img, err := descriptor.Image()
+	// Upstream merges concurrent build file results as if there were only one
+	// of each per layer. Run those two analyzers separately, once per file.
+	option.DisabledAnalyzers = append(option.DisabledAnalyzers, analyzer.TypeRedHatContentManifestType, analyzer.TypeRedHatDockerfileType)
+	for name := range group.AnalyzerVersions().Analyzers {
+		t := analyzer.Type(name)
+		if t != analyzer.TypeRedHatContentManifestType && t != analyzer.TypeRedHatDockerfileType {
+			image.otherAnalyzers = append(image.otherAnalyzers, t)
+		}
+	}
+	// Git discovery and the hostname read bypass the walker in the local artifact.
+	if err := os.Mkdir(view, 0o700); err != nil {
+		return nil, err
+	}
+	image.Artifact, err = artifactlocal.NewArtifact(view, c, image, option)
+	return image, err
+}
+
+// Inspect identifies the filesystem analysis as the image supplied by the kubelet.
+func (a *imageArtifact) Inspect(ctx context.Context) (artifact.Reference, error) {
+	ref, err := a.Artifact.Inspect(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open %s for %s: %w", req.Image, req.Platform, err)
+		return ref, err
 	}
-	return remoteImage{Image: img, name: req.Image, repoDigest: repositoryName(ref) + "@" + ref.DigestStr()}, nil
-}
-
-// repositoryName returns the repository of an image as Trivy writes it in
-// an SBOM: without the registry and the library/ of Docker Hub.
-func repositoryName(ref name.Reference) string {
-	repository := ref.Context()
-	if repository.RegistryStr() != name.DefaultRegistry {
-		return repository.RegistryStr() + "/" + repository.RepositoryStr()
+	ref.Type = ftypes.TypeContainerImage
+	ref.Name = a.name
+	ref.ImageMetadata = artifact.ImageMetadata{
+		RepoDigests: []string{a.name},
+		ConfigFile:  v1.ConfigFile{OS: a.platform.OS, Architecture: a.platform.Arch},
 	}
-	return strings.TrimPrefix(repository.RepositoryStr(), "library/")
+	return ref, nil
 }
 
-// remoteImage is an image that the engine opened, with what Trivy asks
-// of an image beside its content.
-type remoteImage struct {
-	v1.Image
-
-	// name is the reference the image was asked for with.
-	name string
-
-	// repoDigest is the repository with the digest of what was asked
-	// for, the index when the image has one.
-	repoDigest string
+// Walk supplies image files to the analyzers and readable paths to the post-analyzers.
+func (a *imageArtifact) Walk(view string, opt walker.Option, visit walker.WalkFunc) error {
+	onFile := func(path string, info os.FileInfo, open analyzer.Opener) error {
+		if err := a.readBuildFile(path, info, open); err != nil {
+			return err
+		}
+		if len(a.group.RequiredPostAnalyzers(path, info)) > 0 {
+			// Post-analyzers reopen selected files by name. Only expose readable,
+			// regular files reached without traversing a link on the read-only mount.
+			f, err := open()
+			if errors.Is(err, fs.ErrPermission) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if err := f.Close(); err != nil {
+				return err
+			}
+			link := filepath.Join(view, path)
+			if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+				return err
+			}
+			if err := os.Symlink(filepath.Join(a.root, path), link); err != nil {
+				return err
+			}
+		}
+		return visit(path, info, open)
+	}
+	// Use the image's skip paths. The local filesystem command additionally
+	// skips proc, sys, dev and .git, even when they are ordinary image contents.
+	walk := walker.NewFS().WalkDirFunc(a.root, onFile, opt)
+	return filepath.WalkDir(a.root, func(path string, entry fs.DirEntry, err error) error {
+		if err := a.ctx.Err(); err != nil {
+			return err
+		}
+		err = walk(path, entry, err)
+		// Trivy wraps the lstat error below a listable but unsearchable directory.
+		// Ignore permission errors on the image entry, never on our scratch files.
+		var pathErr *fs.PathError
+		if errors.Is(err, fs.ErrPermission) && errors.As(err, &pathErr) && pathErr.Path == path {
+			return nil
+		}
+		return err
+	})
 }
 
-// Name returns the reference of the image.
-func (i remoteImage) Name() string { return i.name }
+// readBuildFile runs Trivy's build info analyzers with a result private to this file.
+func (a *imageArtifact) readBuildFile(path string, info os.FileInfo, open analyzer.Opener) error {
+	dir, name := filepath.Split(path)
+	dockerfile := dir == "root/buildinfo/" && strings.HasPrefix(name, "Dockerfile")
+	manifest := (dir == "root/buildinfo/content_manifests/" || dir == "usr/share/buildinfo/") && filepath.Ext(name) == ".json"
+	if !dockerfile && !manifest {
+		return nil
+	}
+	result := analyzer.NewAnalysisResult()
+	var jobs errgroup.Group
+	if err := a.group.AnalyzeFile(a.ctx, &jobs, semaphore.NewWeighted(1), result, "", path, info, open,
+		a.otherAnalyzers, analyzer.AnalysisOptions{Offline: true}); err != nil {
+		return err
+	}
+	if err := jobs.Wait(); err != nil {
+		return err
+	}
+	build := result.BuildInfo
+	if build == nil {
+		build = &ftypes.BuildInfo{}
+	}
+	if dockerfile {
+		if !a.seenBuild {
+			a.nvr, a.arch = build.Nvr, build.Arch
+			a.seenBuild = true
+		} else if a.nvr != build.Nvr || a.arch != build.Arch {
+			a.nvr, a.arch = "", ""
+		}
+	}
+	for _, set := range build.ContentSets {
+		if set != "" {
+			a.contentSets[set] = struct{}{}
+		}
+	}
+	return nil
+}
 
-// ID returns the digest of the config of the image.
-func (i remoteImage) ID() (string, error) { return image.ID(i.Image) }
-
-// RepoTags returns no tag: the image is asked for by its digest.
-func (i remoteImage) RepoTags() []string { return []string{} }
-
-// RepoDigests returns the repository with the digest of the image.
-func (i remoteImage) RepoDigests() []string { return []string{i.repoDigest} }
+// buildInfo combines the surviving manifests and keeps a build identity only on agreement.
+func (a *imageArtifact) buildInfo() *ftypes.BuildInfo {
+	if len(a.contentSets) == 0 && a.nvr == "" {
+		// An empty BuildInfo would suppress Trivy's default content sets.
+		return nil
+	}
+	return &ftypes.BuildInfo{ContentSets: slices.Sorted(maps.Keys(a.contentSets)), Nvr: a.nvr, Arch: a.arch}
+}

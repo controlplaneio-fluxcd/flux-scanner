@@ -303,12 +303,6 @@ func TestManifests_Overlays(t *testing.T) {
 				rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods", "secrets"}, Verbs: []string{"get"}},
 				rbacv1.PolicyRule{APIGroups: configGroup, Resources: []string{"scannerconfigs"}, Verbs: []string{"get", "list", "watch"}},
 				rbacv1.PolicyRule{APIGroups: configGroup, Resources: []string{"scannerconfigs/status"}, Verbs: []string{"get", "patch"}},
-				rbacv1.PolicyRule{
-					APIGroups:     []string{""},
-					Resources:     []string{"serviceaccounts"},
-					ResourceNames: []string{SBOMJobName},
-					Verbs:         []string{"get"},
-				},
 				rbacv1.PolicyRule{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"create", "delete", "get", "list", "watch"}},
 			))
 			binding := findManifest[rbacv1.RoleBinding](g, objects, "RoleBinding", "flux-scanner-manager-rolebinding")

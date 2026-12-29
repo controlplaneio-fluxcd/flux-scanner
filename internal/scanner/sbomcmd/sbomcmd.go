@@ -1,90 +1,33 @@
 // Copyright 2026 Stefan Prodan.
 // SPDX-License-Identifier: AGPL-3.0
 
-// Package sbomcmd is the sbom command of a scanner program, which an SBOM
-// Job runs: it makes the SBOM of one image for one platform with the
-// engine of the program and uploads it to the controller.
+// Package sbomcmd implements the SBOM Job's command. It sets the Go memory
+// limit to 80% of the container limit when given, checks the image mount,
+// and opens the distribution's package databases for reading. On success its
+// termination message reports directories whose contents may be missing from the SBOM.
+// The engine reads the mounted directory and writes the SBOM in the temp
+// directory. The command compresses it with zstd and uploads it. Java
+// lookups and uploads retry temporary errors until the command's deadline.
 //
-// The command works in this order, and ends at the first step that fails:
+// The image, image directory, platform and upload URL are required. Each
+// flag takes its default from its environment variable when set:
 //
-//  1. It sets the Go memory limit to 80% of the memory limit of the
-//     container.
-//  2. It reads the mounted registry certificate and proxy Secrets when
-//     configured. If either is missing or unusable, it exits with
-//     Credentials before making any request.
-//  3. It gets the registry credentials of the Job: the identity of the
-//     cloud, through the Flux libraries, and the mounted pull secrets,
-//     matched to the image as the kubelet matches them.
-//  4. It reads the manifest of the image, with each credential in turn
-//     until the registry accepts one. A registry that takes none of them
-//     is tried without. In an index it looks for the image of the
-//     platform, also in an index that the index holds.
-//  5. It ends at once when four times the size of the config and of the
-//     compressed layers is over the limit of the temp directory: a pull
-//     that cannot finish is not started. Sizes that cannot be true,
-//     negative ones and ones that add up to more than a number holds, are
-//     an error of the registry.
-//  6. It has the engine make the SBOM in the temp directory, with the
-//     credential that worked and the number of CPUs of the container. A
-//     file that is at the path of the SBOM already is removed first. A
-//     missing manifest means the image was not found; a missing layer
-//     after that manifest was read is a retryable registry error. Java
-//     lookups retry temporary errors until the command ends, with the
-//     same waits as the upload.
-//  7. It compresses the SBOM and uploads it, and tries again until the
-//     upload is acknowledged with a 201, refused for good, or the
-//     deadline passes.
+//	--image                     SBOM_IMAGE                     image identity, as repository@digest
+//	--image-dir                 SBOM_IMAGE_DIR                 read-only mount of the image
+//	--platform                  SBOM_PLATFORM                  image platform, as os/arch
+//	--upload-url                SBOM_UPLOAD_URL                controller URL for uploads and Java lookups
+//	--temp-dir                  SBOM_TEMP_DIR                  working directory (default: system temp directory)
+//	--memory-limit              SBOM_MEMORY_LIMIT              container memory limit as a Kubernetes quantity
+//	--deadline                  SBOM_DEADLINE                  time available (default: 14m)
+//	--termination-message-path  SBOM_TERMINATION_MESSAGE_PATH  result file (default: /dev/termination-log)
 //
-// A registry is called as go-containerregistry calls it, which is how
-// Flux calls it: over HTTPS, with plain HTTP as the fallback for a
-// registry that is localhost, a name that ends in .localhost, a loopback
-// address or a private address (10.0.0.0/8, 172.16.0.0/12,
-// 192.168.0.0/16).
-//
-// The deadline is the command's own, a little earlier than the one of the
-// pod, so that the command is the one to say why it gave up. Every way of
-// giving up has an exit code of its own, a scanner.ExitCode, and writes a
-// scanner.TerminationMessage as JSON to the termination message path and
-// to the standard error. A registry or proxy can echo credentials in its
-// error. The command replaces registry passwords, tokens and encoded
-// credentials, and the proxy username, password and Basic credential,
-// with *** in these messages. They retain the host and error details.
-// A value of fewer than four characters is left as it is: replacing it
-// would cut up the words of a message and show the value by where the
-// stars are. On SIGTERM and SIGINT the command exits with
-// scanner.ExitTerminated: a command that exits 0 while its pod is evicted
-// leaves a Job that is complete with no SBOM.
-//
-// The Job and the command use the flag names from package scanner. Each
-// flag has an environment variable that is used when the flag is not given:
-//
-//	--image                     SBOM_IMAGE                     the image, as repository@digest
-//	--platform                  SBOM_PLATFORM                  the platform, as os/arch
-//	--upload-url                SBOM_UPLOAD_URL                the URL of the controller's upload port
-//	--temp-dir                  SBOM_TEMP_DIR                  the directory to work in, the temp directory of the system when not set
-//	--temp-limit                SBOM_TEMP_LIMIT                the size limit of the temp directory, such as 12Gi
-//	--memory-limit              SBOM_MEMORY_LIMIT              the memory limit of the container, such as 2Gi
-//	--deadline                  SBOM_DEADLINE                  the time the command has, 14m when not set
-//	--provider                  SBOM_PROVIDER                  the cloud to get registry credentials from: aws, azure, gcp or generic for none
-//	--pull-secrets-dir          SBOM_PULL_SECRETS_DIR          the directory the pull secrets are mounted in
-//	--registry-cert-dir         SBOM_REGISTRY_CERT_DIR         the directory the registry certificate Secret is mounted in
-//	--registry-proxy-dir        SBOM_REGISTRY_PROXY_DIR        the directory the registry proxy Secret is mounted in
-//	--termination-message-path  SBOM_TERMINATION_MESSAGE_PATH  the file the result is written to, /dev/termination-log when not set
-//
-// The sizes are Kubernetes quantities, so a Job can pass its own resource
-// limits as they are written. The pull secrets directory holds one
-// directory per secret, each with the .dockerconfigjson or the .dockercfg
-// file of the secret. The secrets are tried in the order of their names.
-//
-// The registry certificate directory holds ca.crt, a pair of tls.crt and
-// tls.key, or both. The registry proxy directory holds address and may
-// also hold username, password and noProxy. The cloud login uses these
-// settings too, reaching the node's metadata address directly. Uploads
-// and Java lookups connect directly with the system's trust settings.
-//
-// The upload URL is the address of the two routes that a Job uses, which
-// the controller passes on to the scanner: PUT /v1/sboms/... and POST
-// /v1/java/lookups, as the server package documents them.
+// The command writes a JSON [scanner.TerminationMessage] to the result file
+// and standard error. Its [scanner.ExitCode] is 0 after an acknowledged
+// upload, 10 for invalid usage, 25 for a missing mount, or 26 for permission
+// denied on a package database. Engine and Java lookup failures are 18 and
+// 19; a refused upload is 20 and an upload that runs out of time is 21.
+// Other deadline expiry is 22, SIGTERM or SIGINT is 23, and a failure in
+// the command's own work is 24.
 package sbomcmd
 
 import (
@@ -102,9 +45,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/google/go-containerregistry/pkg/authn"
-	"github.com/google/go-containerregistry/pkg/v1/remote"
-
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/store"
@@ -113,11 +53,6 @@ import (
 const (
 	// sbomFile is the name of the SBOM in the temp directory.
 	sbomFile = "sbom.json"
-
-	// tempFactor is the room the pull of an image is taken to need in the
-	// temp directory, as a multiple of the size of its config and of its
-	// compressed layers.
-	tempFactor = 4
 
 	// The Job gives the controller ten seconds beyond its endpoint
 	// deadlines (uploadSBOMTimeout and uploadLookupTimeout) to reply.
@@ -128,13 +63,9 @@ const (
 	maxRetryDelay = 30 * time.Second
 )
 
-// Run runs the sbom command with the engine of a scanner program and
-// returns its exit code, a scanner.ExitCode. The version is the one of the
-// program, which the command gives a registry in its User-Agent. The args
-// are the arguments after the name of the command. The main function of the
-// program exits with the code.
-func Run(ctx context.Context, engine scanner.Engine, version string, args []string) int {
-	return int(newCommand(engine, version).run(ctx, args))
+// Run runs the sbom command with the arguments after its name and returns its exit code.
+func Run(ctx context.Context, engine scanner.Engine, args []string) int {
+	return int(newCommand(engine).run(ctx, args))
 }
 
 // command is the sbom command with what it needs from its process, which
@@ -142,22 +73,11 @@ func Run(ctx context.Context, engine scanner.Engine, version string, args []stri
 type command struct {
 	engine scanner.Engine
 
-	// userAgent is what the command calls itself to a registry.
-	userAgent string
-
 	// getenv reads an environment variable.
 	getenv func(string) string
 
 	// stderr is where the result is logged.
 	stderr io.Writer
-
-	// cloudCredentials returns the credentials that a cloud provider
-	// gives the Job for a repository, or nil when the repository is not
-	// in a registry of that provider.
-	cloudCredentials func(ctx context.Context, provider, repository string) (authn.Authenticator, error)
-
-	// remoteOptions are added to the options of every call to the registry.
-	remoteOptions []remote.Option
 
 	// withDeadline returns a context that ends after the time the
 	// command has.
@@ -169,23 +89,17 @@ type command struct {
 
 	// setMemoryLimit sets the Go memory limit of the process.
 	setMemoryLimit func(limit int64)
-
-	// secrets holds the registry and proxy credentials to redact from messages.
-	secrets []string
 }
 
-// newCommand returns the command as a scanner program of the version runs
-// it.
-func newCommand(engine scanner.Engine, version string) *command {
+// newCommand returns the command with the settings of the current process.
+func newCommand(engine scanner.Engine) *command {
 	return &command{
-		engine:           engine,
-		userAgent:        scanner.UserAgentFor(version),
-		getenv:           os.Getenv,
-		stderr:           os.Stderr,
-		cloudCredentials: cloudCredentials,
-		withDeadline:     context.WithTimeout,
-		wait:             wait,
-		setMemoryLimit:   func(limit int64) { debug.SetMemoryLimit(limit) },
+		engine:         engine,
+		getenv:         os.Getenv,
+		stderr:         os.Stderr,
+		withDeadline:   context.WithTimeout,
+		wait:           wait,
+		setMemoryLimit: func(limit int64) { debug.SetMemoryLimit(limit) },
 	}
 }
 
@@ -208,27 +122,25 @@ func wait(ctx context.Context, attempt int) error {
 
 // run runs the command and reports how it ended.
 func (c *command) run(ctx context.Context, args []string) scanner.ExitCode {
-	c.secrets = nil
-	// Uploads and Java lookups go directly to the controller, even if the
-	// registry proxy is also in the environment.
+	// Uploads and Java lookups go directly to the controller even when
+	// the process environment specifies a proxy.
 	direct := http.DefaultTransport.(*http.Transport).Clone()
 	direct.Proxy = nil
 	defer direct.CloseIdleConnections()
 	opts, err := c.parse(args, &http.Client{Transport: direct})
 	if err != nil {
-		return c.report(opts.messagePath, scanner.ExitUsage, err.Error())
+		return c.report(opts.messagePath, scanner.ExitUsage, err.Error(), "")
 	}
-	size, err := c.execute(ctx, opts)
+	size, note, err := c.execute(ctx, opts)
 	if err != nil {
-		return c.report(opts.messagePath, exitCode(err), err.Error())
+		return c.report(opts.messagePath, exitCode(err), err.Error(), "")
 	}
 	return c.report(opts.messagePath, scanner.ExitOK,
-		fmt.Sprintf("the SBOM of %s for %s is uploaded, %d bytes compressed", opts.image, opts.platform, size))
+		fmt.Sprintf("the SBOM of %s for %s is uploaded, %d bytes compressed", opts.image, opts.platform, size), note)
 }
 
-// execute does the work of the command and returns the size of the
-// compressed SBOM that it uploaded.
-func (c *command) execute(ctx context.Context, opts options) (int64, error) {
+// execute returns the size of the uploaded SBOM and any note about closed directories.
+func (c *command) execute(ctx context.Context, opts options) (int64, string, error) {
 	if opts.memoryLimit > 0 {
 		c.setMemoryLimit(opts.memoryLimit / 5 * 4)
 	}
@@ -238,58 +150,34 @@ func (c *command) execute(ctx context.Context, opts options) (int64, error) {
 	ctx, cancel := c.withDeadline(signalCtx, opts.deadline)
 	defer cancel()
 
+	note, err := checkMount(ctx, opts.imageDir)
+	if err != nil {
+		return 0, "", interrupted(ctx, opts, "checking the mounted image", err)
+	}
 	req := scanner.SBOMRequest{
 		Image:       opts.image,
 		Platform:    opts.platform,
+		Root:        opts.imageDir,
 		TempDir:     opts.tempDir,
 		Output:      filepath.Join(opts.tempDir, sbomFile),
 		Parallelism: runtime.GOMAXPROCS(0),
 	}
-	if err := c.configureRegistry(opts, &req); err != nil {
-		return 0, failf(scanner.ExitCredentials, "%w", err)
-	}
-	if req.Transport != nil {
-		// Cloud clients and stereoscope clone the process default. The
-		// controller client already has its own direct transport.
-		http.DefaultTransport = req.Transport
-		defer req.Transport.CloseIdleConnections()
-	}
-	candidates, err := c.credentials(ctx, opts)
-	if err != nil {
-		return 0, interrupted(ctx, opts, "getting the registry credentials", err)
-	}
-	manifest, err := c.readManifest(ctx, opts, candidates, req.Transport)
-	if err != nil {
-		return 0, interrupted(ctx, opts, "reading the manifest of the image", err)
-	}
-	// The product cannot overflow: readManifest refuses such sizes.
-	if need := manifest.size * tempFactor; opts.tempLimit > 0 && need > opts.tempLimit {
-		return 0, failf(scanner.ExitImageTooLarge,
-			"the config and the layers of the image are %d bytes in the registry and pulling them is taken to need %d times that, "+
-				"which is over the limit of the temp directory of %d bytes",
-			manifest.size, tempFactor, opts.tempLimit)
-	}
-
-	req.Auth = manifest.auth
 	if err := c.createSBOM(ctx, opts.api, req); err != nil {
-		return 0, interrupted(ctx, opts, "making the SBOM", err)
+		return 0, "", interrupted(ctx, opts, "making the SBOM", err)
 	}
 
 	compressed, size, err := compress(ctx, req.Output)
 	if err != nil {
-		return 0, interrupted(ctx, opts, "compressing the SBOM", err)
+		return 0, "", interrupted(ctx, opts, "compressing the SBOM", err)
 	}
 	if err := c.upload(ctx, opts, compressed, size); err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	return size, nil
+	return size, note, nil
 }
 
-// createSBOM keeps lookup errors separate from registry and local errors.
-// A lookup cancelled by the engine fails the SBOM only if the engine
-// would otherwise report success.
-// Before accepting an SBOM it collects errors from outstanding lookups.
-// When the command ends it waits only for those lookups, not the engine.
+// createSBOM runs the engine and collects outstanding Java lookup errors
+// before accepting its SBOM.
 func (c *command) createSBOM(ctx context.Context, api *client.Client, req scanner.SBOMRequest) error {
 	// The error of a lookup is kept here, since an engine may log it and
 	// go on, and an SBOM made without the answers lacks packages.
@@ -347,7 +235,7 @@ func (c *command) createSBOM(ctx context.Context, api *client.Client, req scanne
 		return failf(scanner.ExitJavaLookupFailed, "a lookup of Java archives failed: %w", lookupErr)
 	}
 	if err != nil {
-		return layerFailure(err)
+		return failf(scanner.ExitSBOMFailed, "the engine failed to make the SBOM: %w", err)
 	}
 	if lookupCancelled {
 		return failf(scanner.ExitJavaLookupFailed, "the engine cancelled a lookup of Java archives")
@@ -419,10 +307,8 @@ func (r *contextReader) Read(p []byte) (int, error) {
 	return r.reader.Read(p)
 }
 
-// upload sends the compressed SBOM until the upload is acknowledged or
-// refused for good, or until the context ends. The pull is the costly
-// part, and it is done by now: a finished SBOM is not thrown away over an
-// upload that fails. Each try ends shortly after the endpoint's time limit.
+// upload sends the compressed SBOM until it is acknowledged, refused for
+// good, or the context ends.
 func (c *command) upload(ctx context.Context, opts options, path string, size int64) error {
 	info := c.engine.Info()
 	target := client.Upload{

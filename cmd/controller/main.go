@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -218,11 +219,7 @@ func main() {
 	// Without an image override the pod must have a scanner container, but
 	// it need not have started yet. Jobs read its image when they start.
 	if _, _, err := jobOptions.JobTemplate(ctx, mgr.GetAPIReader()); err != nil {
-		message := "unable to read the SBOM Job settings from the pod of the controller"
-		if jobOptions.ScannerImage == "" {
-			message = "unable to read the scanner image from the pod of the controller, set --scanner-image"
-		}
-		setupLog.Error(err, message)
+		setupLog.Error(err, "unable to read the scanner image from the pod of the controller, set --scanner-image")
 		os.Exit(1)
 	}
 
@@ -233,8 +230,14 @@ func main() {
 	jobs := controller.NewSBOMJobs(mgr.GetClient(), mgr.GetAPIReader(),
 		scannerClient, scannerMonitor, jobOptions)
 
+	discoveryClient, err := discovery.NewDiscoveryClientForConfigAndClient(mgr.GetConfig(), mgr.GetHTTPClient())
+	if err != nil {
+		setupLog.Error(err, "unable to create discovery client")
+		os.Exit(1)
+	}
 	if err = (&controller.ScannerConfigReconciler{
 		Client:         mgr.GetClient(),
+		Discovery:      discoveryClient,
 		APIReader:      mgr.GetAPIReader(),
 		EventRecorder:  mgr.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events
 		Namespace:      runtimeNamespace,

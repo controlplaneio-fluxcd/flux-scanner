@@ -34,6 +34,9 @@ const (
 	// answer, or it has no vulnerability database that can be used.
 	ScannerNotReadyReason = "ScannerNotReady"
 
+	// ClusterNotSupportedReason means the API server or nodes cannot provide image volumes.
+	ClusterNotSupportedReason = "ClusterNotSupported"
+
 	// ScanFailedReason is the reason of the conditions and of the event
 	// that report a scan round in which every image failed.
 	ScanFailedReason = "ScanFailed"

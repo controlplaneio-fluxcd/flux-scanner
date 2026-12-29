@@ -22,33 +22,6 @@ const (
 	// command is missing or not valid. The Job was made wrong.
 	ExitUsage ExitCode = 10
 
-	// ExitCredentials says that the registry credentials could not be
-	// had: the cloud refused the identity of the Job, or a mounted pull
-	// secret cannot be read.
-	ExitCredentials ExitCode = 11
-
-	// ExitRegistryUnauthorized says that the registry refused every
-	// credential the Job has for it, with 401 or 403.
-	ExitRegistryUnauthorized ExitCode = 12
-
-	// ExitImageNotFound says that the registry does not have the image.
-	ExitImageNotFound ExitCode = 13
-
-	// ExitRegistryRateLimited says that the registry answered 429.
-	ExitRegistryRateLimited ExitCode = 14
-
-	// ExitRegistryError says that the registry could not be reached or
-	// answered with another error.
-	ExitRegistryError ExitCode = 15
-
-	// ExitNoSuchPlatform says that the image has no manifest for the
-	// platform of the Job.
-	ExitNoSuchPlatform ExitCode = 16
-
-	// ExitImageTooLarge says that the image was not pulled, because the
-	// temp directory is too small for it.
-	ExitImageTooLarge ExitCode = 17
-
 	// ExitSBOMFailed says that the engine failed to make the SBOM.
 	ExitSBOMFailed ExitCode = 18
 
@@ -76,31 +49,21 @@ const (
 	// ExitInternal says that the command failed in its own work, such
 	// as writing to its temp directory.
 	ExitInternal ExitCode = 24
+
+	// ExitImageNotMounted says that the mount path is missing or is not a directory.
+	ExitImageNotMounted ExitCode = 25
+
+	// ExitImageNotReadable says that the Job cannot read an OS package database in the image.
+	ExitImageNotReadable ExitCode = 26
 )
 
-// Reason returns the code as one word in camel case, such as
-// ImageTooLarge. A code that the command does not use, such as the 137 of
-// a container that was killed, gets Unknown.
+// Reason names the outcome of the command. An unrecognized code gets Unknown.
 func (c ExitCode) Reason() string {
 	switch c {
 	case ExitOK:
 		return "Uploaded"
 	case ExitUsage:
 		return "Usage"
-	case ExitCredentials:
-		return "Credentials"
-	case ExitRegistryUnauthorized:
-		return "RegistryUnauthorized"
-	case ExitImageNotFound:
-		return "ImageNotFound"
-	case ExitRegistryRateLimited:
-		return "RegistryRateLimited"
-	case ExitRegistryError:
-		return "RegistryError"
-	case ExitNoSuchPlatform:
-		return "NoSuchPlatform"
-	case ExitImageTooLarge:
-		return "ImageTooLarge"
 	case ExitSBOMFailed:
 		return "SBOMFailed"
 	case ExitJavaLookupFailed:
@@ -115,6 +78,10 @@ func (c ExitCode) Reason() string {
 		return "Terminated"
 	case ExitInternal:
 		return "Internal"
+	case ExitImageNotMounted:
+		return "ImageNotMounted"
+	case ExitImageNotReadable:
+		return "ImageNotReadable"
 	default:
 		return "Unknown"
 	}
@@ -137,4 +104,7 @@ type TerminationMessage struct {
 	// Message says what happened, for a person. It is cut short when it
 	// is long.
 	Message string `json:"message"`
+
+	// HasClosedDirs says that Message names directories the command could not open.
+	HasClosedDirs bool `json:"hasClosedDirs,omitempty"`
 }

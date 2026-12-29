@@ -10,10 +10,39 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 
 	. "github.com/onsi/gomega"
 )
+
+func TestRedact(t *testing.T) {
+	tests := []struct {
+		name    string
+		text    string
+		secrets []string
+		want    string
+	}{
+		{name: "no secrets", text: "unauthorized", want: "unauthorized"},
+		{name: "one secret, twice", text: "user:s3cret, s3cret", secrets: []string{"s3cret"}, want: "user:***, ***"},
+		{name: "an empty value", text: "unauthorized", secrets: []string{""}, want: "unauthorized"},
+		{name: "a short value", text: "the old password", secrets: []string{"old"}, want: "the old password"},
+		{
+			name:    "a value that starts with another",
+			text:    "sent token-2026-long and token-2026",
+			secrets: []string{"token-2026", "token-2026-long"},
+			want:    "sent *** and ***",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			secrets := slices.Clone(tt.secrets)
+			g.Expect(Redact(tt.text, tt.secrets)).To(Equal(tt.want))
+			g.Expect(tt.secrets).To(Equal(secrets), "the list of the caller is not sorted")
+		})
+	}
+}
 
 func TestNewTransport_TLS(t *testing.T) {
 	g := NewWithT(t)

@@ -10,11 +10,9 @@ const (
 	// volume.
 	engineName = "grype"
 
-	// sbomRevision is our own revision of the SBOMs that this program
-	// makes. It is raised when an upgrade of Syft or a change of the
-	// settings in sbom.go changes what an SBOM holds, so that every image
-	// gets a new SBOM.
-	sbomRevision = 1
+	// sbomRevision is our revision of Syft SBOMs. Revision 2 catalogs
+	// the mounted image filesystem.
+	sbomRevision = 2
 
 	// scanRevision is our revision of Grype scans. Revision 2 checks the
 	// major release for end of life when a point release has no record.

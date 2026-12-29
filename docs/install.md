@@ -6,21 +6,26 @@ result.
 Flux Scanner runs as one Deployment in `flux-system` with two containers:
 `manager`, the controller, and `scanner`, which holds the vulnerability
 databases and matches packages against them. To list the packages of an image,
-the controller starts a short-lived Job that pulls the image and builds its
-software bill of materials (SBOM).
+the controller starts a short-lived Job that reads the image from a read-only
+Kubernetes image volume and builds its software bill of materials (SBOM).
+The kubelet provides the image from the node's cache or pulls it if needed.
 
 ## Prerequisites
 
+- **Kubernetes 1.35 or later** (OpenShift 4.22 or later). Nodes that run SBOM
+  Jobs need Linux, kubelet 1.35 or later, and either containerd 2.1 or later
+  or CRI-O 1.31 or later. Jobs avoid the nodes that do not meet this. When no
+  node does, the ScannerConfig reports `ClusterNotSupported`.
 - **Flux v2.8 or later**, with the `flux-system` namespace. Flux v2.7
   introduced `ExternalArtifact`; cosign v3 verification requires v2.8.
 - **A StorageClass** for a `30Gi` `ReadWriteOnce` volume that holds the
   databases, SBOMs, findings and archives. The claim uses the default class
   unless you [set one](#storage-and-scanner-settings).
 - **Room on the nodes for SBOM Jobs.** By default, up to four Jobs run at once,
-  each with `12Gi` of temporary storage and a `2Gi` memory limit. See the
+  each with a `1Gi` limit on its temp directory and a `2Gi` memory limit. See the
   [ScannerConfig SBOM settings](api/v1/scannerconfig.md#sbom) to adjust them.
 - **Network access** from the scanner pod to its database servers or their
-  mirrors, and from SBOM Jobs to the registries named in the scanned pods.
+  mirrors, and from SBOM Jobs to the `flux-scanner` Service on port 9292.
 - **A CNI that enforces NetworkPolicy.** The scanner's policy allows archive
   reads only from pods in `flux-system`.
 
@@ -115,7 +120,7 @@ kubectl apply -f scan.yaml
 kubectl get vulnerabilityscans -A
 ```
 
-The first scan can take minutes while Jobs pull images and build their SBOMs.
+The first scan can take minutes while Jobs build the SBOMs.
 When the result is ready, the message shows the counts, for example:
 `Scanned 8 of 8 images: 2 critical, 131 high`. Findings do not make `Ready` false.
 
@@ -199,13 +204,28 @@ spec:
 
 ### Dedicated or tainted nodes
 
-SBOM Jobs use the tolerations, node selector and node affinity of the controller
-pod. Set these on the pod template of the `flux-scanner` Deployment. The Jobs
-always select Linux nodes. When the controller restarts, Jobs still waiting
-for a node are started again with the new settings.
+An SBOM Job runs on a Linux node of the image's architecture and prefers a
+node that already runs the image. The scanner image is therefore pulled on
+workload nodes as well.
 
-For a pool labeled `pool=scanner` and tainted `dedicated=scanner:NoSchedule`,
-add this patch to the Flux Kustomization:
+Jobs have no tolerations by default and run on untainted nodes. If every node
+of an architecture is tainted, its images fail with `Unschedulable`.
+To allow Jobs on a pool tainted `dedicated=scanner:NoSchedule`, set
+`spec.sbom.job.tolerations` on the ScannerConfig:
+
+```yaml
+spec:
+  sbom:
+    job:
+      tolerations:
+        - key: dedicated
+          value: scanner
+          effect: NoSchedule
+```
+
+To place the controller itself on a pool with that taint and the label
+`pool=scanner`, patch the `flux-scanner` Deployment in the Flux Kustomization.
+Its placement settings apply only to the controller:
 
 ```yaml
 spec:
@@ -225,13 +245,20 @@ spec:
             pool: scanner
 ```
 
-The Jobs then run on the same pool as the controller. Its nodes need the room
-for the Jobs described in [Prerequisites](#prerequisites).
-
 ### Private registries
 
-Create the pull secret in `flux-system` and add it to the `flux-scanner-sbom`
-service account. Each SBOM Job mounts it:
+The kubelet uses the node's registry mirrors, certificates and credentials
+when it provides the image volume.
+
+| How the workload image is pulled | What the scan needs |
+|---|---|
+| Public image, without credentials | Nothing |
+| With the node's credentials, from the runtime's registry settings or a cloud kubelet credential provider | Nothing |
+| With a pull secret in the workload's namespace | A pull secret with valid credentials for that registry on the `flux-scanner-sbom` service account |
+
+For an image pulled with a workload secret, Kubernetes checks credentials even
+when the image is cached. Without valid credentials the kubelet cannot mount
+it. Create the pull secret in `flux-system` and add it to the service account:
 
 ```yaml
 spec:
@@ -252,13 +279,6 @@ replaces the list:
 ```sh
 kubectl -n flux-system patch serviceaccount flux-scanner-sbom --type=merge -p '{"imagePullSecrets":[{"name":"registry-auth"}]}'
 ```
-
-For cloud registries, set `spec.registry.provider` on the ScannerConfig to
-`aws`, `azure` or `gcp`. Add your cloud's workload identity annotation to
-`flux-scanner-sbom`. Jobs try that identity first for the provider's registries.
-
-For registries with a private CA, a client certificate or behind a proxy, see the
-[registry settings](api/v1/scannerconfig.md#registry).
 
 ### VEX documents
 
@@ -324,9 +344,14 @@ this also deletes the claim. The `flux-system` namespace remains.
 
 - Mirrors of the Trivy databases cannot ask for a username and password. A
   [client certificate](api/v1/scannerconfig.md#certificate-secret) is supported.
-- An image fails with `ImageTooLarge` if four times the registry size of its
-  config and layers exceeds the Job's temp limit. Raise `spec.sbom.job.tempLimit`
-  on the ScannerConfig.
+- Windows images and images of architectures other than `amd64` and `arm64`
+  are not scanned. They are reported as `PlatformNotSupported`.
+- An SBOM Job runs as a non-root user with group 0 so it can read files open
+  to that group. If an application directory is open only to the image's own
+  user, its contents are missing from the SBOM, and the controller's log names
+  the directories the Job could not open.
+- Grype matches a RapidFort image marked only by its `maintainer` label
+  against the plain distribution.
 - SBOM uploads are unauthenticated. Flux's default policies let other pods in
   `flux-system` reach the upload port; the
   [endpoint](api/v1/vulnerabilityscan.md#images-whose-scan-failed)

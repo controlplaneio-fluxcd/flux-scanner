@@ -26,6 +26,8 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	bolt "go.etcd.io/bbolt"
+
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
 
 const (
@@ -121,6 +123,11 @@ func (t databaseTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("refused a database redirect from HTTPS to HTTP")
 	}
 	return t.Transport.RoundTrip(r)
+}
+
+// userAgent identifies the scanner to the registry serving its databases.
+func userAgent() string {
+	return scanner.UserAgentFor(VERSION)
 }
 
 // find reads the build's manifest and checks its layer type and size. The

@@ -28,13 +28,16 @@ and patch the affected workloads.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/agent-scan-results-dark.png">
-  <img alt="An AI agent greps CVEs through the Flux MCP Server, which reads the scan status from the app namespace and the CSV findings from Flux Scanner, and opens a pull request in the app repository; the fix is built and deployed to the app namespace; Flux Scanner creates an SBOM Job per image, passes the SBOMs to the Grype or Trivy engine and publishes the result in the app namespace" src="docs/diagrams/agent-scan-results.png">
+  <img alt="An AI agent greps CVEs through the Flux MCP Server, which reads the scan status from the app namespace and the CSV findings from Flux Scanner, and opens a pull request in the app repository; the fix is built and deployed to the app namespace; Flux Scanner creates an SBOM Job per app image, which mounts the image on a Kubernetes node, passes the SBOMs to the Grype or Trivy engine and publishes the result in the app namespace" src="docs/diagrams/agent-scan-results.png">
 </picture>
 
 Through the [Flux MCP Server](https://fluxoperator.dev/mcp-server/), an AI agent
 reads a namespace's scan status and searches the findings for its images. It can
 identify the affected images and workloads, inspect package and severity data,
 and see a fixed version when the scanner reports one.
+
+Each SBOM Job mounts its image as a Kubernetes image volume, on a node that
+already runs the image when it can, so a scan usually downloads nothing.
 
 The agent triages the findings, then follows the workflow its team has defined.
 That workflow might create an issue, send a notification, or propose a fix in a
@@ -63,7 +66,8 @@ Statements for a single namespace can also be written inline in its
 
 ## Get started
 
-Flux Scanner requires Flux v2.8 or later and one scanner engine: Grype or Trivy.
+Flux Scanner requires Kubernetes 1.35 or later, Flux v2.8 or later and one
+scanner engine: Grype or Trivy.
 Follow the [install guide](docs/install.md) to run your first scan.
 
 ## Documentation
@@ -71,7 +75,7 @@ Follow the [install guide](docs/install.md) to run your first scan.
 - [Install guide](docs/install.md): install and configure Flux Scanner.
 - [VEX guide](docs/vex.md): keep OpenVEX documents in Git and apply them to every namespace.
 - [VulnerabilityScan API](docs/api/v1/vulnerabilityscan.md): scan spec and status.
-- [ScannerConfig API](docs/api/v1/scannerconfig.md): registries, databases and the VEX source.
+- [ScannerConfig API](docs/api/v1/scannerconfig.md): SBOM Jobs, databases and the VEX source.
 - [Artifact format](docs/api/v1/artifact.md): CSV files and columns in the result.
 
 ## Development

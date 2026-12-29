@@ -6,7 +6,6 @@ package scanner
 import (
 	"context"
 	"errors"
-	"net/http"
 	"time"
 )
 
@@ -23,8 +22,7 @@ type Engine interface {
 	// Info says what the engine is. It returns the same value on every call.
 	Info() EngineInfo
 
-	// CreateSBOM pulls one image for one platform
-	// and writes its SBOM to the file of the request.
+	// CreateSBOM reads the mounted image and writes its SBOM to the requested file.
 	CreateSBOM(ctx context.Context, req SBOMRequest) error
 
 	// Scan matches the SBOM in the file sbomPath against the build of the
@@ -126,44 +124,16 @@ type Platform struct {
 	Arch string `json:"arch"`
 }
 
-// RegistryAuth holds the credentials for the registry of one image.
-// The zero value is anonymous access.
-type RegistryAuth struct {
-	// Username is the user of basic authentication.
-	Username string
-
-	// Password is the password of that user.
-	Password string
-
-	// IdentityToken is exchanged with the registry for an access token.
-	IdentityToken string
-
-	// RegistryToken is sent as a bearer token.
-	RegistryToken string
-}
-
-// SBOMRequest tells an engine which SBOM to make and with what.
+// SBOMRequest tells an engine where to read the image and how to identify it in the SBOM.
 type SBOMRequest struct {
-	// Image is the image with its digest, as repository@digest.
+	// Image identifies the mounted image as repository@digest.
 	Image string
 
-	// Platform is the platform to pull when the digest is of an index.
+	// Platform identifies the platform of the mounted image.
 	Platform Platform
 
-	// Auth holds the credentials for the registry of the image. The engine
-	// uses these and no others, such as the ones of a Docker config file.
-	Auth RegistryAuth
-
-	// Transport is the transport for registry requests. A nil transport
-	// uses the registry client's defaults.
-	Transport *http.Transport
-
-	// CAFile is the optional file of CA certificates to trust for registry requests.
-	CAFile string
-
-	// ClientCertFile and ClientKeyFile are the optional client certificate and key for registry requests.
-	ClientCertFile string
-	ClientKeyFile  string
+	// Root is the directory where the image is mounted read-only.
+	Root string
 
 	// TempDir is the one directory the engine can write to.
 	TempDir string

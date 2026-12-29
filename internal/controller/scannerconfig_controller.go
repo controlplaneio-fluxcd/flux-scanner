@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,11 +24,12 @@ import (
 	scannerclient "github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
 )
 
-// ScannerConfigReconciler applies the scanner settings and the cluster-wide VEX source.
+// ScannerConfigReconciler applies scanner and VEX settings and checks cluster support for image volumes.
 type ScannerConfigReconciler struct {
 	client.Client
 	record.EventRecorder
 	APIReader       client.Reader
+	Discovery       discovery.ServerVersionInterfaceWithContext
 	Namespace       string
 	ScannerMonitor  *ScannerMonitor
 	Jobs            *SBOMJobs
@@ -43,7 +45,7 @@ type ScannerConfigReconciler struct {
 // +kubebuilder:rbac:groups="",namespace=flux-system,resources=secrets,verbs=get
 // +kubebuilder:rbac:groups=source.toolkit.fluxcd.io,namespace=flux-system,resources=gitrepositories;ocirepositories;buckets;externalartifacts,verbs=get
 
-// Reconcile restores the stored VEX set, applies settings, then checks the VEX source.
+// Reconcile applies or restores settings, checks image volume support and updates the VEX source.
 func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	if req.Namespace != r.Namespace || req.Name != fluxcdv1.ScannerConfigName {
 		return ctrl.Result{}, nil
@@ -64,9 +66,9 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			ctrl.LoggerFrom(ctx).Info("Waiting for ScannerConfig; scanning cannot start without settings")
 		} else {
 			ctrl.LoggerFrom(ctx).Info("ScannerConfig is absent; keeping the last applied settings")
-			if err := r.restore(ctx, digest); err != nil {
-				return ctrl.Result{}, err
-			}
+		}
+		if err := errors.Join(r.restore(ctx, digest), r.Jobs.checkCluster(ctx, r.Discovery)); err != nil {
+			return ctrl.Result{}, err
 		}
 		return periodic, nil
 	}
@@ -74,8 +76,22 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	before := obj.DeepCopy()
 	ref := r.prepareVEX(ctx, obj)
 	err = r.apply(ctx, obj, status, digest)
+	checkErr := r.Jobs.checkCluster(ctx, r.Discovery)
+	cluster := r.Jobs.clusterSupport()
+	if err == nil {
+		if dispatchErr := r.Jobs.dispatch(ctx); dispatchErr != nil {
+			ctrl.LoggerFrom(ctx).Error(dispatchErr, "Failed to dispatch waiting SBOM Jobs")
+		}
+	}
 	setScannerStatus(obj, status)
 	switch {
+	case err == nil && cluster == nil:
+		const msg = "Could not check support for image volumes"
+		conditions.MarkFalse(obj, meta.ReadyCondition, meta.ReconciliationFailedReason, msg)
+		conditions.MarkReconciling(obj, meta.ProgressingWithRetryReason, msg)
+	case err == nil && !cluster.supported():
+		conditions.MarkFalse(obj, meta.ReadyCondition, fluxcdv1.ClusterNotSupportedReason, "%s", cluster.problem)
+		conditions.MarkStalled(obj, fluxcdv1.ClusterNotSupportedReason, "%s", cluster.problem)
 	case err == nil:
 		conditions.Delete(obj, meta.ReconcilingCondition)
 		conditions.Delete(obj, meta.StalledCondition)
@@ -113,8 +129,8 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, err
 	case sourceErr != nil:
 		return ctrl.Result{}, sourceErr
-	case err != nil && ref == nil:
-		return ctrl.Result{}, err
+	case checkErr != nil:
+		return ctrl.Result{}, checkErr
 	}
 	return periodic, nil
 }
@@ -153,10 +169,7 @@ func (r *ScannerConfigReconciler) apply(ctx context.Context, obj *fluxcdv1.Scann
 	if requested {
 		obj.SetLastHandledReconcileAt(requestedAt)
 	}
-	if err := r.Jobs.configure(ctx, opts.sbomJobSettings); err != nil {
-		// Starting a Job is independent of whether the configuration was accepted.
-		ctrl.LoggerFrom(ctx).Error(err, "Failed to dispatch waiting SBOM Jobs")
-	}
+	r.Jobs.setJobSettings(opts.sbomJobSettings)
 	return nil
 }
 

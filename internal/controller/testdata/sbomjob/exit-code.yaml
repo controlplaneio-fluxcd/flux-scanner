@@ -1,5 +1,6 @@
 # The status of a Job and of its pod: the program exits with a code of its own and a termination message.
 # Measured on a kind cluster with Kubernetes 1.36.1 (Job exit-message), at the end.
+# The exit code and termination message stand for a missing image mount.
 job:
   conditions:
   - lastProbeTime: '2026-12-27T23:12:18Z'
@@ -61,9 +62,9 @@ pod:
     state:
       terminated:
         containerID: containerd://9debc9a0ea567d6986e00e0f9baeac41af5c06a51cb861f94b28491e34ae0bb9
-        exitCode: 13
+        exitCode: 25
         finishedAt: '2026-12-27T23:12:15Z'
-        message: '{"reason":"RegistryError","message":"UNAUTHORIZED: authentication required"}
+        message: '{"code":25,"reason":"ImageNotMounted","message":"stat /image: no such file or directory"}
 
           '
         reason: Error

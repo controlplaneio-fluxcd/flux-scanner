@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -23,9 +22,6 @@ import (
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/server"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/store"
 )
-
-// testDigest is the digest of the image that the test SBOM is uploaded for.
-const testDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 
 // testScanner is a running scanner with the Grype engine: the real server
 // on the real store, in a temporary directory, behind a test HTTP server.
@@ -142,7 +138,7 @@ func TestServer(t *testing.T) {
 	g.Expect(status.Engine).To(Equal("grype"))
 	g.Expect(status.EngineVersion).To(Equal(grypeVersion()))
 	g.Expect(status.EngineVersion).To(MatchRegexp(`^\d+\.\d+\.\d+$`))
-	g.Expect(status.SBOMRevision).To(Equal(1))
+	g.Expect(status.SBOMRevision).To(Equal(2))
 	g.Expect(status.ScanRevision).To(Equal(2))
 	g.Expect(status.KnownExploited).To(BeTrue())
 	g.Expect(status.JavaIndex).To(BeNil())
@@ -167,7 +163,7 @@ func TestServer(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.Engine).To(Equal("grype"))
 	g.Expect(result.EngineVersion).To(Equal(grypeVersion()))
-	g.Expect(result.SBOMRevision).To(Equal(1))
+	g.Expect(result.SBOMRevision).To(Equal(2))
 	g.Expect(result.Database).To(Equal(first))
 	g.Expect(rounded(result.Findings)).To(Equal(testFindings()))
 
@@ -211,26 +207,14 @@ func TestServer_SBOMCommand(t *testing.T) {
 	build := p.publish(s.clock.Now().Add(-time.Hour))
 	g.Expect(s.update()).To(Succeed())
 
-	images := newTestRegistry(t)
-	image := images.push("apps/demo", imageOf(t, linuxArm64, debianFiles(linuxArm64, "3.5.0-1")))
-	_, digest, _ := strings.Cut(image, "@")
-	var mu sync.Mutex
-	var agents []string
-	images.setIntercept(func(_ http.ResponseWriter, r *http.Request) bool {
-		mu.Lock()
-		defer mu.Unlock()
-		agents = append(agents, r.UserAgent())
-		return false
-	})
-
-	// The sbom command of the program, as an SBOM Job runs it: it pulls
-	// the image, makes its SBOM with Syft and uploads it.
+	root := imageRoot(t, debianFiles(linuxArm64))
 	dir := t.TempDir()
 	messagePath := filepath.Join(dir, "termination-log")
 	var stderr bytes.Buffer
 	code := run(ctx, []string{
 		"sbom",
-		"--image", image,
+		"--image", testImage,
+		"--image-dir", root,
 		"--platform", "linux/arm64",
 		"--upload-url", s.url,
 		"--temp-dir", dir,
@@ -243,14 +227,8 @@ func TestServer_SBOMCommand(t *testing.T) {
 	g.Expect(json.Unmarshal(message, &termination)).To(Succeed())
 	g.Expect(termination.Code).To(Equal(scanner.ExitOK))
 
-	// The size check and the pull give the registry the version of the
-	// program.
-	g.Expect(agents).NotTo(BeEmpty())
-	g.Expect(agents).To(HaveEach(HavePrefix("fluxcd-scanner/" + VERSION + " ")))
-
-	// The scanner has scanned the SBOM of the Job.
 	g.Expect(s.server.Wait(ctx)).To(Succeed())
-	result, err := s.client.Findings(ctx, scanner.ImageKey{Digest: digest, Platform: linuxArm64})
+	result, err := s.client.Findings(ctx, scanner.ImageKey{Digest: testDigest, Platform: linuxArm64})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.Database).To(Equal(build))
 	ids := make([]string, 0, len(result.Findings))

@@ -67,10 +67,10 @@
 //
 // # PUT /v1/sboms/{digest}/{os}/{arch}?engine={name}&revision={n}
 //
-// Stores the SBOM of an image and has it scanned. The body is the SBOM in
-// the format of the engine, compressed with zstd. It is read as a stream
-// and never held in memory. The query names the engine that made the SBOM
-// and its SBOM revision.
+// Stores the SBOM that the Job made from its read-only image volume and
+// has it scanned. The body is in the engine's format, compressed with zstd.
+// It is read as a stream and never held in memory. The query names the
+// engine that made the SBOM and its SBOM revision.
 //
 //	201  The SBOM is on the volume, synced and renamed into place. The scan
 //	     follows: the findings are there when a GET of them answers 200.

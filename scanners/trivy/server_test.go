@@ -6,12 +6,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
@@ -129,7 +127,7 @@ func TestServer(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(status.Engine).To(Equal("trivy"))
 	g.Expect(status.EngineVersion).To(Equal(s.engine.Info().Version))
-	g.Expect(status.SBOMRevision).To(Equal(2))
+	g.Expect(status.SBOMRevision).To(Equal(3))
 	g.Expect(status.ScanRevision).To(Equal(2))
 	g.Expect(status.KnownExploited).To(BeFalse())
 	g.Expect(status.Ready).To(BeTrue())
@@ -144,9 +142,8 @@ func TestServer(t *testing.T) {
 
 	// The engine makes the SBOM of the Java image with lookups that go
 	// through the API, as the lookups of a Job do.
-	image := s.registry.push(t, "java", javaImage(t))
-	key := fake.Key(image, linuxAMD64)
-	req := newRequest(t, image, linuxAMD64)
+	req := newRequest(t, javaImage(t), linuxAMD64)
+	key := fake.Key(req.Image, req.Platform)
 	req.JavaLookup = s.api.LookupJava
 	g.Expect(s.engine.CreateSBOM(ctx, req)).To(Succeed())
 	_, err = s.api.Findings(ctx, key)
@@ -159,7 +156,7 @@ func TestServer(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.Engine).To(Equal("trivy"))
 	g.Expect(result.EngineVersion).To(Equal(s.engine.Info().Version))
-	g.Expect(result.SBOMRevision).To(Equal(2))
+	g.Expect(result.SBOMRevision).To(Equal(3))
 	g.Expect(result.Database).To(Equal(s.database))
 	g.Expect(result.Findings).To(ConsistOf(javaFindings()))
 
@@ -185,25 +182,19 @@ func TestServer(t *testing.T) {
 	g.Expect(result.UnsupportedOS).To(BeEmpty())
 }
 
-// The sbom command of the program, run as a Job runs it: it pulls the
-// image, asks the scanner its Java lookups, and uploads the SBOM. Every
+// The sbom command of the program, run as a Job runs it: it reads the
+// mounted image, asks the scanner its Java lookups, and uploads the SBOM. Every
 // temp file of the process is in the temp directory of the command.
 func TestSBOMCommand(t *testing.T) {
 	g := NewWithT(t)
 	s := startScanner(t)
-	image := s.registry.push(t, "java", javaImage(t))
-	var mu sync.Mutex
-	var agents []string
-	s.registry.watch(func(req *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		agents = append(agents, req.UserAgent())
-	})
+	root := javaImage(t)
 	tempDir, elsewhere := t.TempDir(), t.TempDir()
 	messagePath := filepath.Join(t.TempDir(), "termination-log")
 
 	command := exec.Command(testBinary, "sbom",
-		"--image", image,
+		"--image", testImage,
+		"--image-dir", root,
 		"--platform", "linux/amd64",
 		"--upload-url", s.url,
 		"--temp-dir", tempDir,
@@ -214,12 +205,6 @@ func TestSBOMCommand(t *testing.T) {
 	command.Env = append(os.Environ(), tempDirEnv+"="+elsewhere)
 	output, err := command.CombinedOutput()
 	g.Expect(err).ToNot(HaveOccurred(), string(output))
-
-	// The size check and the pull give the registry the version of the
-	// program.
-	s.registry.watch(nil)
-	g.Expect(agents).ToNot(BeEmpty())
-	g.Expect(agents).To(HaveEach(HavePrefix("fluxcd-scanner/" + VERSION + " ")))
 
 	var message scanner.TerminationMessage
 	data, err := os.ReadFile(messagePath)
@@ -238,7 +223,7 @@ func TestSBOMCommand(t *testing.T) {
 	g.Expect(filepath.Base(trivyDirs[0])).ToNot(HavePrefix(cachePattern))
 
 	g.Expect(s.server.Wait(ctx)).To(Succeed())
-	result, err := s.api.Findings(ctx, fake.Key(image, linuxAMD64))
+	result, err := s.api.Findings(ctx, fake.Key(testImage, linuxAMD64))
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.Findings).To(ConsistOf(javaFindings()))
 }
