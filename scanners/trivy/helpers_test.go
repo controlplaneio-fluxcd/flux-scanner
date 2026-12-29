@@ -77,6 +77,14 @@ func newEngine(t *testing.T, opts Options) *Engine {
 	return engine
 }
 
+// testRepositories names the two databases published on a test registry.
+func testRepositories(host string) *scanner.TrivyConfig {
+	return &scanner.TrivyConfig{
+		Repositories:     []string{host + "/trivy-db:2"},
+		JavaRepositories: []string{host + "/" + javaIndexRepository},
+	}
+}
+
 // testRegistry is a registry that runs in the test.
 type testRegistry struct {
 	// host is the address of the registry.

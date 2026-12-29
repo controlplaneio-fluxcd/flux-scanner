@@ -168,28 +168,38 @@ func (b *Builds) DiscardNext() error {
 	return b.store.root.RemoveAll(path.Join(b.name, nextDir))
 }
 
-// Switch puts the downloaded build in use under the given name. It syncs
-// every file of the build, renames next/ to the name of the build, and
-// moves the link to it in one rename. A kill before that rename leaves
-// the old build in use, and the new one is removed at the next start.
-// The old build stays on disk until it is removed with Remove.
+// PrepareSwitch syncs the download and clears its destination. The caller
+// must ensure the destination has no readers and serialize database updates.
+func (b *Builds) PrepareSwitch(build string) error {
+	if err := ValidateBuild(build); err != nil {
+		return err
+	}
+	current, _, err := b.Current()
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if current == build {
+		return fmt.Errorf("build %s of %s is in use already", build, b.name)
+	}
+	// The engine's own download does not sync what it writes.
+	if err := b.syncTree(path.Join(b.name, nextDir)); err != nil {
+		return err
+	}
+	target := path.Join(b.name, build)
+	if err := b.store.root.RemoveAll(target); err != nil {
+		return fmt.Errorf("failed to remove %s: %w", target, err)
+	}
+	return nil
+}
+
+// Switch renames the download and atomically replaces the current link.
+// The caller must first call PrepareSwitch for the same build.
 func (b *Builds) Switch(build string) error {
 	if err := ValidateBuild(build); err != nil {
 		return err
 	}
-	if current, _, err := b.Current(); err == nil && current == build {
-		return fmt.Errorf("build %s of %s is in use already", build, b.name)
-	}
 	root := b.store.root
 	next, target := path.Join(b.name, nextDir), path.Join(b.name, build)
-
-	// The engine's own download does not sync what it writes.
-	if err := b.syncTree(next); err != nil {
-		return err
-	}
-	if err := root.RemoveAll(target); err != nil {
-		return fmt.Errorf("failed to remove %s: %w", target, err)
-	}
 	if err := root.Rename(next, target); err != nil {
 		return fmt.Errorf("failed to rename %s to %s: %w", next, target, err)
 	}

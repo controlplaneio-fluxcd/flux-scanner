@@ -74,16 +74,6 @@ type Options struct {
 	// Empty means the program that runs.
 	Executable string
 
-	// DatabaseRepositories are the OCI repositories that publish the
-	// vulnerability database, each with its tag, tried in their order.
-	// Empty means the two repositories of Trivy.
-	DatabaseRepositories []string
-
-	// JavaIndexRepositories are the OCI repositories that publish the
-	// index of Java archives, each with its tag, tried in their order.
-	// Empty means the two repositories of Trivy.
-	JavaIndexRepositories []string
-
 	// MaxScanOutput is the limit of what one scan process writes, in
 	// bytes. Zero means defaultMaxScanOutput.
 	MaxScanOutput int64
@@ -98,20 +88,20 @@ type Options struct {
 	Now func() time.Time
 }
 
-// Engine is the Trivy engine: Trivy makes the SBOMs and scans them, linked
-// in as a library. It implements scanner.Engine and scanner.JavaIndexer.
-//
-// Trivy keeps state for the whole process: the default logger of
-// log/slog, which it logs to, one temp directory, a list of analyzers,
-// and the one vulnerability database that trivy-db has open. A process
-// therefore has one engine, makes one SBOM at a time, and runs a scan and
-// a check of the vulnerability database in a process of their own.
+// Engine makes SBOMs with Trivy and keeps the sources of its two databases.
+// Scans and vulnerability database checks run in child processes because
+// trivy-db has one open database per process.
 type Engine struct {
 	info       scanner.EngineInfo
 	executable string
 	maxOutput  int64
 	database   *Database
 	javaIndex  *Database
+
+	// mu guards both database sources and the settings of their shared transport.
+	mu    sync.Mutex
+	tls   scanner.TLSConfig
+	proxy scanner.ProxyConfig
 
 	// log gets the warnings of the scan and check processes, and the
 	// files that an SBOM was made without.
@@ -128,15 +118,13 @@ type Engine struct {
 var sbomMu sync.Mutex
 
 var (
-	_ scanner.Engine      = (*Engine)(nil)
-	_ scanner.JavaIndexer = (*Engine)(nil)
+	_ scanner.Engine       = (*Engine)(nil)
+	_ scanner.Configurable = (*Engine)(nil)
+	_ scanner.JavaIndexer  = (*Engine)(nil)
 )
 
-// NewEngine returns the Trivy engine. It reads nothing and opens nothing,
-// but it changes the process: the default logger of log/slog becomes the
-// one of the engine, which Trivy logs to, and the analyzer of Java
-// archives is registered with Trivy. It fails with a repositoryError when
-// a repository of the options is not the name of an OCI repository.
+// NewEngine sets up Trivy's logger, Java analyzer and default database
+// sources without opening a database or contacting a registry.
 func NewEngine(opts Options) (*Engine, error) {
 	executable := opts.Executable
 	if executable == "" {
@@ -144,12 +132,6 @@ func NewEngine(opts Options) (*Engine, error) {
 		if executable, err = os.Executable(); err != nil {
 			return nil, fmt.Errorf("failed to find the path of the program: %w", err)
 		}
-	}
-	if len(opts.DatabaseRepositories) == 0 {
-		opts.DatabaseRepositories = []string{trivydb.DefaultGCRRepository, trivydb.DefaultGHCRRepository}
-	}
-	if len(opts.JavaIndexRepositories) == 0 {
-		opts.JavaIndexRepositories = []string{javadb.DefaultGCRRepository, javadb.DefaultGHCRRepository}
 	}
 	if opts.MaxScanOutput == 0 {
 		opts.MaxScanOutput = defaultMaxScanOutput
@@ -175,25 +157,23 @@ func NewEngine(opts Options) (*Engine, error) {
 	if e.log == nil {
 		e.log = slog.New(slog.DiscardHandler)
 	}
-	var err error
 	e.database = &Database{
+		mu:              &e.mu,
 		title:           "vulnerability database",
 		mediaType:       databaseMediaType,
 		maxLayerSize:    maxLayerSize,
 		maxUnpackedSize: maxUnpackedSize,
 		check:           e.checkDatabase,
 	}
-	if e.database.repositories, err = parseRepositories(opts.DatabaseRepositories, false); err != nil {
-		return nil, err
-	}
 	e.javaIndex = &Database{
+		mu:              &e.mu,
 		title:           "Java index",
 		mediaType:       javaIndexMediaType,
 		maxLayerSize:    maxLayerSize,
 		maxUnpackedSize: maxUnpackedSize,
 		check:           checkJavaIndex,
 	}
-	if e.javaIndex.repositories, err = parseRepositories(opts.JavaIndexRepositories, true); err != nil {
+	if _, err := e.Configure(scanner.EngineConfig{}); err != nil {
 		return nil, err
 	}
 	installLogHandler(opts.Logger)
@@ -201,38 +181,80 @@ func NewEngine(opts Options) (*Engine, error) {
 	return e, nil
 }
 
-// repositoryError says that a repository of the options is not the name
-// of an OCI repository. It says which one by its place, and holds neither
-// the value nor the error of its parser, which repeats the value: what is
-// written where a repository belongs can be a URL with a password or a
-// token in it, and the error is printed and logged.
-type repositoryError struct {
-	// javaIndex says that the repository is one of the index of Java
-	// archives, and not one of the vulnerability database.
-	javaIndex bool
-
-	// position is the place of the repository in its list, from 1.
-	position int
-}
-
-// Error says which repository is at fault, without its value.
-func (e *repositoryError) Error() string {
-	title := "vulnerability database"
-	if e.javaIndex {
-		title = "index of Java archives"
+// Configure applies the repositories and transport for both databases together.
+func (e *Engine) Configure(config scanner.EngineConfig) (bool, error) {
+	if config.Grype != nil {
+		return false, errors.New("the Trivy engine does not take Grype database settings")
 	}
-	return fmt.Sprintf("repository %d of the %s is not a repository reference", e.position, title)
+	var repos scanner.TrivyConfig
+	if config.Trivy != nil {
+		repos = *config.Trivy
+	}
+	if len(repos.Repositories) == 0 {
+		repos.Repositories = []string{trivydb.DefaultGCRRepository, trivydb.DefaultGHCRRepository}
+	}
+	if len(repos.JavaRepositories) == 0 {
+		repos.JavaRepositories = []string{javadb.DefaultGCRRepository, javadb.DefaultGHCRRepository}
+	}
+	repositories, err := parseRepositories(repos.Repositories, e.database.title)
+	if err != nil {
+		return false, err
+	}
+	javaRepositories, err := parseRepositories(repos.JavaRepositories, e.javaIndex.title)
+	if err != nil {
+		return false, err
+	}
+	transport, err := scanner.NewTransport(config.TLS, config.Proxy)
+	if err != nil {
+		return false, err
+	}
+	// The registry client can try a request three times before the next mirror.
+	transport.ResponseHeaderTimeout = 15 * time.Second
+	var tls scanner.TLSConfig
+	var proxy scanner.ProxyConfig
+	if config.TLS != nil {
+		tls = *config.TLS
+	}
+	if config.Proxy != nil {
+		proxy = *config.Proxy
+	}
+
+	e.mu.Lock()
+	if e.tls == tls && e.proxy == proxy &&
+		slices.EqualFunc(e.database.source.repositories, repositories, sameRepository) &&
+		slices.EqualFunc(e.javaIndex.source.repositories, javaRepositories, sameRepository) {
+		e.mu.Unlock()
+		return false, nil
+	}
+	old := e.database.source.transport
+	e.database.source = databaseSource{repositories: repositories, transport: transport}
+	e.javaIndex.source = databaseSource{repositories: javaRepositories, transport: transport}
+	e.tls, e.proxy = tls, proxy
+	e.mu.Unlock()
+	if old != nil {
+		old.CloseIdleConnections()
+	}
+	return true, nil
 }
 
-// parseRepositories reads the names of OCI repositories, each with its
-// tag or its digest. javaIndex says which database they are of, for the
-// error.
-func parseRepositories(repositories []string, javaIndex bool) ([]name.Reference, error) {
-	refs := make([]name.Reference, 0, len(repositories))
+// sameRepository compares the registry endpoint, repository path and tag after defaulting.
+func sameRepository(a, b name.Tag) bool {
+	return strings.EqualFold(a.RegistryStr(), b.RegistryStr()) && a.RepositoryStr() == b.RepositoryStr() && a.TagStr() == b.TagStr()
+}
+
+// parseRepositories returns the tagged OCI references in their order of preference.
+func parseRepositories(repositories []string, title string) ([]name.Tag, error) {
+	if len(repositories) > 8 {
+		return nil, fmt.Errorf("the %s takes at most 8 repositories", title)
+	}
+	refs := make([]name.Tag, 0, len(repositories))
 	for i, repository := range repositories {
-		ref, err := name.ParseReference(repository)
-		if err != nil {
-			return nil, &repositoryError{javaIndex: javaIndex, position: i + 1}
+		// Check OCI syntax and the explicit tag, but give the registry client
+		// the original endpoint: ParseImageName normalizes Docker Hub aliases.
+		image, err := scanner.ParseImageName(repository)
+		ref, tagErr := name.NewTag(repository)
+		if err != nil || tagErr != nil || image.Tag == "" || image.Digest != "" || len(repository) > 512 {
+			return nil, fmt.Errorf("repository %d of the %s is not a tagged OCI reference", i+1, title)
 		}
 		refs = append(refs, ref)
 	}

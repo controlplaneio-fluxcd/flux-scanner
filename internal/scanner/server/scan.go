@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -79,19 +80,14 @@ func (s *Server) end() {
 }
 
 // scanRequest distinguishes a scan for an upload or a findings read (the
-// zero value), the retry of a specific failure, and a full rescan on
-// startup or a database switch.
+// zero value), the retry of a specific failure, and a full rescan.
 type scanRequest struct {
 	retry  *scanFailure
 	rescan bool
 }
 
-// scan scans the SBOM of an image once it has a slot, and records what
-// came of it. Scans of one image run one after the other. A scan whose
-// SBOM was replaced while it ran is thrown away and done again. The
-// error of a scan is recorded for the SBOM that it read, and not when
-// another was uploaded since: that one has a scan of its own to come.
-// After taking the lock, only a full rescan may bypass a failure's backoff.
+// scan takes the image lock, waits for a turn and records the result for
+// the SBOM it read. Only a full rescan may bypass a failure's backoff.
 func (s *Server) scan(ctx context.Context, key scanner.ImageKey, request scanRequest) {
 	// The lock comes first: a scan that waits for another scan of its
 	// image must not hold a slot while it does.
@@ -100,12 +96,10 @@ func (s *Server) scan(ctx context.Context, key scanner.ImageKey, request scanReq
 		return
 	}
 	defer unlock()
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	case <-ctx.Done():
+	if !s.takeSlot(ctx) {
 		return
 	}
+	defer s.releaseSlot()
 
 	var upload uint64
 	for {
@@ -130,14 +124,46 @@ func (s *Server) scan(ctx context.Context, key scanner.ImageKey, request scanReq
 		s.forgetFailure(key)
 		s.log.Info("no SBOM to scan", "image", key.String(), "reason", err.Error())
 	case errors.Is(err, errNoDatabase), errors.Is(err, errDatabaseTooOld):
-		// The SBOM is scanned after the next switch of the database.
+		// The SBOM waits for a usable build or a longer maximum age.
 		s.log.Info("scan put off", "image", key.String(), "reason", err.Error())
 	case ctx.Err() != nil:
-		// The server is closing. The SBOM is scanned at the next start.
+		// An interrupted scan is not a failure of the SBOM.
 	default:
 		recorded := s.setFailureOf(key, upload, err.Error())
 		s.log.Error("scan failed", "image", key.String(), "error", err, "uploadedSince", !recorded)
 	}
+}
+
+// takeSlot waits for a turn under the current scan limit.
+func (s *Server) takeSlot(ctx context.Context) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for s.running >= s.settings.concurrency {
+		changed := s.slotChanged
+		s.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+		}
+		s.mu.Lock()
+		if ctx.Err() != nil {
+			return false
+		}
+	}
+	s.running++
+	return true
+}
+
+func (s *Server) releaseSlot() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running--
+	s.notifySlotLocked()
+}
+
+func (s *Server) notifySlotLocked() {
+	close(s.slotChanged)
+	s.slotChanged = make(chan struct{})
 }
 
 // scanRevision picks the SBOM of an image that an engine at the SBOM
@@ -155,11 +181,8 @@ func scanRevision(revisions []int, own int) (int, bool) {
 	return best, best > 0
 }
 
-// scanStored scans the SBOM of an image against the build of the
-// vulnerability database in use and stores the findings. It does not scan
-// when the engine, its version, the SBOM and scan revisions and the
-// database build match the stored findings. The error is store.ErrReplaced
-// when the SBOM changed while it was scanned.
+// scanStored scans a stored SBOM against the current build if its findings
+// are missing or stale. It returns store.ErrReplaced if the SBOM changed.
 func (s *Server) scanStored(ctx context.Context, key scanner.ImageKey) error {
 	revisions, err := s.store.SBOMRevisions(key)
 	if err != nil {
@@ -174,7 +197,7 @@ func (s *Server) scanStored(ctx context.Context, key scanner.ImageKey) error {
 		return err
 	}
 	defer db.release()
-	if s.opts.Now().Sub(db.built) > s.opts.DatabaseMaxAge {
+	if s.opts.Now().Sub(db.built) > s.currentSettings().maxAge {
 		return errDatabaseTooOld
 	}
 
@@ -256,17 +279,23 @@ func madeBy(have, want scanner.ScanResult) bool {
 		have.Database == want.Database
 }
 
-// rescanStale scans every stored SBOM whose findings are missing or stale
-// according to madeBy, and returns when the scans are done. After a switch
-// of the database that is every SBOM. It does nothing while no database
-// can be scanned with. An unfinished rescan is due at the next database update.
-// A scan that fails schedules its own retry.
+// rescanStale scans stored SBOMs with missing or stale findings when the
+// current build is usable. It returns when the scans are done.
 func (s *Server) rescanStale(ctx context.Context) error {
+	select {
+	case s.rescan <- struct{}{}:
+		defer func() { <-s.rescan }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	build, built := s.vulnDB.current()
-	if build == "" || s.opts.Now().Sub(built) > s.opts.DatabaseMaxAge {
+	if build == "" || s.opts.Now().Sub(built) > s.currentSettings().maxAge {
 		s.vulnDB.setRescanned(build)
 		return nil
 	}
+	// A rescan after a maximum age change may be due for the same build.
+	// Leave it due if listing the SBOMs fails or the rescan is interrupted.
+	s.vulnDB.setRescanned("")
 	sboms, err := s.store.SBOMs()
 	if err != nil {
 		return err
@@ -288,7 +317,8 @@ func (s *Server) rescanStale(ctx context.Context) error {
 func (s *Server) scanEach(ctx context.Context, keys []scanner.ImageKey) error {
 	queue := make(chan scanner.ImageKey)
 	var workers sync.WaitGroup
-	for range min(cap(s.slots), len(keys)) {
+	limit := max(maxScanConcurrency, runtime.NumCPU(), s.currentSettings().concurrency)
+	for range min(limit, len(keys)) {
 		workers.Go(func() {
 			for key := range queue {
 				s.begin()

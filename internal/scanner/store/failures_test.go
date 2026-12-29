@@ -55,6 +55,7 @@ func TestStore_Closed(t *testing.T) {
 		{name: "Builds.List", call: func() error { _, err := builds.List(); return err }},
 		{name: "Builds.Next", call: func() error { _, err := builds.Next(); return err }},
 		{name: "Builds.DiscardNext", call: builds.DiscardNext},
+		{name: "Builds.PrepareSwitch", call: func() error { return builds.PrepareSwitch("v2") }},
 		{name: "Builds.Switch", call: func() error { return builds.Switch("v2") }},
 		{name: "Builds.Remove", call: func() error { return builds.Remove("v0") }},
 		{name: "Builds.RemoveCurrent", call: builds.RemoveCurrent},
@@ -153,6 +154,7 @@ func TestStore_ReadOnly(t *testing.T) {
 		g.Expect(err).ToNot(HaveOccurred())
 		install(t, builds, "v1", "one")
 		download(t, builds, "two")
+		g.Expect(builds.PrepareSwitch("v2")).To(Succeed())
 		readOnly(t, filepath.Join(st.Dir(), DatabaseDir))
 
 		g.Expect(builds.Switch("v2")).To(MatchError(ContainSubstring("failed to rename db/next to db/v2")))
@@ -270,6 +272,7 @@ func TestBuilds_Links(t *testing.T) {
 	download(t, builds, "one")
 	g.Expect(os.Symlink("6/vulnerability.db", filepath.Join(builds.Dir("next"), "latest.db"))).To(Succeed())
 
+	g.Expect(builds.PrepareSwitch("v1")).To(Succeed())
 	g.Expect(builds.Switch("v1")).To(Succeed())
 	g.Expect(os.ReadFile(filepath.Join(builds.Dir("v1"), "latest.db"))).To(Equal([]byte("one")))
 	g.Expect(builds.Size("v1")).To(Equal(int64(len("one") + len("{}"))))

@@ -6,24 +6,33 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	v6 "github.com/anchore/grype/grype/db/v6"
 	"github.com/anchore/grype/grype/db/v6/distribution"
 	. "github.com/onsi/gomega"
+
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
+	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/fake"
 )
 
 // built is the build time of the database in the tests that name one.
@@ -59,18 +68,16 @@ func TestDatabase_Latest(t *testing.T) {
 	p := newPublisher(t)
 	p.publish(built)
 
-	// The setting is the URL that holds v6/latest.json, as the setting
-	// of Grype, or the listing file itself. A query is no part of the
-	// path, and is sent as it is.
-	for _, url := range []string{p.url(), p.url() + "/", p.url() + "/v6/latest.json", p.url() + "?token=abc.json"} {
-		database := mustEngine(Options{Version: "1.2.3", DatabaseURL: url}).Database()
-		build, err := database.Latest(ctx)
+	engine := mustEngine(Options{Version: "1.2.3"})
+	for i, url := range []string{p.url(), p.url() + "/", p.url() + "/v6/latest.json"} {
+		g.Expect(engine.Configure(mirrorConfig(url))).To(Equal(i == 0))
+		build, err := engine.Database().Latest(ctx)
 		g.Expect(err).NotTo(HaveOccurred(), url)
 		g.Expect(build).To(Equal("20261227T013122Z"), url)
 	}
 	g.Expect(p.agents()).To(HaveEach("fluxcd-scanner/1.2.3"))
 	g.Expect(p.asked()).To(Equal([]string{
-		"/v6/latest.json", "/v6/latest.json", "/v6/latest.json", "/v6/latest.json?token=abc.json",
+		"/v6/latest.json", "/v6/latest.json", "/v6/latest.json",
 	}))
 
 	// A newer build takes its place in the listing.
@@ -85,7 +92,6 @@ func TestParseListingURL(t *testing.T) {
 		name    string
 		setting string
 		want    string
-		wantErr string
 	}{
 		{name: "no setting, which is the listing of Anchore", want: "https://grype.anchore.io/databases/v6/latest.json"},
 		{name: "a host", setting: "https://mirror.example.com", want: "https://mirror.example.com/v6/latest.json"},
@@ -93,45 +99,92 @@ func TestParseListingURL(t *testing.T) {
 		{name: "a path", setting: "http://mirror.example.com:8080/grype/", want: "http://mirror.example.com:8080/grype/v6/latest.json"},
 		{name: "the listing file", setting: "https://mirror.example.com/grype/v6/latest.json", want: "https://mirror.example.com/grype/v6/latest.json"},
 		{name: "a listing file of another name", setting: "https://mirror.example.com/newest.json", want: "https://mirror.example.com/newest.json"},
-		{
-			name:    "a path and a query",
-			setting: "https://mirror.example.com/grype?token=abc",
-			want:    "https://mirror.example.com/grype/v6/latest.json?token=abc",
-		},
-		{
-			name:    "a query that ends as a listing file does",
-			setting: "https://mirror.example.com/grype?file=latest.json",
-			want:    "https://mirror.example.com/grype/v6/latest.json?file=latest.json",
-		},
-		{
-			name:    "a listing file with a user, a query and a fragment",
-			setting: "https://flux:hunter2@mirror.example.com/latest.json?token=abc#top",
-			want:    "https://flux:hunter2@mirror.example.com/latest.json?token=abc",
-		},
-		{name: "not a URL", setting: "https://flux:hunter2@mirror.example.com/%zz", wantErr: "the database URL is not valid"},
-		{name: "another scheme", setting: "ftp://flux:hunter2@mirror.example.com/grype", wantErr: "it has to be an http or https URL"},
-		{name: "no scheme", setting: "mirror.example.com/grype", wantErr: "it has to be an http or https URL"},
-		{name: "no host", setting: "https:///grype", wantErr: "it has to be an http or https URL"},
+		{name: "escaped path", setting: "https://mirror.example.com/file%3F%23.json", want: "https://mirror.example.com/file%3F%23.json"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			u, err := parseListingURL(tt.setting)
-			if tt.wantErr != "" {
-				g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)))
-				// The error does not repeat the URL, which has a password.
-				g.Expect(err.Error()).NotTo(ContainSubstring("hunter2"))
-				_, err = NewEngine(Options{DatabaseURL: tt.setting})
-				g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)))
-				return
-			}
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(u.String()).To(Equal(tt.want))
 		})
 	}
 }
 
+func TestEngine_Configure(t *testing.T) {
+	g := NewWithT(t)
+	e := mustEngine(Options{})
+	for _, c := range []scanner.EngineConfig{{}, mirrorConfig(""), mirrorConfig(DefaultDatabaseURL)} {
+		g.Expect(e.Configure(c)).To(BeFalse())
+	}
+	p := newPublisher(t)
+	mirror := httptest.NewTLSServer(p)
+	t.Cleanup(mirror.Close)
+	c := mirrorConfig(mirror.URL)
+	g.Expect(e.Configure(c)).To(BeTrue())
+	c.TLS = &scanner.TLSConfig{CA: caOf(mirror)}
+	g.Expect(e.Configure(c)).To(BeTrue())
+	g.Expect(e.Configure(c)).To(BeFalse())
+	c.Proxy = &scanner.ProxyConfig{Address: "http://proxy.invalid", Username: "flux", Password: "first"}
+	g.Expect(e.Configure(c)).To(BeTrue())
+	c.Proxy.Password = "second"
+	g.Expect(e.Configure(c)).To(BeTrue())
+	c.Proxy = new(*c.Proxy)
+	g.Expect(e.Configure(c)).To(BeFalse())
+	c.Proxy = nil
+	g.Expect(e.Configure(c)).To(BeTrue())
+	c.TLS = nil
+	g.Expect(e.Configure(c)).To(BeTrue())
+	g.Expect(e.Configure(scanner.EngineConfig{})).To(BeTrue())
+	g.Expect(e.Configure(mirrorConfig(""))).To(BeFalse())
+	g.Expect(p.asked()).To(BeEmpty())
+}
+
+func TestEngine_ConfigureRefused(t *testing.T) {
+	const secret = "private-test-material"
+	p := newPublisher(t)
+	build := p.publish(built)
+	e := newTestEngine(p)
+	for name, config := range map[string]scanner.EngineConfig{
+		"Trivy":              {Trivy: &scanner.TrivyConfig{}},
+		"both engines":       {Grype: &scanner.GrypeConfig{}, Trivy: &scanner.TrivyConfig{}},
+		"malformed URL":      mirrorConfig("https://flux:" + secret + "@mirror.invalid:" + secret),
+		"scheme":             mirrorConfig("ftp://mirror.invalid"),
+		"no scheme":          mirrorConfig("mirror.invalid/grype"),
+		"no host":            mirrorConfig("https:///grype"),
+		"port without host":  mirrorConfig("http://:8080"),
+		"port out of range":  mirrorConfig("https://mirror:99999"),
+		"zero port":          mirrorConfig("https://mirror:0"),
+		"user":               mirrorConfig("http://" + secret + "@mirror.invalid"),
+		"password":           mirrorConfig("https://:" + secret + "@mirror.invalid"),
+		"query":              mirrorConfig("https://mirror.invalid/latest.json?token=" + secret),
+		"empty query":        mirrorConfig("https://mirror.invalid?"),
+		"fragment":           mirrorConfig("https://mirror.invalid#" + secret),
+		"empty fragment":     mirrorConfig("https://mirror.invalid#"),
+		"empty TLS":          {TLS: &scanner.TLSConfig{}},
+		"invalid CA":         {TLS: &scanner.TLSConfig{CA: secret}},
+		"missing key":        {TLS: &scanner.TLSConfig{Cert: secret}},
+		"missing cert":       {TLS: &scanner.TLSConfig{Key: secret}},
+		"invalid pair":       {TLS: &scanner.TLSConfig{Cert: secret, Key: secret}},
+		"empty proxy":        {Proxy: &scanner.ProxyConfig{}},
+		"invalid proxy":      {Proxy: &scanner.ProxyConfig{Address: "ftp://flux:" + secret + "@proxy", Password: secret}},
+		"invalid proxy port": {Proxy: &scanner.ProxyConfig{Address: "http://proxy:65536", Password: secret}},
+		"invalid noProxy":    {Proxy: &scanner.ProxyConfig{Address: "http://proxy", Password: secret, NoProxy: "http://" + secret}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			changed, err := e.Configure(config)
+			g.Expect(changed).To(BeFalse())
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(err.Error()).NotTo(ContainSubstring(secret))
+			g.Expect(e.Database().Latest(ctx)).To(Equal(build))
+			g.Expect(e.Configure(mirrorConfig(p.url()))).To(BeFalse())
+		})
+	}
+}
+
 func TestDatabase_LatestFails(t *testing.T) {
+	const privateURL = "https://user:private-password@mirror.invalid/database"
 	tests := []struct {
 		name    string
 		listing string
@@ -140,7 +193,7 @@ func TestDatabase_LatestFails(t *testing.T) {
 		want    string
 	}{
 		{name: "no listing", status: http.StatusNotFound, want: "404 Not Found"},
-		{name: "not JSON", listing: "<html>", want: "failed to read the database listing"},
+		{name: "not JSON", listing: "<html>", want: "invalid character '<'"},
 		{name: "empty document", listing: "{}", want: "the database listing is empty"},
 		{
 			name:    "another schema",
@@ -167,6 +220,11 @@ func TestDatabase_LatestFails(t *testing.T) {
 			change: func(archive *distribution.Archive) { archive.Checksum = "md5:d41d8cd98f00b204e9800998ecf8427e" },
 			want:   "no sha256 checksum",
 		},
+		{
+			name:   "text in place of the checksum",
+			change: func(archive *distribution.Archive) { archive.Checksum = checksumPrefix + privateURL },
+			want:   "no sha256 checksum",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -187,6 +245,7 @@ func TestDatabase_LatestFails(t *testing.T) {
 			database := newTestEngine(p).Database()
 			build, err := database.Latest(ctx)
 			g.Expect(err).To(MatchError(ContainSubstring(tt.want)))
+			g.Expect(err.Error()).NotTo(ContainSubstring("private-password"))
 			g.Expect(build).To(BeEmpty())
 
 			// A listing that names no build downloads none.
@@ -496,22 +555,21 @@ func TestDatabase_CheckNoRecords(t *testing.T) {
 	g.Expect(err).To(MatchError("the database has no data of any provider"))
 }
 
-func TestDatabase_CAFile(t *testing.T) {
+func TestDatabase_TLS(t *testing.T) {
 	g := NewWithT(t)
 	p := newPublisher(t)
 	build := p.publish(built)
-	// The same publisher behind TLS, with a certificate that no system
-	// trusts.
 	tlsServer := httptest.NewTLSServer(p)
 	t.Cleanup(tlsServer.Close)
-	caFile := caFileOf(t, tlsServer)
+	config := mirrorConfig(tlsServer.URL)
+	e := mustEngine(Options{})
+	g.Expect(e.Configure(config)).To(BeTrue())
+	database := e.Database()
+	_, err := database.Latest(ctx)
+	g.Expect(err).To(MatchError(ContainSubstring("x509:")))
 
-	// Without the CA file the server is not trusted.
-	_, err := mustEngine(Options{DatabaseURL: tlsServer.URL}).Database().Latest(ctx)
-	g.Expect(err).To(MatchError(ContainSubstring("certificate")))
-
-	// With it, the listing and the archive are downloaded.
-	database := mustEngine(Options{DatabaseURL: tlsServer.URL, DatabaseCAFile: caFile}).Database()
+	config.TLS = &scanner.TLSConfig{CA: caOf(tlsServer)}
+	g.Expect(e.Configure(config)).To(BeTrue())
 	g.Expect(database.Latest(ctx)).To(Equal(build))
 	dir := emptyDir(t)
 	g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(Succeed())
@@ -520,27 +578,169 @@ func TestDatabase_CAFile(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(checked.Equal(built)).To(BeTrue())
 
-	// A CA file that is missing, and one without a certificate.
-	_, err = mustEngine(Options{DatabaseURL: tlsServer.URL, DatabaseCAFile: caFile + ".missing"}).Database().Latest(ctx)
-	g.Expect(err).To(MatchError(ContainSubstring("failed to read the CA file")))
-	empty := filepath.Join(t.TempDir(), "empty.crt")
-	g.Expect(os.WriteFile(empty, []byte("no certificate"), 0o644)).To(Succeed())
-	_, err = mustEngine(Options{DatabaseURL: tlsServer.URL, DatabaseCAFile: empty}).Database().Latest(ctx)
-	g.Expect(err).To(MatchError(ContainSubstring("has no certificate")))
+	mirror := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !r.TLS.PeerCertificates[0].Equal(tlsServer.Certificate()) {
+			http.Error(w, "wrong certificate", http.StatusUnauthorized)
+			return
+		}
+		p.ServeHTTP(w, r)
+	}))
+	mirror.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert, MinVersion: tls.VersionTLS12}
+	mirror.StartTLS()
+	t.Cleanup(mirror.Close)
+	config.Grype.URL, config.TLS.CA = mirror.URL, caOf(mirror)
+	g.Expect(e.Configure(config)).To(BeTrue())
+	g.Expect(database.Download(ctx, build, emptyDir(t), math.MaxInt64)).NotTo(Succeed())
+
+	key, err := x509.MarshalPKCS8PrivateKey(tlsServer.TLS.Certificates[0].PrivateKey)
+	g.Expect(err).NotTo(HaveOccurred())
+	config.TLS.Cert = caOf(tlsServer)
+	config.TLS.Key = string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))
+	g.Expect(e.Configure(config)).To(BeTrue())
+	g.Expect(e.Configure(config)).To(BeFalse())
+	g.Expect(database.Download(ctx, build, emptyDir(t), math.MaxInt64)).To(Succeed())
+
+	config.TLS.Cert = ""
+	changed, err := e.Configure(config)
+	g.Expect(changed).To(BeFalse())
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).NotTo(ContainSubstring(config.TLS.Key))
+	g.Expect(database.Latest(ctx)).To(Equal(build))
 }
 
-// caFileOf writes the certificate of a TLS test server to a file, as the
-// CA file of an engine, and returns its path.
-func caFileOf(t *testing.T, server *httptest.Server) string {
-	t.Helper()
-	caFile := filepath.Join(t.TempDir(), "ca.crt")
-	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: server.Certificate().Raw,
-	}), 0o644); err != nil {
-		t.Fatal(err)
+func caOf(server *httptest.Server) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
+}
+
+func TestDatabase_Proxy(t *testing.T) {
+	g := NewWithT(t)
+	p := newPublisher(t)
+	build := p.publish(built)
+	const password = "proxy-p@ssword"
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("flux:"+password))
+	var proxied atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied.Add(1)
+		if r.Header.Get("Proxy-Authorization") != auth {
+			w.Header().Set("Proxy-Authenticate", `Basic realm="test"`)
+			http.Error(w, password, http.StatusProxyAuthRequired)
+			return
+		}
+		p.ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+	e := mustEngine(Options{})
+	c := mirrorConfig("http://mirror.invalid")
+	c.Proxy = &scanner.ProxyConfig{Address: proxy.URL, Username: "flux", Password: "wrong-password"}
+	g.Expect(e.Configure(c)).To(BeTrue())
+	err := e.Database().Download(ctx, build, emptyDir(t), math.MaxInt64)
+	g.Expect(err).To(MatchError(ContainSubstring("407")))
+	g.Expect(err.Error()).NotTo(ContainSubstring(c.Proxy.Password))
+	g.Expect(err.Error()).NotTo(ContainSubstring(password))
+	c.Proxy.Password = password
+	g.Expect(e.Configure(c)).To(BeTrue())
+	g.Expect(e.Database().Download(ctx, build, emptyDir(t), math.MaxInt64)).To(Succeed())
+	g.Expect(proxied.Load()).To(Equal(int32(3)))
+
+	c.Proxy.NoProxy = "mirror.invalid"
+	g.Expect(e.Configure(c)).To(BeTrue())
+	p.setIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Proxy-Authorization") != "" {
+			http.Error(w, "unexpected proxy credentials", http.StatusBadRequest)
+			return true
+		}
+		return false
+	})
+	// Loopback always bypasses a proxy. Resolve only the test mirror to
+	// loopback so a successful download proves the noProxy rule matched.
+	transport := e.database.currentSource().client.Transport.(*http.Transport)
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != "mirror.invalid:80" {
+			return nil, fmt.Errorf("unexpected dial to %s", addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, p.server.Listener.Addr().String())
 	}
-	return caFile
+	g.Expect(e.Database().Download(ctx, build, emptyDir(t), math.MaxInt64)).To(Succeed())
+	g.Expect(proxied.Load()).To(Equal(int32(3)))
+}
+
+func TestDatabase_ProxyConnect(t *testing.T) {
+	g := NewWithT(t)
+	p := newPublisher(t)
+	build := p.publish(built)
+	mirror := httptest.NewTLSServer(p)
+	t.Cleanup(mirror.Close)
+	const password = "proxy:p@ssword"
+	proxy := fake.ConnectProxy(t, mirror, "flux", password)
+	c := mirrorConfig("https://mirror.example.com")
+	c.TLS = &scanner.TLSConfig{CA: caOf(mirror)}
+	c.Proxy = &scanner.ProxyConfig{Address: proxy, Username: "flux", Password: "wrong-p@ssword"}
+	e := mustEngine(Options{})
+	g.Expect(e.Configure(c)).To(BeTrue())
+	_, err := e.Database().Latest(ctx)
+	g.Expect(err).To(MatchError(And(ContainSubstring("mirror.example.com"), ContainSubstring("Proxy Authentication Required"))))
+	g.Expect(err.Error()).NotTo(ContainSubstring(c.Proxy.Password))
+	g.Expect(p.asked()).To(BeEmpty())
+	c.Proxy.Password = password
+	g.Expect(e.Configure(c)).To(BeTrue())
+	g.Expect(e.Database().Latest(ctx)).To(Equal(build))
+	g.Expect(e.Database().Download(ctx, build, emptyDir(t), math.MaxInt64)).To(Succeed())
+}
+
+func TestDatabase_ShortResponse(t *testing.T) {
+	g := NewWithT(t)
+	p := newPublisher(t)
+	build := p.publish(built)
+	db := newTestEngine(p).Database()
+	for _, suffix := range []string{".json", ".tar.zst"} {
+		p.setIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.HasSuffix(r.URL.Path, suffix) {
+				return false
+			}
+			w.Header().Set("Content-Length", "10")
+			_, _ = io.WriteString(w, "short")
+			return true
+		})
+		g.Expect(db.Download(ctx, build, emptyDir(t), math.MaxInt64)).To(MatchError(io.ErrUnexpectedEOF))
+	}
+}
+
+func TestDatabase_ConfigureDuringDownload(t *testing.T) {
+	g := NewWithT(t)
+	p := newPublisher(t)
+	build := p.publish(built)
+	other := newPublisher(t)
+	newBuild := other.publish(built.Add(time.Hour))
+	listing := make(chan struct{})
+	resume := make(chan struct{})
+	mirror := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v6/latest.json" {
+			close(listing)
+			select {
+			case <-resume:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		p.ServeHTTP(w, r)
+	}))
+	t.Cleanup(mirror.Close)
+	e := mustEngine(Options{})
+	c := mirrorConfig(mirror.URL)
+	c.TLS = &scanner.TLSConfig{CA: caOf(mirror)}
+	g.Expect(e.Configure(c)).To(BeTrue())
+	downloadCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	dir := emptyDir(t)
+	go func() { done <- e.Database().Download(downloadCtx, build, dir, math.MaxInt64) }()
+	g.Eventually(listing).Should(BeClosed())
+	g.Expect(e.Configure(mirrorConfig(other.url()))).To(BeTrue())
+	g.Expect(e.Database().Latest(ctx)).To(Equal(newBuild))
+	close(resume)
+	g.Eventually(done, 10*time.Second).Should(Receive(BeNil()))
+	g.Expect(p.asked()).To(HaveLen(2))
+	g.Expect(other.asked()).To(HaveLen(1))
 }
 
 // A download writes no more than the room that the volume has for it,
@@ -672,17 +872,24 @@ func TestDatabase_SizeLimits(t *testing.T) {
 }
 
 func TestDatabase_SecretsOfTheURL(t *testing.T) {
-	// The URL of a mirror with a user, a password and a token.
 	const user, password, token = "flux-mirror", "hunter2", "tok3n-of-the-mirror"
-	settingOf := func(p *publisher) string {
-		return strings.Replace(p.url(), "http://", "http://"+user+":"+password+"@", 1) + "/?token=" + token
+	redirectTo := func(t *testing.T, p *publisher) *Database {
+		t.Helper()
+		target := strings.Replace(p.url(), "http://", "http://"+user+":"+password+"@", 1) + "/v6/latest.json?token=" + token
+		mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target, http.StatusFound)
+		}))
+		t.Cleanup(mirror.Close)
+		e := mustEngine(Options{})
+		NewWithT(t).Expect(e.Configure(mirrorConfig(mirror.URL))).To(BeTrue())
+		return e.database
 	}
 
-	t.Run("sends the token for the listing and archive", func(t *testing.T) {
+	t.Run("sends the token of the redirect for the listing and archive", func(t *testing.T) {
 		g := NewWithT(t)
 		p := newPublisher(t)
 		build := p.publish(built)
-		database := mustEngine(Options{Version: "1.2.3", DatabaseURL: settingOf(p)}).database
+		database := redirectTo(t, p)
 		dir := emptyDir(t)
 		g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(Succeed())
 		g.Expect(database.Close(dir)).To(Succeed())
@@ -718,7 +925,22 @@ func TestDatabase_SecretsOfTheURL(t *testing.T) {
 				_, err := database.Latest(ctx)
 				return err
 			},
-			want: "/v6/latest.json: dial tcp",
+			want: "connection refused",
+		},
+		{
+			name: "malformed redirect",
+			prepare: func(p *publisher) {
+				p.setIntercept(func(w http.ResponseWriter, _ *http.Request) bool {
+					w.Header().Set("Location", "http://"+user+":"+password+"@mirror.invalid/%zz?token="+token)
+					w.WriteHeader(http.StatusFound)
+					return true
+				})
+			},
+			call: func(database *Database, _, _ string) error {
+				_, err := database.Latest(ctx)
+				return err
+			},
+			want: "invalid redirect Location header",
 		},
 		{
 			name: "no archive",
@@ -768,7 +990,7 @@ func TestDatabase_SecretsOfTheURL(t *testing.T) {
 			g := NewWithT(t)
 			p := newPublisher(t)
 			build := p.publish(built)
-			database := mustEngine(Options{Version: "1.2.3", DatabaseURL: settingOf(p)}).database
+			database := redirectTo(t, p)
 
 			tt.prepare(p)
 			err := tt.call(database, build, emptyDir(t))
@@ -787,6 +1009,16 @@ func TestDatabase_Redirects(t *testing.T) {
 	g := NewWithT(t)
 	p := newPublisher(t)
 	build := p.publish(built)
+	engine := mustEngine(Options{})
+	database := engine.Database()
+	configure := func(url string, issuer *httptest.Server) {
+		t.Helper()
+		config := mirrorConfig(url)
+		if issuer != nil {
+			config.TLS = &scanner.TLSConfig{CA: caOf(issuer)}
+		}
+		g.Expect(engine.Configure(config)).To(BeTrue())
+	}
 
 	// A mirror that sends every request on to the publisher, to where
 	// the publisher has the listing: the archive is next to the listing
@@ -799,15 +1031,12 @@ func TestDatabase_Redirects(t *testing.T) {
 		http.Redirect(w, r, p.url()+"/v6/latest.json", http.StatusFound)
 	}))
 	t.Cleanup(mirror.Close)
-	database := mustEngine(Options{DatabaseURL: mirror.URL + "/databases/grype.json?token=of-the-mirror"}).database
+	configure(mirror.URL+"/databases/grype.json", nil)
 	g.Expect(database.Latest(ctx)).To(Equal(build))
 	dir := emptyDir(t)
 	g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(Succeed())
 	g.Expect(database.Close(dir)).To(Succeed())
-	// The server that a redirect leads to is not told the URL of the
-	// mirror, which has a token: not in its query and not as a Referer.
 	g.Expect(p.asked()).To(HaveLen(3))
-	g.Expect(p.asked()).NotTo(ContainElement(ContainSubstring("token")))
 	p.mu.Lock()
 	g.Expect(p.referers).To(BeEmpty())
 	p.mu.Unlock()
@@ -821,8 +1050,7 @@ func TestDatabase_Redirects(t *testing.T) {
 		p.ServeHTTP(w, r)
 	}))
 	t.Cleanup(tlsServer.Close)
-	caFile := caFileOf(t, tlsServer)
-	database = mustEngine(Options{DatabaseURL: tlsServer.URL + "/moved/latest.json", DatabaseCAFile: caFile}).database
+	configure(tlsServer.URL+"/moved/latest.json", tlsServer)
 	dir = emptyDir(t)
 	g.Expect(database.Download(ctx, build, dir, math.MaxInt64)).To(Succeed())
 	g.Expect(database.Close(dir)).To(Succeed())
@@ -838,7 +1066,7 @@ func TestDatabase_Redirects(t *testing.T) {
 			p.ServeHTTP(w, r)
 		}))
 		t.Cleanup(leaving.Close)
-		database = mustEngine(Options{DatabaseURL: leaving.URL, DatabaseCAFile: caFileOf(t, leaving)}).database
+		configure(leaving.URL, leaving)
 		dir = emptyDir(t)
 		err := database.Download(ctx, build, dir, math.MaxInt64)
 		g.Expect(err).To(MatchError(ContainSubstring("refused the redirect from HTTPS to "+p.url()+"/v6/")), redirected)
@@ -857,7 +1085,7 @@ func TestDatabase_Redirects(t *testing.T) {
 	}))
 	t.Cleanup(plain.Close)
 	before := len(p.asked())
-	database = mustEngine(Options{DatabaseURL: plain.URL + "/v6/latest.json", DatabaseCAFile: caFileOf(t, secure)}).database
+	configure(plain.URL+"/v6/latest.json", secure)
 	_, err := database.Latest(ctx)
 	g.Expect(err).To(MatchError(ContainSubstring("refused the redirect from HTTPS to " + p.url() + "/v6/latest.json")))
 	g.Expect(p.asked()).To(HaveLen(before))
@@ -867,7 +1095,7 @@ func TestDatabase_Redirects(t *testing.T) {
 		http.Redirect(w, r, p.url()+r.URL.Path, http.StatusFound)
 	}))
 	t.Cleanup(forward.Close)
-	database = mustEngine(Options{DatabaseURL: forward.URL + "/v6/latest.json"}).database
+	configure(forward.URL+"/v6/latest.json", nil)
 	g.Expect(database.Latest(ctx)).To(Equal(build))
 }
 

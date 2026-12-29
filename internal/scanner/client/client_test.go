@@ -76,6 +76,16 @@ func TestClient_Scanner(t *testing.T) {
 	g.Expect(status.Ready).To(BeTrue())
 	g.Expect(status.JavaIndex.Build).To(Equal(fake.DefaultJavaIndexBuild))
 
+	settings := fake.DefaultConfig()
+	settings.Digest = "updated"
+	settings.DatabaseProxy = &scanner.ProxyConfig{Address: "http://proxy.example", Password: "test password"}
+	g.Expect(s.Client.PutConfig(ctx, settings)).To(Succeed())
+	g.Expect(s.Engine.Config().Proxy).To(Equal(settings.DatabaseProxy))
+	status, err = s.Client.Status(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(status.Configured).To(BeTrue())
+	g.Expect(status.ConfigDigest).To(Equal("updated"))
+
 	_, err = s.Client.Findings(ctx, key)
 	g.Expect(client.Reason(err)).To(Equal(scanner.ReasonSBOMNotFound))
 	var apiErr *client.Error
@@ -113,6 +123,26 @@ func TestClient_Scanner(t *testing.T) {
 	g.Expect(result.Findings).To(HaveLen(3))
 	_, err = c.Status(ctx)
 	g.Expect(err).ToNot(HaveOccurred())
+}
+
+func TestClient_PutConfigErrors(t *testing.T) {
+	const secret = "text from a Secret"
+	g := NewWithT(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"reason":"InvalidConfig","message":"invalid CA certificate"}`)
+	}))
+	t.Cleanup(srv.Close)
+	c, err := client.New(srv.URL, nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	config := scanner.Config{DatabaseTLS: &scanner.TLSConfig{Key: secret}}
+	err = c.PutConfig(ctx, config)
+	g.Expect(client.Reason(err)).To(Equal(scanner.ReasonInvalidConfig))
+	g.Expect(err).To(MatchError(ContainSubstring("invalid CA certificate")))
+	srv.Close()
+	err = c.PutConfig(ctx, config)
+	g.Expect(err).To(MatchError(ContainSubstring("connection refused")))
+	g.Expect(err.Error()).NotTo(ContainSubstring(secret))
 }
 
 // onlyReader hides every method of a reader but Read, so that the HTTP

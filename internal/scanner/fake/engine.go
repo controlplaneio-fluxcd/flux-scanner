@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -206,6 +207,8 @@ type Engine struct {
 	// mu guards the fields below.
 	mu         sync.Mutex
 	info       scanner.EngineInfo
+	config     scanner.EngineConfig
+	configErr  error
 	createSBOM func(ctx context.Context, req scanner.SBOMRequest) error
 	scan       func(ctx context.Context, sbomPath, databaseDir string) error
 
@@ -236,6 +239,37 @@ func (e *Engine) Info() scanner.EngineInfo {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.info
+}
+
+// Configure validates the transport and records the database settings in memory.
+func (e *Engine) Configure(c scanner.EngineConfig) (bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.configErr != nil {
+		return false, e.configErr
+	}
+	if reflect.DeepEqual(e.config, c) {
+		return false, nil
+	}
+	if _, err := scanner.NewTransport(c.TLS, c.Proxy); err != nil {
+		return false, err
+	}
+	e.config = c
+	return true, nil
+}
+
+// Config returns the last applied engine settings. Treat them as read-only.
+func (e *Engine) Config() scanner.EngineConfig {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.config
+}
+
+// FailConfigure makes Configure refuse settings until the error is cleared.
+func (e *Engine) FailConfigure(err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.configErr = err
 }
 
 // SetInfo changes what the engine says it is. A scanner reads it when it

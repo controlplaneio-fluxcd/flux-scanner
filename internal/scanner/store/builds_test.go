@@ -29,6 +29,7 @@ func download(t *testing.T, b *Builds, content string) {
 func install(t *testing.T, b *Builds, build, content string) {
 	t.Helper()
 	download(t, b, content)
+	NewWithT(t).Expect(b.PrepareSwitch(build)).To(Succeed())
 	NewWithT(t).Expect(b.Switch(build)).To(Succeed())
 }
 
@@ -126,6 +127,7 @@ func TestBuilds(t *testing.T) {
 		g.Expect(os.RemoveAll(dir)).To(Succeed())
 		g.Expect(os.Mkdir(dir, 0o700)).To(Succeed())
 		g.Expect(os.WriteFile(filepath.Join(dir, "trivy.db"), []byte("bolt"), 0o600)).To(Succeed())
+		g.Expect(b.PrepareSwitch("sha256-0b1c")).To(Succeed())
 		g.Expect(b.Switch("sha256-0b1c")).To(Succeed())
 
 		_, dir, err = b.Current()
@@ -139,9 +141,26 @@ func TestBuilds(t *testing.T) {
 		b, err := st.Builds(DatabaseDir)
 		g.Expect(err).ToNot(HaveOccurred())
 
-		g.Expect(b.Switch("b1")).ToNot(Succeed())
+		g.Expect(b.PrepareSwitch("b1")).ToNot(Succeed())
 		_, _, err = b.Current()
 		g.Expect(err).To(MatchError(ErrNotFound))
+	})
+
+	t.Run("only preparation needs to read the downloaded tree", func(t *testing.T) {
+		if os.Getuid() == 0 {
+			t.Skip("the root user reads a file without permissions")
+		}
+		g := NewWithT(t)
+		b, err := openStore(t).Builds(DatabaseDir)
+		g.Expect(err).NotTo(HaveOccurred())
+		download(t, b, "one")
+		file := filepath.Join(b.Dir("next"), "6", "vulnerability.db")
+		g.Expect(os.Chmod(file, 0)).To(Succeed())
+		g.Expect(b.PrepareSwitch("b1")).To(MatchError(fs.ErrPermission))
+		g.Expect(os.Chmod(file, 0o600)).To(Succeed())
+		g.Expect(b.PrepareSwitch("b1")).To(Succeed())
+		g.Expect(os.Chmod(file, 0)).To(Succeed())
+		g.Expect(b.Switch("b1")).To(Succeed())
 	})
 
 	t.Run("a switch to the build in use is refused", func(t *testing.T) {
@@ -152,7 +171,7 @@ func TestBuilds(t *testing.T) {
 		install(t, b, "b1", "first")
 
 		download(t, b, "again")
-		g.Expect(b.Switch("b1")).To(MatchError(ContainSubstring("is in use already")))
+		g.Expect(b.PrepareSwitch("b1")).To(MatchError(ContainSubstring("is in use already")))
 		_, dir, err := b.Current()
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(os.ReadFile(filepath.Join(dir, "6", "vulnerability.db"))).To(Equal([]byte("first")))
@@ -228,6 +247,7 @@ func TestBuilds_CleanUpAtStart(t *testing.T) {
 				dir, err := b.Next()
 				g.Expect(err).ToNot(HaveOccurred())
 				g.Expect(os.WriteFile(filepath.Join(dir, "vulnerability.db"), []byte("new"), 0o644)).To(Succeed())
+				g.Expect(b.PrepareSwitch("b2")).To(Succeed())
 				g.Expect(b.Switch("b2")).To(Succeed())
 			},
 			wantBuild: "b2",

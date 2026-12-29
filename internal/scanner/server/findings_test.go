@@ -398,10 +398,9 @@ func TestServer_OldRevisionLeftByKill(t *testing.T) {
 // of an engine that does not watch its context.
 func TestServer_ScanTimeout(t *testing.T) {
 	g := NewWithT(t)
-	s := fake.Start(t, fake.WithServerOptions(func(o *server.Options) {
-		o.ScanConcurrency = 1
-		o.ScanTimeout = 20 * time.Millisecond
-	}))
+	s := fake.Start(t,
+		fake.WithConfig(func(c *scanner.Config) { c.ScanConcurrency = 1 }),
+		fake.WithServerOptions(func(o *server.Options) { o.ScanTimeout = 20 * time.Millisecond }))
 	// An engine that works until its context ends.
 	var hang atomic.Bool
 	hang.Store(true)

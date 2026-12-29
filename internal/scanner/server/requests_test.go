@@ -351,6 +351,7 @@ func TestServer_Run_StopsTheScansAtOnce(t *testing.T) {
 	defer api.Close()
 	c, err := client.New(api.URL, nil)
 	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(c.PutConfig(ctx, fake.DefaultConfig())).To(Succeed())
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

@@ -29,22 +29,9 @@ type Options struct {
 	// Version is the version of this program. It is what the program
 	// calls itself to the publisher of the database and in an SBOM.
 	Version string
-
-	// DatabaseURL is the URL of the listing of the database builds, as
-	// Grype takes it: the URL of a latest.json file, or the URL that
-	// holds v6/latest.json. Empty means the listing of Anchore. It can
-	// hold a user and a password, and a query, which no error shows.
-	DatabaseURL string
-
-	// DatabaseCAFile is the path of a file with the CA certificates, in
-	// PEM, that the server of the listing is verified with. Empty means
-	// the certificates of the system.
-	DatabaseCAFile string
 }
 
-// Engine is the Grype engine: Syft makes the SBOMs and Grype scans them,
-// both linked in as libraries. It implements scanner.Engine. Grype has no
-// index of Java archives, so it does not implement scanner.JavaIndexer.
+// Engine makes SBOMs with Syft and scans them with Grype.
 type Engine struct {
 	info     scanner.EngineInfo
 	version  string
@@ -52,16 +39,12 @@ type Engine struct {
 }
 
 var _ scanner.Engine = (*Engine)(nil)
+var _ scanner.Configurable = (*Engine)(nil)
 
-// NewEngine returns the Grype engine. It reads nothing and opens nothing:
-// a database is opened by the first call that names its directory. It
-// fails when the database URL of the options is not an http or https URL.
+// NewEngine returns a Grype engine with the default source, without opening
+// a database or contacting the publisher.
 func NewEngine(opts Options) (*Engine, error) {
-	database, err := newDatabase(opts)
-	if err != nil {
-		return nil, err
-	}
-	return &Engine{
+	e := &Engine{
 		info: scanner.EngineInfo{
 			Name:           engineName,
 			Version:        grypeVersion(),
@@ -69,9 +52,17 @@ func NewEngine(opts Options) (*Engine, error) {
 			ScanRevision:   scanRevision,
 			KnownExploited: true,
 		},
-		version:  opts.Version,
-		database: database,
-	}, nil
+		version: opts.Version,
+		database: &Database{
+			maxArchiveSize:  maxArchiveSize,
+			maxUnpackedSize: maxUnpackedSize,
+			open:            make(map[string]*openBuild),
+		},
+	}
+	if _, err := e.Configure(scanner.EngineConfig{}); err != nil {
+		return nil, err
+	}
+	return e, nil
 }
 
 // Info says what the engine is: grype, at the version of the Grype

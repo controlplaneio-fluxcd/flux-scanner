@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"runtime"
 	"sync"
 	"time"
 
@@ -91,18 +90,6 @@ type Options struct {
 	// in bytes. Zero means DefaultMaxSBOMSize.
 	MaxSBOMSize int64
 
-	// Retention is the time an SBOM is kept after the last list of
-	// images in use that named it. Zero means DefaultRetention.
-	Retention time.Duration
-
-	// DatabaseCheckInterval is the wait after a successful database update.
-	// Retries wait no longer than this. Zero means DefaultDatabaseCheckInterval.
-	DatabaseCheckInterval time.Duration
-
-	// DatabaseMaxAge is the age of the vulnerability database past which
-	// nothing is scanned with it. Zero means DefaultDatabaseMaxAge.
-	DatabaseMaxAge time.Duration
-
 	// DatabaseDownloadTimeout is the time the engine has to get a build
 	// ready: to download it, and the same time again to check it, at an
 	// update and at start. A check reads the whole build, which on a
@@ -111,10 +98,6 @@ type Options struct {
 	// returns fails the update. Zero means
 	// DefaultDatabaseDownloadTimeout.
 	DatabaseDownloadTimeout time.Duration
-
-	// ScanConcurrency is the number of scans that run at once.
-	// Zero means the number of CPUs of the container.
-	ScanConcurrency int
 
 	// ScanTimeout is the time the engine has to scan one SBOM. Past it
 	// the context of the scan is cancelled, and the error that the
@@ -153,16 +136,32 @@ type Server struct {
 	// updateMu is held by the one round of database updates that runs.
 	updateMu sync.Mutex
 
+	// rescan serializes rescans after a switch and after a maximum age change.
+	rescan chan struct{}
+
+	// configMu serializes Configure with committing a downloaded build and
+	// registering its update for cancellation. Downloads do not hold it.
+	configMu     sync.Mutex
+	cancelUpdate context.CancelFunc
+	proxySecrets []string
+	clearRefused bool
+	clearChecks  bool
+
+	configured chan struct{}
+	checkNow   chan struct{}
+
 	// ctx is done when the server is closed. Scans that an upload
 	// started run under it, since they outlive their request.
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	// slots bounds the scans that run at once.
-	slots chan struct{}
-
 	// mu guards the fields below.
 	mu sync.Mutex
+
+	settings        settings
+	running         int
+	slotChanged     chan struct{}
+	intervalChanged chan struct{}
 
 	// locks holds the lock of each image that a scan waits for or runs
 	// on. It serialises the scans of one image, so that an image is
@@ -232,20 +231,8 @@ func New(opts Options) (*Server, error) {
 	if opts.MaxSBOMSize == 0 {
 		opts.MaxSBOMSize = DefaultMaxSBOMSize
 	}
-	if opts.Retention == 0 {
-		opts.Retention = DefaultRetention
-	}
-	if opts.DatabaseCheckInterval == 0 {
-		opts.DatabaseCheckInterval = DefaultDatabaseCheckInterval
-	}
-	if opts.DatabaseMaxAge == 0 {
-		opts.DatabaseMaxAge = DefaultDatabaseMaxAge
-	}
 	if opts.DatabaseDownloadTimeout == 0 {
 		opts.DatabaseDownloadTimeout = DefaultDatabaseDownloadTimeout
-	}
-	if opts.ScanConcurrency == 0 {
-		opts.ScanConcurrency = runtime.GOMAXPROCS(0)
 	}
 	if opts.ScanTimeout == 0 {
 		opts.ScanTimeout = DefaultScanTimeout
@@ -259,26 +246,29 @@ func New(opts Options) (*Server, error) {
 	if opts.VolumeUsage == nil {
 		opts.VolumeUsage = opts.Store.Usage
 	}
-	if opts.MaxUploadSize < 0 || opts.MaxSBOMSize < 0 || opts.Retention < 0 || opts.DatabaseCheckInterval < 0 ||
-		opts.DatabaseMaxAge < 0 || opts.DatabaseDownloadTimeout < 0 || opts.ScanConcurrency < 0 || opts.ScanTimeout < 0 {
-		return nil, errors.New("a limit, a duration or the scan concurrency is negative")
+	if opts.MaxUploadSize < 0 || opts.MaxSBOMSize < 0 || opts.DatabaseDownloadTimeout < 0 || opts.ScanTimeout < 0 {
+		return nil, errors.New("a limit or a duration is negative")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		opts:     opts,
-		engine:   opts.Engine,
-		info:     info,
-		store:    opts.Store,
-		log:      opts.Logger,
-		ctx:      ctx,
-		cancel:   cancel,
-		slots:    make(chan struct{}, opts.ScanConcurrency),
-		locks:    make(map[scanner.ImageKey]*imageLock),
-		queued:   make(map[scanner.ImageKey]bool),
-		idle:     make(chan struct{}),
-		failures: make(map[scanner.ImageKey]*scanFailure),
-		uploads:  make(map[scanner.ImageKey]uint64),
+		opts:            opts,
+		engine:          opts.Engine,
+		info:            info,
+		store:           opts.Store,
+		log:             opts.Logger,
+		ctx:             ctx,
+		cancel:          cancel,
+		configured:      make(chan struct{}),
+		checkNow:        make(chan struct{}, 1),
+		rescan:          make(chan struct{}, 1),
+		slotChanged:     make(chan struct{}),
+		intervalChanged: make(chan struct{}),
+		locks:           make(map[scanner.ImageKey]*imageLock),
+		queued:          make(map[scanner.ImageKey]bool),
+		idle:            make(chan struct{}),
+		failures:        make(map[scanner.ImageKey]*scanFailure),
+		uploads:         make(map[scanner.ImageKey]uint64),
 		ticks: func(d time.Duration) (<-chan time.Time, func()) {
 			timer := time.NewTimer(d)
 			return timer.C, func() { timer.Stop() }
@@ -288,18 +278,9 @@ func New(opts Options) (*Server, error) {
 		uploadFile:      func(file io.Writer) io.Writer { return file },
 	}
 
-	var err error
-	s.vulnDB, err = newDatabase("vulnerability database", store.DatabaseDir, opts.Engine.Database(), opts.Store)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
+	s.vulnDB = newDatabase("vulnerability database", store.DatabaseDir, opts.Engine.Database)
 	if indexer, ok := opts.Engine.(scanner.JavaIndexer); ok {
-		s.javaIndex, err = newDatabase("Java index", store.JavaIndexDir, indexer.JavaIndex(), opts.Store)
-		if err != nil {
-			cancel()
-			return nil, err
-		}
+		s.javaIndex = newDatabase("Java index", store.JavaIndexDir, indexer.JavaIndex)
 	}
 
 	s.mux = http.NewServeMux()
@@ -313,13 +294,18 @@ func (s *Server) Handler() http.Handler {
 	return s.timed(s.mux)
 }
 
-// Start opens the databases that are on the volume, removes the findings
-// that have no SBOM, and scans every stored SBOM whose findings are
-// missing or name a different database build, engine version, SBOM
-// revision or scan revision. That is what a kill, a restart during
-// a rescan and an upgrade of the engine leave to do. It returns when
-// those scans are done.
+// Start waits for settings, opens the stored databases, removes findings
+// without an SBOM and scans the SBOMs with missing or stale findings.
 func (s *Server) Start(ctx context.Context) error {
+	select {
+	case <-s.configured:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.ctx.Done():
+		return s.ctx.Err()
+	}
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
 	var errs []error
 	for _, d := range s.databases() {
 		errs = append(errs, s.open(ctx, d))
@@ -331,10 +317,8 @@ func (s *Server) Start(ctx context.Context) error {
 	return errors.Join(append(errs, err, s.rescanStale(ctx))...)
 }
 
-// Run starts the server and keeps its databases up to date: it checks for
-// newer builds at once, then waits a check interval after success or retries
-// with exponential backoff after failure. It returns when ctx is done,
-// after stopping the scan retries and waiting for the scans that were running.
+// Run waits for settings, scans stored SBOMs and keeps the databases up
+// to date until ctx ends.
 func (s *Server) Run(ctx context.Context) error {
 	defer s.Close()
 	// The scans of the uploads stop with ctx and not after this function
@@ -345,26 +329,48 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	var retry time.Duration
-	for {
+	for ctx.Err() == nil && s.ctx.Err() == nil {
+		select {
+		case <-s.checkNow:
+		default:
+		}
 		err := s.UpdateDatabases(ctx)
 		if ctx.Err() != nil {
 			return nil
 		}
-		wait := s.opts.DatabaseCheckInterval
-		if err != nil {
+		if err != nil && !errors.Is(err, errSourceChanged) {
 			s.log.Error("failed to update the databases", "error", err)
 			retry = nextRetry(retry)
-			wait = min(wait, retry)
 		} else {
 			retry = 0
 		}
-		tick, stop := s.ticks(wait)
+		s.waitForUpdate(ctx, retry)
+	}
+	return nil
+}
+
+// waitForUpdate waits from the end of the last check, also when its interval changes.
+func (s *Server) waitForUpdate(ctx context.Context, retry time.Duration) {
+	finished := s.opts.Now()
+	for {
+		s.mu.Lock()
+		wait, changed := s.settings.interval, s.intervalChanged
+		s.mu.Unlock()
+		if retry > 0 {
+			wait = min(wait, retry)
+		}
+		tick, stop := s.ticks(wait - s.opts.Now().Sub(finished))
 		select {
 		case <-ctx.Done():
-			stop()
-			return nil
+		case <-s.ctx.Done():
+		case <-s.checkNow:
 		case <-tick:
+		case <-changed:
+			stop()
+			continue
 		}
+		stop()
+		return
 	}
 }
 

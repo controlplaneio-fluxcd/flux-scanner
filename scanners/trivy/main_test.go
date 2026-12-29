@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -115,36 +116,24 @@ func TestRun(t *testing.T) {
 			stderr: `serve takes flags only, and got ["now"]`,
 		},
 		{
-			// A URL is no repository, and it can hold a password.
-			name: "serve with a repository that is none",
-			args: []string{"serve", "--database-repository", "registry.example.com/trivy-db:2",
-				"--database-repository", "https://scanner:s3cr3t-token@registry.example.com/trivy-db:2"},
+			name:      "serve with the removed database repository flag",
+			args:      []string{"serve", "--database-repository", "https://scanner:s3cr3t-token@registry.example.com/trivy-db:2"},
 			code:      int(scanner.ExitUsage),
-			stderr:    "--database-repository: value 2 is not a repository reference, such as registry.example.com/trivy-db:2\n",
+			stderr:    "unknown flag: --database-repository",
 			stderrNot: "s3cr3t-token",
 		},
 		{
-			name: "serve with a repository of the Java index that is none",
-			args: []string{"serve", "--java-database-repository",
-				"registry.example.com/trivy-java-db:1,https://registry.example.com/trivy-java-db?token=s3cr3t-token"},
+			name:      "serve with the removed Java database repository flag",
+			args:      []string{"serve", "--java-database-repository", "https://registry.example.com/trivy-java-db?token=s3cr3t-token"},
 			code:      int(scanner.ExitUsage),
-			stderr:    "--java-database-repository: value 2 is not a repository reference",
+			stderr:    "unknown flag: --java-database-repository",
 			stderrNot: "s3cr3t-token",
 		},
 		{
-			name: "serve with several repositories",
-			args: []string{"serve", "--data-dir", testBinary,
-				"--database-repository", "registry.example.com/a/trivy-db:2,registry.example.com/b/trivy-db:2",
-				"--database-repository", "registry.example.com/c/trivy-db:2",
-				"--java-database-repository", "registry.example.com/trivy-java-db:1"},
+			name:   "serve with an unusable data directory",
+			args:   []string{"serve", "--data-dir", testBinary},
 			code:   exitFailure,
 			stderr: "scanner failed",
-		},
-		{
-			name:   "serve help",
-			args:   []string{"serve", "--help"},
-			code:   int(scanner.ExitOK),
-			stderr: "successful check for newer databases. Failed updates are retried sooner.",
 		},
 		{
 			name:   "scan without an SBOM",
@@ -208,6 +197,14 @@ func TestRun(t *testing.T) {
 			g.Expect(stdout.String()).To(BeEmpty())
 		})
 	}
+}
+
+func TestRun_ServeHelp(t *testing.T) {
+	g := NewWithT(t)
+	var stdout, stderr bytes.Buffer
+	g.Expect(run(ctx, []string{commandServe, "--help"}, &stdout, &stderr)).To(Equal(int(scanner.ExitOK)))
+	flags := regexp.MustCompile(`--[\w-]+`).FindAllString(stderr.String(), -1)
+	g.Expect(flags).To(ConsistOf("--listen-addr", "--data-dir", "--log-level"))
 }
 
 func TestRun_Health(t *testing.T) {

@@ -59,12 +59,8 @@ func startScanner(t *testing.T) *testScanner {
 		database:  publishDatabase(t, registry, "trivy-db:2", now.Add(-time.Hour)),
 		javaIndex: publishJavaIndex(t, registry, now.Add(-2*time.Hour)),
 	}
-	s.engine = newEngine(t, Options{
-		DatabaseRepositories:  []string{registry.host + "/trivy-db:2"},
-		JavaIndexRepositories: []string{registry.host + "/" + javaIndexRepository},
-		Now:                   at(now),
-	})
-	srv, st := fake.StartServer(t, t.TempDir(), s.engine, at(now))
+	s.engine = newEngine(t, Options{Now: at(now)})
+	srv, st := fake.StartServer(t, t.TempDir(), s.engine, at(now), registryConfig(registry.host))
 	s.server = srv
 	httpServer := httptest.NewServer(s.server.Handler())
 	t.Cleanup(func() {
@@ -247,8 +243,15 @@ func TestSBOMCommand(t *testing.T) {
 	g.Expect(result.Findings).To(ConsistOf(javaFindings()))
 }
 
-// The serve command with a data directory and a registry: it downloads
-// the databases and answers on its address until it is told to end.
+// registryConfig points both databases at a registry of the test.
+func registryConfig(host string) scanner.Config {
+	config := fake.DefaultConfig()
+	config.Digest = "test-registry"
+	config.Trivy = testRepositories(host)
+	return config
+}
+
+// TestServeCommand starts the program and gives it both mirrors over the API.
 func TestServeCommand(t *testing.T) {
 	g := NewWithT(t)
 	registry := newRegistry(t)
@@ -259,8 +262,6 @@ func TestServeCommand(t *testing.T) {
 	command := exec.Command(testBinary, "serve",
 		"--listen-addr", "127.0.0.1:0",
 		"--data-dir", dataDir,
-		"--database-repository", registry.host+"/trivy-db:2",
-		"--java-database-repository", registry.host+"/"+javaIndexRepository,
 		"--log-level", "debug",
 	)
 	logs := &lineWriter{lines: make(chan []byte, 1024)}
@@ -293,6 +294,11 @@ func TestServeCommand(t *testing.T) {
 	}).WithTimeout(time.Minute).WithPolling(10 * time.Millisecond).ShouldNot(BeEmpty())
 	api, err := client.New("http://"+address, nil)
 	g.Expect(err).ToNot(HaveOccurred())
+	status, err := api.Status(ctx)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(status.Configured).To(BeFalse())
+	g.Expect(status.Ready).To(BeFalse())
+	g.Expect(api.PutConfig(ctx, registryConfig(registry.host))).To(Succeed())
 	g.Eventually(func() (bool, error) {
 		status, err := api.Status(ctx)
 		if err != nil {
@@ -300,7 +306,7 @@ func TestServeCommand(t *testing.T) {
 		}
 		return status.Ready, nil
 	}).WithTimeout(time.Minute).WithPolling(10 * time.Millisecond).Should(BeTrue())
-	status, err := api.Status(ctx)
+	status, err = api.Status(ctx)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(status.Engine).To(Equal("trivy"))
 	g.Expect(status.Database.Build).To(Equal(build))

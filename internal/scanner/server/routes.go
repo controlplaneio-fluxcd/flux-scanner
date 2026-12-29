@@ -21,11 +21,24 @@ import (
 
 // routes registers the routes of the API.
 func (s *Server) routes() {
-	s.mux.HandleFunc("PUT /v1/sboms/{digest}/{os}/{arch}", s.putSBOM)
-	s.mux.HandleFunc("GET /v1/findings/{digest}/{os}/{arch}", s.getFindings)
-	s.mux.HandleFunc("PUT /v1/images", s.putImages)
+	s.mux.HandleFunc("PUT /v1/config", s.putConfig)
+	s.mux.HandleFunc("PUT /v1/sboms/{digest}/{os}/{arch}", s.whenConfigured(s.putSBOM))
+	s.mux.HandleFunc("GET /v1/findings/{digest}/{os}/{arch}", s.whenConfigured(s.getFindings))
+	s.mux.HandleFunc("PUT /v1/images", s.whenConfigured(s.putImages))
 	s.mux.HandleFunc("GET /v1/status", s.getStatus)
-	s.mux.HandleFunc("POST /v1/java/lookups", s.postJavaLookups)
+	s.mux.HandleFunc("POST /v1/java/lookups", s.whenConfigured(s.postJavaLookups))
+}
+
+// whenConfigured keeps requests off the volume until the controller sends settings.
+func (s *Server) whenConfigured(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-s.configured:
+			next(w, r)
+		default:
+			s.writeError(w, http.StatusServiceUnavailable, scanner.ReasonDatabaseNotReady, "the scanner is not configured")
+		}
+	}
 }
 
 // timed gives every request the time it can take: the time to send it,
@@ -278,7 +291,7 @@ func (s *Server) getFindings(w http.ResponseWriter, r *http.Request) {
 	// or its findings file is damaged. Either way a scan is due, and
 	// one is started unless one runs.
 	message := "the SBOM is stored and its scan has not finished"
-	status := s.vulnDB.status(s.opts.Now(), s.opts.DatabaseMaxAge)
+	status := s.vulnDB.status(s.opts.Now(), s.currentSettings().maxAge)
 	switch {
 	case !status.Downloaded:
 		message = "the SBOM is stored and is scanned once the vulnerability database is downloaded"
@@ -316,7 +329,7 @@ func (s *Server) putImages(w http.ResponseWriter, r *http.Request) {
 		s.writeStorageError(w, err)
 		return
 	}
-	removed, err := s.store.RemoveUnused(now.Add(-s.opts.Retention))
+	removed, err := s.store.RemoveUnused(now.Add(-s.currentSettings().retention))
 	if err != nil {
 		s.writeStorageError(w, err)
 		return
@@ -349,27 +362,38 @@ func (s *Server) readJSON(w http.ResponseWriter, r *http.Request, limit int64, v
 			fmt.Sprintf("the body is over the limit of %d bytes", limit))
 		return false
 	}
-	s.writeError(w, http.StatusBadRequest, scanner.ReasonInvalidRequest, "the body cannot be read: "+err.Error())
+	message := "the body cannot be read"
+	if _, sensitive := v.(*scanner.Config); !sensitive {
+		message += ": " + err.Error()
+	}
+	s.writeError(w, http.StatusBadRequest, scanner.ReasonInvalidRequest, message)
 	return false
 }
 
 // getStatus returns the engine's current revisions and the state of the scanner.
 func (s *Server) getStatus(w http.ResponseWriter, _ *http.Request) {
+	config := s.currentSettings()
 	status := scanner.Status{
 		Engine:         s.info.Name,
 		EngineVersion:  s.info.Version,
 		SBOMRevision:   s.info.SBOMRevision,
 		ScanRevision:   s.info.ScanRevision,
 		KnownExploited: s.info.KnownExploited,
-		Database:       s.vulnDB.status(s.opts.Now(), s.opts.DatabaseMaxAge),
+		Configured:     config.digest != "",
+		ConfigDigest:   config.digest,
+		Database:       s.vulnDB.status(s.opts.Now(), config.maxAge),
 	}
-	status.Ready = status.Database.Downloaded && !status.Database.TooOld
+	status.Ready = status.Configured && status.Database.Downloaded && !status.Database.TooOld
 	if s.javaIndex != nil {
 		index := s.javaIndex.status(s.opts.Now(), 0)
 		status.JavaIndex = &index
 		status.Ready = status.Ready && index.Downloaded
 	}
 
+	if !status.Configured {
+		s.writeJSON(w, http.StatusOK, status)
+		return
+	}
 	full, usage, err := s.volumeFull()
 	if err != nil {
 		s.writeStorageError(w, err)

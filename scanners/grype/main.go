@@ -10,11 +10,9 @@
 //	flux-scanner-grype sbom     the command of an SBOM Job
 //	flux-scanner-grype health   the command of the probes of the scanner container
 //
-// The first two are the shared code of internal/scanner with the Grype
-// engine: the server package documents the API that serve offers, and the
-// sbomcmd package the flags of sbom. health is the Health function of the
-// client package, which needs no engine: it asks the scanner for its
-// status and exits with 0 when the scanner answers.
+// The serve command takes its database settings over the scanner API
+// (PUT /v1/config). The server package documents that API and the sbomcmd
+// package documents the flags of an SBOM Job.
 package main
 
 import (
@@ -47,6 +45,7 @@ const usage = `Usage:
   flux-scanner-grype sbom [flags]     Make the SBOM of one image for one platform and upload it.
   flux-scanner-grype health [flags]   Exit with 0 when the scanner answers on its address.
 
+The controller sends database settings to serve over the scanner API.
 Run serve --help or health --help to list the flags of the command. The flags
 of sbom are the ones of an SBOM Job, which the controller sets: the sbomcmd
 package documents them.
@@ -66,7 +65,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "serve":
-		return serve(ctx, args[1:], stderr)
+		return serve(ctx, args[1:], stderr, NewEngine)
 	case "sbom":
 		engine, err := NewEngine(Options{Version: VERSION})
 		if err != nil {
@@ -86,21 +85,13 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 }
 
-// serve configures Grype and runs the scanner with the parsed flags.
-func serve(ctx context.Context, args []string, stderr io.Writer) int {
+// serve runs the scanner API on the configured address and volume.
+func serve(ctx context.Context, args []string, stderr io.Writer, newEngine func(Options) (*Engine, error)) int {
 	var common server.ServeFlags
-	var databaseURL, databaseCAFile string
 
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	common.Bind(flags,
-		"The directory of the scanner on the volume. The engine keeps its files in the grype directory under it.",
-		"The wait after a successful check for a newer vulnerability database. Failed updates are retried sooner.",
-		"The number of scans that run at once. Zero means the number of CPUs of the container.")
-	flags.StringVar(&databaseURL, "database-url", DefaultDatabaseURL,
-		"The URL of the listing of the vulnerability database: a latest.json file, or the URL that holds v6/latest.json.")
-	flags.StringVar(&databaseCAFile, "database-ca-file", "",
-		"The file with the CA certificates, in PEM, that the server of the vulnerability database is verified with.")
+	common.Bind(flags, "The directory of the scanner on the volume. The engine keeps its files in the grype directory under it.")
 	if err := flags.Parse(args); err != nil {
 		// The flag set has printed the flags for --help. It prints
 		// nothing for a flag that is not valid.
@@ -120,16 +111,12 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "--log-level %q is not a log level\n", common.LogLevel)
 		return int(scanner.ExitUsage)
 	}
-	engine, err := NewEngine(Options{
-		Version:        VERSION,
-		DatabaseURL:    databaseURL,
-		DatabaseCAFile: databaseCAFile,
-	})
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "--database-url: %v\n", err)
-		return int(scanner.ExitUsage)
-	}
 	log := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: level}))
+	engine, err := newEngine(Options{Version: VERSION})
+	if err != nil {
+		log.Error("failed to initialize Grype", "error", err)
+		return 1
+	}
 	libraryLog.use(log)
 
 	if err := common.Run(ctx, engine, log, "version", VERSION); err != nil {

@@ -40,6 +40,22 @@ type Engine interface {
 	Database() Database
 }
 
+// Configurable applies settings without contacting the source. The server asks
+// for Database and JavaIndex once and keeps them; Configure changes those handles.
+type Configurable interface {
+	// Configure may run during an update. It reports a changed source or transport,
+	// or a secret-free validation error that leaves the engine unchanged.
+	Configure(EngineConfig) (changed bool, err error)
+}
+
+// EngineConfig holds the settings for the engine's database downloads.
+type EngineConfig struct {
+	TLS   *TLSConfig
+	Proxy *ProxyConfig
+	Grype *GrypeConfig
+	Trivy *TrivyConfig
+}
+
 // EngineScan is what the scan of an SBOM by an engine gives. An engine
 // that scans in a child process can return it as JSON.
 type EngineScan struct {

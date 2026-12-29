@@ -5,8 +5,8 @@
 // pod. It stores the SBOMs that the SBOM Jobs make, scans them with the
 // engine of the scanner program, keeps the findings, and downloads and
 // replaces the databases of the engine. The controller is its only client.
-// ServeFlags binds the common flags of serve and runs the configured engine
-// on its store until the process stops.
+// ServeFlags binds the common flags of serve and runs the scanner on its
+// store until the process stops.
 //
 // # The API
 //
@@ -37,6 +37,33 @@
 // part is removed. The headers of a request are limited to 64 KiB. A
 // request ends when the scanner stops: its context is cancelled, and a
 // connection that is still open ten seconds later is closed.
+//
+// # PUT /v1/config
+//
+// Applies a Config. The controller sends its digest, scanConcurrency (zero
+// uses the container's CPU count), retentionSeconds, databaseIntervalSeconds
+// and databaseMaxAgeSeconds. It may send databaseTLS with the PEM text of
+// ca.crt, tls.crt and tls.key, and databaseProxy with address, username,
+// password and noProxy. The scanner keeps credentials in memory only.
+// The grype section sets url; trivy sets repositories and javaRepositories.
+// Only the running engine's section can be set. The body is limited to 4 MiB.
+//
+//	200  The settings are in use. The answer does not wait for a download or scan.
+//	400  InvalidConfig: the settings were refused. The previous settings stay in use.
+//
+// The digest identifies all resolved settings except requestedAt. A new
+// requestedAt asks for an immediate database check and retries held downloads.
+// Changing the source, TLS or proxy also checks at once and forgets older
+// builds refused from the previous source. A change cancels the old download;
+// rescans and cleanup of builds already in use finish. A new interval changes
+// the wait from the end of the last check. If a new maximum age makes the database
+// usable again, stored SBOMs with stale or missing findings are scanned.
+// A new scan limit lets running scans finish. Retention takes effect when
+// the controller next sends the images in use.
+//
+// At startup the scanner serves status and waits for settings before it opens
+// or updates the databases or scans stored SBOMs. Until then the SBOM,
+// findings, images and Java lookup routes answer 503 DatabaseNotReady.
 //
 // # PUT /v1/sboms/{digest}/{os}/{arch}?engine={name}&revision={n}
 //
@@ -104,7 +131,8 @@
 // A failed scan retries one minute after it ends. Each consecutive failure
 // of that image doubles the wait, up to 30 minutes. Database updates do not
 // drive the retries. A database switch still tries every SBOM, and a scan
-// put off for lack of a usable database waits for a switch. Success, a new
+// put off for lack of a usable database waits for a switch or a longer
+// maximum age. Success, a new
 // upload, removal of the SBOM or a restart clears that image's backoff.
 //
 // # PUT /v1/images
@@ -130,8 +158,12 @@
 //	200  A Status: the engine's name, version, SBOM revision and scan
 //	     revision, the build and the age of each database, whether each is
 //	     downloaded, whether the vulnerability database is too old, why
-//	     the last update failed, and the usage of the volume.
+//	     the last check or switch to a build failed, and the usage of the volume.
 //
+// Configured says whether the scanner has accepted settings since startup.
+// ConfigDigest echoes the digest of the last accepted settings. Before the
+// first settings the digest is empty, configured and ready are false, and
+// volume usage is not measured. Ready requires settings and usable databases.
 // The controller starts no SBOM Job while ready is false.
 //
 // # POST /v1/java/lookups
@@ -221,7 +253,7 @@
 // directory. Names that differ only in the case of their letters are two
 // builds: the volume is a Linux file system. A build that the engine
 // finds to be older than the one in use is not put in use, whatever its
-// name: the status says so, and the build is not downloaded again. A
+// name: the scanner logs it once, and the build is not downloaded again. A
 // build that says it was built more than 24 hours after now fails its
 // check, whatever the engine finds: its time cannot be true, and every
 // later build would be refused as older than it.
@@ -233,6 +265,8 @@
 // the error if the build is held and tries a new build at once. A failed
 // download, a check stopped by shutdown and a check of a build already on
 // the volume do not count. The scanner forgets these failures on restart.
+// A database's error reports a failed check for, download of or switch to
+// a new build. Errors rescanning SBOMs and removing old builds go to the log.
 //
 // The engine has two minutes to name the newest build. It has an hour,
 // unless set, to download a build, and that time again to check one: a
@@ -250,6 +284,6 @@
 // room, and while it has less than the size of the build in use and a
 // quarter more. Nothing is scanned with a vulnerability
 // database that was built more than the maximum age ago, five days unless
-// set. Until a newer build arrives, the status says so and the stored
+// set. While the database is too old, the status says so and the stored
 // findings are still served.
 package server

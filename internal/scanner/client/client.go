@@ -187,8 +187,17 @@ func (c *Client) SetImagesInUse(ctx context.Context, images []scanner.ImageKey) 
 	return retention.Removed, nil
 }
 
-// Status returns the engine name, version and current SBOM and scan
-// revisions, the state of its databases and the usage of its volume.
+// PutConfig applies the resolved settings. InvalidConfig means they were refused.
+func (c *Client) PutConfig(ctx context.Context, config scanner.Config) error {
+	body, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+	return c.doJSON(ctx, http.MethodPut, "/v1/config", body, nil)
+}
+
+// Status returns the engine, the applied configuration digest, the state
+// of the databases and the usage of the volume.
 func (c *Client) Status(ctx context.Context) (*scanner.Status, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base.JoinPath("/v1/status").String(), nil)
 	if err != nil {

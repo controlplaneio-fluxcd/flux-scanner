@@ -155,7 +155,7 @@ func TestAPI_JSON(t *testing.T) {
 		{
 			name:  "status before the first download",
 			value: Status{Engine: "trivy", EngineVersion: "0.71.0", SBOMRevision: 1, ScanRevision: 2, JavaIndex: &DatabaseStatus{}},
-			want: `{"engine":"trivy","engineVersion":"0.71.0","sbomRevision":1,"scanRevision":2,"knownExploited":false,"ready":false,` +
+			want: `{"engine":"trivy","engineVersion":"0.71.0","sbomRevision":1,"scanRevision":2,"knownExploited":false,"configured":false,"configDigest":"","ready":false,` +
 				`"database":{"downloaded":false},"javaIndex":{"downloaded":false},` +
 				`"volume":{"capacityBytes":0,"availableBytes":0,"full":false}}`,
 		},
@@ -167,11 +167,13 @@ func TestAPI_JSON(t *testing.T) {
 				SBOMRevision:   2,
 				ScanRevision:   1,
 				KnownExploited: true,
+				Configured:     true,
+				ConfigDigest:   "applied",
 				Ready:          true,
 				Database:       DatabaseStatus{Downloaded: true, Build: "20261227T060000Z", Built: &built, AgeSeconds: 7200},
 				Volume:         VolumeStatus{CapacityBytes: 32 << 30, AvailableBytes: 20 << 30},
 			},
-			want: `{"engine":"grype","engineVersion":"0.115.0","sbomRevision":2,"scanRevision":1,"knownExploited":true,"ready":true,` +
+			want: `{"engine":"grype","engineVersion":"0.115.0","sbomRevision":2,"scanRevision":1,"knownExploited":true,"configured":true,"configDigest":"applied","ready":true,` +
 				`"database":{"downloaded":true,"build":"20261227T060000Z","built":"2026-12-27T06:00:00Z","ageSeconds":7200},` +
 				`"volume":{"capacityBytes":34359738368,"availableBytes":21474836480,"full":false}}`,
 		},
