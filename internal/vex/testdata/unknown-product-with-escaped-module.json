@@ -1,0 +1,12 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "timestamp": "2026-12-02T12:00:00Z",
+  "statements": [{
+    "vulnerability": {"name": "GO-example", "aliases": ["CVE-example", "GHSA-example"]},
+    "products": [{
+      "@id": "Unknown Product",
+      "subcomponents": [{"@id": "pkg:golang/github.com%2Fdocker%2Fdistribution@v2.8.3+incompatible"}]
+    }],
+    "status": "affected"
+  }]
+}

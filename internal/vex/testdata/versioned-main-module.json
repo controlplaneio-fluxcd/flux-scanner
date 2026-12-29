@@ -1,0 +1,11 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "timestamp": "2025-11-12T00:00:00Z",
+  "statements": [{
+    "timestamp": "2025-11-12T12:00:00Z",
+    "vulnerability": {"name": "CVE-example"},
+    "products": [{"@id": "pkg:golang/github.com/inspektor-gadget/inspektor-gadget@v0.46.0"}],
+    "status": "not_affected",
+    "justification": "vulnerable_code_not_in_execute_path"
+  }]
+}

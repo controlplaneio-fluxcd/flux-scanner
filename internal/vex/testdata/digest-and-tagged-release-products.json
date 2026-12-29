@@ -1,0 +1,23 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "statements": [{
+    "timestamp": "2026-11-05T17:15:37Z",
+    "vulnerability": {"name": "RUSTSEC-example"},
+    "products": [
+      {
+        "@id": "pkg:oci/wash@sha256%3A984801148108e6ed4cf476a8fbb2a571e9584de0efb4bad69f25b42ce71094af?repository_url=ghcr.io%2Fwasmcloud%2Fwash",
+        "subcomponents": [{"@id": "pkg:cargo/curve25519-dalek@4.1.3"}]
+      },
+      {
+        "@id": "pkg:oci/wash@2.14.1?repository_url=ghcr.io%2Fwasmcloud%2Fwash",
+        "subcomponents": [{"@id": "pkg:cargo/curve25519-dalek@4.1.3"}]
+      },
+      {
+        "@id": "pkg:github/wasmcloud/wasmcloud@v2.14.1?file_name=wash-x86_64-unknown-linux-gnu",
+        "subcomponents": [{"@id": "pkg:cargo/curve25519-dalek@4.1.3"}]
+      }
+    ],
+    "status": "fixed",
+    "status_notes": "Release build"
+  }]
+}

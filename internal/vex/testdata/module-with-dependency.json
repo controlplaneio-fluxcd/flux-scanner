@@ -1,0 +1,13 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "timestamp": "2026-03-23T12:00:00Z",
+  "statements": [{
+    "vulnerability": {"name": "CVE-example"},
+    "products": [{
+      "@id": "pkg:golang/github.com/harvester/harvester-installer@v1.7.3",
+      "subcomponents": [{"@id": "pkg:golang/golang.org/x/crypto@v0.31.0"}]
+    }],
+    "status": "not_affected",
+    "justification": "vulnerable_code_not_present"
+  }]
+}

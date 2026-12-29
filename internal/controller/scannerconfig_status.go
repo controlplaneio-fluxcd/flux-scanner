@@ -4,11 +4,14 @@
 package controller
 
 import (
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/fluxcd/pkg/apis/meta"
 	"github.com/fluxcd/pkg/runtime/conditions"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
@@ -46,17 +49,48 @@ func setScannerStatus(obj *fluxcdv1.ScannerConfig, status *scanner.Status) {
 	case status.JavaIndex != nil && !status.JavaIndex.Downloaded:
 		conditions.MarkFalse(obj, ready, "DatabaseMissing", "The Java index has not been downloaded")
 	default:
-		conditions.MarkTrue(obj, ready, "Succeeded", "Databases are ready")
+		conditions.MarkTrue(obj, ready, meta.SucceededReason, "Databases are ready")
 	}
 	if msg := fetchFailure(status); msg != "" {
-		conditions.MarkTrue(obj, fluxcdv1.FetchFailedCondition, "DownloadFailed", "%s", msg)
+		conditions.MarkTrue(obj, fluxcdv1.DatabaseFetchFailedCondition, "DownloadFailed", "%s", msg)
 	} else {
-		conditions.Delete(obj, fluxcdv1.FetchFailedCondition)
+		conditions.Delete(obj, fluxcdv1.DatabaseFetchFailedCondition)
 	}
 	if status != nil && status.Volume.Full {
 		conditions.MarkTrue(obj, fluxcdv1.DiskPressureCondition, scanner.ReasonVolumeFull, "The scanner volume is full")
 	} else {
 		conditions.Delete(obj, fluxcdv1.DiskPressureCondition)
+	}
+}
+
+// setVEXStatus reports the set in force and emits one warning when the reported failure changes.
+func (r *ScannerConfigReconciler) setVEXStatus(obj *fluxcdv1.ScannerConfig, source, failure string) {
+	const ready = fluxcdv1.VEXSourceReadyCondition
+	s := r.VEX
+	status := fluxcdv1.VEXSourceStatus{LastAttemptedRevision: s.attemptedRevision}
+	if s.applied != nil {
+		status.LastAppliedRevision = s.applied.Revision
+		status.LastAppliedDigest = s.applied.Digest
+	}
+	obj.Status.VEXSource = nil
+	if status != (fluxcdv1.VEXSourceStatus{}) {
+		obj.Status.VEXSource = &status
+	}
+	if failure == "" {
+		conditions.MarkTrue(obj, ready, meta.SucceededReason, "Applied %s", s.counts.summary())
+		return
+	}
+	msg := "VEX source " + source + ": " + failure
+	if s.applied == nil {
+		msg += "; no statements of the source are in force"
+	} else {
+		msg += fmt.Sprintf("; the statements of revision %.*s stay in force", maxVEXRevisionChars, s.applied.Revision)
+	}
+	prev := conditions.Get(obj, ready)
+	changed := prev == nil || prev.Status != metav1.ConditionFalse || prev.Reason != meta.ArtifactFailedReason || prev.Message != msg
+	conditions.MarkFalse(obj, ready, meta.ArtifactFailedReason, "%s", msg)
+	if changed {
+		r.Event(obj, corev1.EventTypeWarning, meta.ArtifactFailedReason, msg)
 	}
 }
 

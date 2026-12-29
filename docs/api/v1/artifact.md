@@ -386,7 +386,7 @@ The lines follow the order of the index, image by image. The lines of an image
 are in the order they would have in the image's file.
 
 A line is the finding as it would have been in the image's file, with two columns
-in front and two at the end:
+in front and three at the end:
 
 | Column | Content |
 |---|---|
@@ -394,11 +394,12 @@ in front and two at the end:
 | `justification` | The statement's justification; may be empty |
 | `severity` to `workloads` | The 13 columns of an [image's file](#image-files) |
 | `file` | Path of the image's file in the archive |
+| `document` | Path of the OpenVEX document in the artifact of the [VEX source](scannerconfig.md#vex); empty for an inline statement |
 | `impact_statement` | The statement's impact statement; may be empty |
 
 ```csv
-vex,justification,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,impact_statement
-not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,Valkey does not use sqlite
+vex,justification,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,impact_statement
+not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,,Valkey does not use sqlite
 ```
 
 - A suppressed line starts with `not_affected,` or `fixed,`, so it cannot match

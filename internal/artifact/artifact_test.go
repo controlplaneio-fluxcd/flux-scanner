@@ -607,6 +607,7 @@ func TestWrite_Files(t *testing.T) {
 								Risk:     new(0.5),
 							},
 							Status:          fluxcdv1.VEXStatusNotAffected,
+							Document:        "vex/vendor,\n\"stable\".json",
 							ImpactStatement: "Line one,\r\nline \"two\"\n",
 						}},
 					},
@@ -1050,6 +1051,7 @@ func TestWrite_Files(t *testing.T) {
 							{
 								Finding:         stdlibFinding(),
 								Status:          fluxcdv1.VEXStatusFixed,
+								Document:        "vex/v2.8.json",
 								ImpactStatement: "Patched in the base image",
 							},
 							{Finding: scanner.EndOfLifeFinding("debian", "10.13"), Status: fluxcdv1.VEXStatusFixed},
@@ -1349,9 +1351,10 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 			// The lines of suppressed.csv, by the file of their image.
 			suppressed := make(map[string]int)
 			if content, ok := tree[SuppressedFile]; ok {
+				fileCol := slices.Index(suppressedHeader, "file")
 				for _, cells := range records(g, content, suppressedHeader) {
 					g.Expect(cells[0]).To(BeElementOf("not_affected", "fixed"))
-					suppressed[cells[len(cells)-2]]++
+					suppressed[cells[fileCol]]++
 				}
 				g.Expect(suppressed).ToNot(BeEmpty())
 			}

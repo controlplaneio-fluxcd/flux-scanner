@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -61,6 +62,7 @@ const (
 	errMemory     = "memoryLimit must be greater than zero"
 	errTemp       = "tempLimit must be greater than zero"
 	errDatabases  = "database.grype and database.trivy cannot both be set"
+	errVEXPath    = "path must be relative and must not contain '..'"
 )
 
 func TestScannerConfig_NameValidation(t *testing.T) {
@@ -108,16 +110,20 @@ database:
 	g.Expect(err).NotTo(HaveOccurred())
 	strictClient := client.WithFieldValidation(testClient, metav1.FieldValidationStrict)
 
+	configFromSpec := func(g *WithT, spec string) *unstructured.Unstructured {
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(fluxcdv1.GroupVersion.WithKind(fluxcdv1.ScannerConfigKind))
+		obj.SetName(fluxcdv1.ScannerConfigName)
+		obj.SetNamespace(ns.Name)
+		var content map[string]any
+		g.Expect(yaml.Unmarshal([]byte(spec), &content)).To(Succeed())
+		obj.Object["spec"] = content
+		return obj
+	}
 	check := func(name, spec, wantErr string) {
 		t.Run(name, func(t *testing.T) {
 			g := NewWithT(t)
-			obj := &unstructured.Unstructured{}
-			obj.SetGroupVersionKind(fluxcdv1.GroupVersion.WithKind(fluxcdv1.ScannerConfigKind))
-			obj.SetName(fluxcdv1.ScannerConfigName)
-			obj.SetNamespace(ns.Name)
-			var content map[string]any
-			g.Expect(yaml.Unmarshal([]byte(spec), &content)).To(Succeed())
-			obj.Object["spec"] = content
+			obj := configFromSpec(g, spec)
 			expectValidation(g, strictClient.Create(ctx, obj, client.DryRunAll), wantErr)
 		})
 	}
@@ -221,9 +227,57 @@ database:
 			check(field+" "+tt.name, fmt.Sprintf(`database: {trivy: {%s: [%s]}}`, field, tt.items), tt.wantErr)
 		}
 	}
+
+	t.Run("empty VEX group", func(t *testing.T) {
+		g := NewWithT(t)
+		obj := configFromSpec(g, `vex: {}`)
+		g.Expect(strictClient.Create(ctx, obj, client.DryRunAll)).To(Succeed())
+		g.Expect(obj.Object["spec"]).To(HaveKeyWithValue("vex", BeEmpty()))
+	})
+
+	const vexSpec = `vex: {sourceRef: {%s}}`
+	for _, kind := range []string{"GitRepository", "OCIRepository", "Bucket", "ExternalArtifact"} {
+		check("VEX source "+kind, fmt.Sprintf(vexSpec, "kind: "+kind+", name: distribution"), "")
+	}
+	for _, tt := range []struct{ name, fields, wantErr string }{
+		{"unknown kind", "kind: HelmChart, name: distribution", `Unsupported value: "HelmChart"`},
+		{"missing kind", "name: distribution", "spec.vex.sourceRef.kind: Required value"},
+		{"missing name", "kind: Bucket", "spec.vex.sourceRef.name: Required value"},
+		{"empty name", `kind: Bucket, name: ""`, "spec.vex.sourceRef.name in body should be at least 1 chars long"},
+		{"253 character name", "kind: Bucket, name: " + strings.Repeat("a", 253), ""},
+		{"254 character name", "kind: Bucket, name: " + strings.Repeat("a", 254), "spec.vex.sourceRef.name: Too long"},
+	} {
+		check("VEX source "+tt.name, fmt.Sprintf(vexSpec, tt.fields), tt.wantErr)
+	}
+
+	for _, tt := range []struct{ name, path, wantErr string }{
+		{"absolute", "/vex", errVEXPath},
+		{"parent directory", "vex/../other", errVEXPath},
+		{"dots within an element", "vex/a..b.json", ""},
+		{"leading dot", "./vex", ""},
+		{"trailing slash", "vex/", ""},
+		{"1024 characters", strings.Repeat("a", 1024), ""},
+		{"1025 characters", strings.Repeat("a", 1025), "spec.vex.sourceRef.path: Too long"},
+	} {
+		check("VEX path "+tt.name, fmt.Sprintf(`vex: {sourceRef: {kind: Bucket, name: distribution, path: %q}}`, tt.path), tt.wantErr)
+	}
+
+	t.Run("unknown VEX source field", func(t *testing.T) {
+		g := NewWithT(t)
+		obj := configFromSpec(g, fmt.Sprintf(vexSpec, "kind: Bucket, name: distribution, namespace: other"))
+		err := strictClient.Create(ctx, obj, client.DryRunAll)
+		g.Expect(apierrors.IsBadRequest(err)).To(BeTrue(), "expected a bad request, got %v", err)
+		g.Expect(err.Error()).To(ContainSubstring(`unknown field "spec.vex.sourceRef.namespace"`))
+
+		g.Expect(testClient.Create(ctx, obj, client.DryRunAll)).To(Succeed())
+		ref, found, err := unstructured.NestedStringMap(obj.Object, "spec", "vex", "sourceRef")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(found).To(BeTrue())
+		g.Expect(ref).To(Equal(map[string]string{"kind": "Bucket", "name": "distribution"}))
+	})
 }
 
-func TestScannerConfig_Status(t *testing.T) {
+func TestScannerConfig_StatusValidation(t *testing.T) {
 	g := NewWithT(t)
 	ctx := t.Context()
 	ns, err := testEnv.CreateNamespace(ctx, "test")
@@ -236,22 +290,28 @@ func TestScannerConfig_Status(t *testing.T) {
 		Conditions: []metav1.Condition{
 			{Type: fluxcdv1.DatabaseReadyCondition, Status: metav1.ConditionTrue, Reason: "Succeeded",
 				Message: "Databases are ready", LastTransitionTime: now, ObservedGeneration: obj.Generation},
-			{Type: fluxcdv1.FetchFailedCondition, Status: metav1.ConditionTrue, Reason: "DownloadFailed",
+			{Type: fluxcdv1.DatabaseFetchFailedCondition, Status: metav1.ConditionTrue, Reason: "DownloadFailed",
 				Message: "The database mirror does not answer", LastTransitionTime: now, ObservedGeneration: obj.Generation},
 			{Type: fluxcdv1.DiskPressureCondition, Status: metav1.ConditionTrue, Reason: "VolumeFull",
 				Message: "The volume is too full to take SBOMs", LastTransitionTime: now, ObservedGeneration: obj.Generation},
 		},
 		Engine:   &fluxcdv1.EngineStatus{Name: "grype", Version: "0.124.0"},
 		Database: &fluxcdv1.DatabaseStatus{Build: "20261229T013122Z", BuiltAt: &now},
+		VEXSource: &fluxcdv1.VEXSourceStatus{
+			LastAppliedRevision:   "v1.0.0",
+			LastAppliedDigest:     testDigest("abcd"),
+			LastAttemptedRevision: "v1.1.0",
+		},
 	}
 	want.LastHandledReconcileAt = "2026-12-29T08:00:05Z"
 	obj.SetConditions(want.Conditions)
 	obj.SetLastHandledReconcileAt(want.LastHandledReconcileAt)
 	obj.Status.Engine, obj.Status.Database = want.Engine, want.Database
+	obj.Status.VEXSource = want.VEXSource
 	g.Expect(testClient.Status().Update(ctx, obj, client.FieldValidation(metav1.FieldValidationStrict))).To(Succeed())
 
 	stored := &fluxcdv1.ScannerConfig{}
-	g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(obj), stored)).To(Succeed())
+	g.Expect(testClient.SubResource("status").Get(ctx, obj, stored)).To(Succeed())
 	g.Expect(stored.Status).To(BeComparableTo(want))
 	g.Expect(stored.GetConditions()).To(BeComparableTo(want.Conditions))
 

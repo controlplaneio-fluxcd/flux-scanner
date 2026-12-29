@@ -37,6 +37,10 @@ const (
 	// ScanFailedReason is the reason of the conditions and of the event
 	// that report a scan round in which every image failed.
 	ScanFailedReason = "ScanFailed"
+
+	// VEXSkippedReason is the reason of the Warning event emitted when a revision
+	// of the VEX source was applied and a document, statement or product was skipped.
+	VEXSkippedReason = "VEXSkipped"
 )
 
 var (

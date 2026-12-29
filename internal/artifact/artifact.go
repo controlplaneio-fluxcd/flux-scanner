@@ -68,7 +68,7 @@ var (
 	}
 
 	suppressedHeader = slices.Concat(
-		[]string{"vex", "justification"}, findingHeader, []string{"file", "impact_statement"},
+		[]string{"vex", "justification"}, findingHeader, []string{"file", "document", "impact_statement"},
 	)
 )
 
@@ -149,6 +149,10 @@ type Suppressed struct {
 
 	// Justification is the justification of the statement. It can be empty.
 	Justification fluxcdv1.VEXJustification
+
+	// Document is the path of the OpenVEX document in the Flux source's artifact.
+	// It is empty for an inline statement.
+	Document string
 
 	// ImpactStatement is the impact statement of the statement.
 	// It can be empty.

@@ -23,13 +23,18 @@ const (
 	// and the vulnerability database is fresh enough to scan with.
 	DatabaseReadyCondition = "DatabaseReady"
 
-	// FetchFailedCondition is present while the last check or download of
+	// DatabaseFetchFailedCondition is present while the last check or download of
 	// a database failed.
-	FetchFailedCondition = "FetchFailed"
+	DatabaseFetchFailedCondition = "DatabaseFetchFailed"
 
 	// DiskPressureCondition is present while the scanner refuses SBOMs
 	// because its volume is low on space.
 	DiskPressureCondition = "DiskPressure"
+
+	// VEXSourceReadyCondition is true while the current VEX source artifact is in force,
+	// false while the source cannot be read, fetched or applied, and absent when the
+	// spec has no reference. Ready does not depend on it.
+	VEXSourceReadyCondition = "VEXSourceReady"
 
 	DefaultSBOMRetention    = 30 * 24 * time.Hour
 	DefaultRegistryProvider = "generic"
@@ -57,6 +62,10 @@ type ScannerConfigSpec struct {
 	// Database configures vulnerability database updates and mirrors.
 	// +optional
 	Database *DatabaseConfig `json:"database,omitempty"`
+
+	// VEX configures the OpenVEX documents that apply to every namespace.
+	// +optional
+	VEX *VEXConfig `json:"vex,omitempty"`
 }
 
 // RegistryConfig configures access to the registries that the scanned images
@@ -218,12 +227,45 @@ type TrivyDatabaseConfig struct {
 	JavaRepositories []string `json:"javaRepositories,omitempty"`
 }
 
+// VEXConfig configures the OpenVEX documents whose statements
+// apply to the findings of every namespace.
+type VEXConfig struct {
+	// SourceRef points to a Flux source in the namespace of the ScannerConfig
+	// whose artifact holds OpenVEX documents. Their statements are applied to
+	// the findings of every VulnerabilityScan, after the ones of its .spec.vex.
+	// +optional
+	SourceRef *VEXSourceReference `json:"sourceRef,omitempty"`
+}
+
+// VEXSourceReference is a reference to a Flux source in the namespace
+// of the ScannerConfig, whose artifact holds OpenVEX documents.
+type VEXSourceReference struct {
+	// Kind of the source.
+	// +kubebuilder:validation:Enum=GitRepository;OCIRepository;Bucket;ExternalArtifact
+	// +required
+	Kind string `json:"kind"`
+
+	// Name of the source, in the namespace of the ScannerConfig.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+
+	// Path is a directory or a file in the artifact of the source. The
+	// OpenVEX documents among the .json files under it are read.
+	// When omitted, the whole artifact is searched.
+	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:XValidation:rule="!self.startsWith('/') && !self.split('/').exists(s, s == '..')",message="path must be relative and must not contain '..'"
+	// +optional
+	Path string `json:"path,omitempty"`
+}
+
 // ScannerConfigStatus defines the observed state of flux-scanner.
 type ScannerConfigStatus struct {
 	meta.ReconcileRequestStatus `json:",inline"`
 
 	// Conditions contains the conditions of the configuration and of the scanner:
-	// Ready, Reconciling, Stalled, DatabaseReady, FetchFailed and DiskPressure.
+	// Ready, Reconciling, Stalled, DatabaseReady, DatabaseFetchFailed, DiskPressure and VEXSourceReady.
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
@@ -234,6 +276,10 @@ type ScannerConfigStatus struct {
 	// Database is the vulnerability database in use.
 	// +optional
 	Database *DatabaseStatus `json:"database,omitempty"`
+
+	// VEXSource is the artifact of the VEX source in force.
+	// +optional
+	VEXSource *VEXSourceStatus `json:"vexSource,omitempty"`
 }
 
 // EngineStatus identifies the running scanner engine.
@@ -258,6 +304,23 @@ type DatabaseStatus struct {
 	BuiltAt *metav1.Time `json:"builtAt,omitempty"`
 }
 
+// VEXSourceStatus reports which artifact of the VEX source is in force.
+type VEXSourceStatus struct {
+	// LastAppliedRevision is the revision of the source artifact
+	// whose statements are applied to the findings.
+	// +optional
+	LastAppliedRevision string `json:"lastAppliedRevision,omitempty"`
+
+	// LastAppliedDigest is the digest of that artifact.
+	// +optional
+	LastAppliedDigest string `json:"lastAppliedDigest,omitempty"`
+
+	// LastAttemptedRevision is the revision of the last
+	// source artifact the controller tried to apply.
+	// +optional
+	LastAttemptedRevision string `json:"lastAttemptedRevision,omitempty"`
+}
+
 // GetConditions returns the status conditions of the object.
 func (in *ScannerConfig) GetConditions() []metav1.Condition {
 	return in.Status.Conditions
@@ -280,6 +343,7 @@ func (in *ScannerConfig) SetLastHandledReconcileAt(value string) {
 // +kubebuilder:printcolumn:name="Engine",type="string",JSONPath=".status.engine.name"
 // +kubebuilder:printcolumn:name="Database",type="date",JSONPath=".status.database.builtAt"
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type==\"Ready\")].status"
+// +kubebuilder:printcolumn:name="VEX",type="string",JSONPath=".status.conditions[?(@.type==\"VEXSourceReady\")].status"
 // +kubebuilder:printcolumn:name="Status",type="string",JSONPath=".status.conditions[?(@.type==\"Ready\")].message"
 
 // ScannerConfig is the Schema for the scannerconfigs API.

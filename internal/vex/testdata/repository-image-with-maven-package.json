@@ -1,0 +1,14 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "timestamp": "2026-12-11T12:00:00Z",
+  "statements": [{
+    "vulnerability": {"name": "CVE-example"},
+    "products": [{
+      "@id": "pkg:oci/elasticsearch?repository_url=quay.io/stackstate/elasticsearch",
+      "subcomponents": [{"@id": "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.22.0"}]
+    }],
+    "status": "not_affected",
+    "justification": "vulnerable_code_not_in_execute_path",
+    "impact_statement": "The vulnerable code is not executed."
+  }]
+}
