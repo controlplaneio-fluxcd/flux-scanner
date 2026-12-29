@@ -197,6 +197,10 @@ spec:
             concurrency: 2
 ```
 
+To apply OpenVEX documents to every namespace, create their Flux source in
+`flux-system` and set [`.spec.vex.sourceRef`](api/v1/scannerconfig.md#vex)
+in the ScannerConfig.
+
 ### Dedicated or tainted nodes
 
 SBOM Jobs use the tolerations, node selector and node affinity of the controller
@@ -303,5 +307,4 @@ this also deletes the claim. The `flux-system` namespace remains.
   `flux-system` reach the upload port; the
   [endpoint](api/v1/vulnerabilityscan.md#images-whose-scan-failed)
   accepts uploads only for the digest and platform of an active Job.
-- `spec.vex` accepts inline statements only, with no external document reference.
 - There is no Helm chart.

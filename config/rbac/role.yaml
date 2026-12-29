@@ -124,3 +124,12 @@ rules:
   verbs:
   - get
   - patch
+- apiGroups:
+  - source.toolkit.fluxcd.io
+  resources:
+  - buckets
+  - externalartifacts
+  - gitrepositories
+  - ocirepositories
+  verbs:
+  - get

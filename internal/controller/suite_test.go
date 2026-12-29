@@ -5,15 +5,18 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/fluxcd/pkg/apis/meta"
 	"github.com/fluxcd/pkg/artifact/config"
 	"github.com/fluxcd/pkg/artifact/storage"
 	"github.com/fluxcd/pkg/runtime/testenv"
+	"github.com/fluxcd/pkg/testserver"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -22,6 +25,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -38,6 +42,7 @@ var (
 	timeout        = 30 * time.Second
 	testEnv        *testenv.Environment
 	testClient     client.Client
+	artifactServer *testserver.ArtifactServer
 	testCtx        = ctrl.SetupSignalHandler()
 )
 
@@ -77,7 +82,16 @@ func TestMain(m *testing.M) {
 	}()
 	<-testEnv.Manager.Elected()
 
+	artifactServer, err = testserver.NewTempArtifactServer()
+	if err != nil {
+		panic(err)
+	}
+	artifactServer.Start()
 	code := m.Run()
+	artifactServer.Stop()
+	if err := os.RemoveAll(artifactServer.Root()); err != nil {
+		panic(err)
+	}
 
 	fmt.Println("Stopping the test environment")
 	if err := testEnv.Stop(); err != nil {
@@ -85,6 +99,43 @@ func TestMain(m *testing.M) {
 	}
 
 	os.Exit(code)
+}
+
+// applySource publishes an artifact and sets the status of its source as source-controller would.
+func applySource(t *testing.T, kind string, key client.ObjectKey, revision string, files ...testserver.File) *meta.Artifact {
+	t.Helper()
+	ctx, g := t.Context(), NewWithT(t)
+	name, err := artifactServer.ArtifactFromFiles(files)
+	g.Expect(err).NotTo(HaveOccurred())
+	data, err := os.ReadFile(filepath.Join(artifactServer.Root(), name))
+	g.Expect(err).NotTo(HaveOccurred())
+	url, err := artifactServer.URLForFile(name)
+	g.Expect(err).NotTo(HaveOccurred())
+	artifact := &meta.Artifact{URL: url, Path: name, Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
+		Revision: revision, LastUpdateTime: metav1.Now()}
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(sourcev1.GroupVersion.WithKind(kind))
+	obj.SetNamespace(key.Namespace)
+	obj.SetName(key.Name)
+	switch kind {
+	case sourcev1.GitRepositoryKind:
+		obj.Object["spec"] = map[string]any{"interval": "1h", "url": "https://example.org/test.git"}
+	case sourcev1.OCIRepositoryKind:
+		obj.Object["spec"] = map[string]any{"interval": "1h", "url": "oci://example.org/test"}
+	case sourcev1.BucketKind:
+		obj.Object["spec"] = map[string]any{"interval": "1h", "endpoint": "example.org", "bucketName": "test"}
+	}
+	g.Expect(testClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner("test"))).To(Succeed())
+	status, err := runtime.DefaultUnstructuredConverter.ToUnstructured(artifact)
+	g.Expect(err).NotTo(HaveOccurred())
+	patch := &unstructured.Unstructured{}
+	patch.SetGroupVersionKind(sourcev1.GroupVersion.WithKind(kind))
+	patch.SetNamespace(key.Namespace)
+	patch.SetName(key.Name)
+	patch.Object["status"] = map[string]any{"artifact": status}
+	g.Expect(testClient.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(patch),
+		client.FieldOwner("source-controller"), client.ForceOwnership)).To(Succeed())
+	return artifact
 }
 
 // testJobOptions returns the settings of the SBOM Jobs of the tests,
@@ -148,6 +199,7 @@ func newTestController(t *testing.T, opts ...fake.Option) *testController {
 			APIReader:      testClient,
 			Scheme:         NewTestScheme(),
 			Storage:        testStorage(t),
+			VEX:            NewVEXStore(t.TempDir()),
 			StatusManager:  controllerName,
 			EventRecorder:  testEnv.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events
 			Scanner:        sc.Client,

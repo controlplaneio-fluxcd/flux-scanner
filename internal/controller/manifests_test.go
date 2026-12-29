@@ -248,9 +248,10 @@ func TestManifests_Overlays(t *testing.T) {
 				corev1.VolumeMount{Name: "data", MountPath: "/data", SubPath: "scanner"}))
 			g.Expect(manager.VolumeMounts).To(ConsistOf(
 				corev1.VolumeMount{Name: "data", MountPath: "/data", SubPath: "artifacts"},
+				corev1.VolumeMount{Name: "data", MountPath: "/vex", SubPath: "vex"},
 				corev1.VolumeMount{Name: "tmp", MountPath: "/tmp"},
 				corev1.VolumeMount{Name: "kube-api-access", MountPath: "/var/run/secrets/kubernetes.io/serviceaccount", ReadOnly: true}))
-			g.Expect(manager.Args).To(ContainElements("--storage-path=/data", "--storage-addr=:9091",
+			g.Expect(manager.Args).To(ContainElements("--storage-path=/data", "--vex-path=/vex", "--storage-addr=:9091",
 				"--storage-adv-addr=flux-scanner.$(RUNTIME_NAMESPACE).svc.cluster.local."))
 			sources := []corev1.VolumeProjection{
 				{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token", ExpirationSeconds: new(int64(3607))}},
@@ -297,6 +298,8 @@ func TestManifests_Overlays(t *testing.T) {
 			role := findManifest[rbacv1.Role](g, objects, "Role", "flux-scanner-manager-role")
 			configGroup := []string{fluxcdv1.GroupVersion.Group}
 			g.Expect(role.Rules).To(ConsistOf(
+				rbacv1.PolicyRule{APIGroups: []string{"source.toolkit.fluxcd.io"},
+					Resources: []string{"buckets", "externalartifacts", "gitrepositories", "ocirepositories"}, Verbs: []string{"get"}},
 				rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods", "secrets"}, Verbs: []string{"get"}},
 				rbacv1.PolicyRule{APIGroups: configGroup, Resources: []string{"scannerconfigs"}, Verbs: []string{"get", "list", "watch"}},
 				rbacv1.PolicyRule{APIGroups: configGroup, Resources: []string{"scannerconfigs/status"}, Verbs: []string{"get", "patch"}},

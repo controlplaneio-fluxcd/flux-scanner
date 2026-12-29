@@ -27,6 +27,9 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
+    - jsonPath: .status.conditions[?(@.type=="VEXSourceReady")].status
+      name: VEX
+      type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].message
       name: Status
       type: string
@@ -277,6 +280,45 @@ spec:
                     minimum: 1
                     type: integer
                 type: object
+              vex:
+                description: VEX configures the OpenVEX documents that apply to every
+                  namespace.
+                properties:
+                  sourceRef:
+                    description: |-
+                      SourceRef points to a Flux source in the namespace of the ScannerConfig
+                      whose artifact holds OpenVEX documents. Their statements are applied to
+                      the findings of every VulnerabilityScan, after the ones of its .spec.vex.
+                    properties:
+                      kind:
+                        description: Kind of the source.
+                        enum:
+                        - GitRepository
+                        - OCIRepository
+                        - Bucket
+                        - ExternalArtifact
+                        type: string
+                      name:
+                        description: Name of the source, in the namespace of the ScannerConfig.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      path:
+                        description: |-
+                          Path is a directory or a file in the artifact of the source. The
+                          OpenVEX documents among the .json files under it are read.
+                          When omitted, the whole artifact is searched.
+                        maxLength: 1024
+                        type: string
+                        x-kubernetes-validations:
+                        - message: path must be relative and must not contain '..'
+                          rule: '!self.startsWith(''/'') && !self.split(''/'').exists(s,
+                            s == ''..'')'
+                    required:
+                    - kind
+                    - name
+                    type: object
+                type: object
             type: object
           status:
             description: ScannerConfigStatus defines the observed state of flux-scanner.
@@ -284,7 +326,7 @@ spec:
               conditions:
                 description: |-
                   Conditions contains the conditions of the configuration and of the scanner:
-                  Ready, Reconciling, Stalled, DatabaseReady, DatabaseFetchFailed and DiskPressure.
+                  Ready, Reconciling, Stalled, DatabaseReady, DatabaseFetchFailed, DiskPressure and VEXSourceReady.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -372,6 +414,23 @@ spec:
                   reconcile request value, so a change of the annotation value
                   can be detected.
                 type: string
+              vexSource:
+                description: VEXSource is the artifact of the VEX source in force.
+                properties:
+                  lastAppliedDigest:
+                    description: LastAppliedDigest is the digest of that artifact.
+                    type: string
+                  lastAppliedRevision:
+                    description: |-
+                      LastAppliedRevision is the revision of the source artifact
+                      whose statements are applied to the findings.
+                    type: string
+                  lastAttemptedRevision:
+                    description: |-
+                      LastAttemptedRevision is the revision of the last
+                      source artifact the controller tried to apply.
+                    type: string
+                type: object
             type: object
         type: object
         x-kubernetes-validations:

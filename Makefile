@@ -9,6 +9,7 @@ FLUX_SCANNER_DEV_VERSION?=0.0.0-devel
 ENVTEST_K8S_VERSION = 1.37.0
 GO_TEST_ARGS ?=
 STORAGE_PATH ?= $(LOCALBIN)/artifacts
+VEX_PATH ?= $(LOCALBIN)/vex
 
 # Name of the local kind cluster the images are loaded into.
 KIND_CLUSTER ?=
@@ -97,7 +98,7 @@ UPLOAD_ADV_ADDR ?=
 .PHONY: run
 run: require-scanner generate fmt vet ## Run the flux-scanner controller locally, with SCANNER=grype or SCANNER=trivy for the image of the SBOM Jobs and UPLOAD_ADV_ADDR=<host>:9292 for the address of this machine that the pods of the cluster upload to.
 	mkdir -p "$(STORAGE_PATH)"
-	CGO_ENABLED=0 GOFIPS140=latest go run ./cmd/controller/main.go --storage-path="$(STORAGE_PATH)" --enable-leader-election=false --scanner-image=$(SCANNER_IMG) $(if $(UPLOAD_ADV_ADDR),--upload-adv-addr=$(UPLOAD_ADV_ADDR))
+	CGO_ENABLED=0 GOFIPS140=latest go run ./cmd/controller/main.go --storage-path="$(STORAGE_PATH)" --vex-path="$(VEX_PATH)" --enable-leader-election=false --scanner-image=$(SCANNER_IMG) $(if $(UPLOAD_ADV_ADDR),--upload-adv-addr=$(UPLOAD_ADV_ADDR))
 
 .PHONY: docker-build
 docker-build: ## Build flux-scanner docker image.
@@ -314,6 +315,7 @@ SOURCE_VER ?= $(shell go list -m -f "{{ .Version }}" github.com/fluxcd/source-co
 SOURCE_REF ?= $(shell echo $(SOURCE_VER) | sed -E 's/.*-([0-9a-f]{12})$$/\1/')
 SOURCE_CRD_VER = $(LOCALBIN)/.src-crd-$(SOURCE_VER)
 EA_CRD ?= config/crd/bases/externalartifacts.yaml
+SOURCE_CRDS = $(addprefix config/crd/bases/,gitrepositories.yaml ocirepositories.yaml buckets.yaml)
 
 # Record the version of the source-controller CRDs, so that
 # a change of the version in go.mod downloads them again.
@@ -324,12 +326,15 @@ $(SOURCE_CRD_VER): | $(LOCALBIN)
 $(EA_CRD): $(SOURCE_CRD_VER)
 	curl -sSfL https://raw.githubusercontent.com/fluxcd/source-controller/$(SOURCE_REF)/config/crd/bases/source.toolkit.fluxcd.io_externalartifacts.yaml -o $(EA_CRD)
 
+$(SOURCE_CRDS): $(SOURCE_CRD_VER)
+	curl -sSfL https://raw.githubusercontent.com/fluxcd/source-controller/$(SOURCE_REF)/config/crd/bases/source.toolkit.fluxcd.io_$(@F) -o $@
+
 .PHONY: download-crd-deps
-download-crd-deps: $(EA_CRD) ## Download the CRDs the controller tests depend on.
+download-crd-deps: $(EA_CRD) $(SOURCE_CRDS) ## Download the CRDs the controller tests depend on.
 
 .PHONY: cleanup-crd-deps
 cleanup-crd-deps: ## Delete the downloaded CRDs.
-	rm -f $(EA_CRD) $(LOCALBIN)/.src-crd-*
+	rm -f $(EA_CRD) $(SOURCE_CRDS) $(LOCALBIN)/.src-crd-*
 
 # go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
 # $1 - target path with name of binary (ideally with version)

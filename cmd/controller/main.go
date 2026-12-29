@@ -66,6 +66,7 @@ func main() {
 		scannerImage  string
 		uploadAddr    string
 		uploadAdvAddr string
+		vexPath       string
 	)
 
 	artifactOptions := artifactconfig.Options{
@@ -103,6 +104,7 @@ func main() {
 		"The in-cluster address the artifact server will advertise to clients.")
 	flag.StringVar(&artifactOptions.StoragePath, "storage-path", cmp.Or(os.Getenv("STORAGE_PATH"), "/data"),
 		"The path to the directory where artifacts will be stored.")
+	flag.StringVar(&vexPath, "vex-path", "/vex", "The directory where the controller stores OpenVEX documents.")
 	flag.StringVar(&uploadAddr, "upload-addr", ":9292",
 		"The address the unauthenticated SBOM upload endpoint binds to.")
 	flag.StringVar(&uploadAdvAddr, "upload-adv-addr", "",
@@ -225,6 +227,7 @@ func main() {
 	}
 
 	scannerMonitor := controller.NewScannerMonitor(scannerClient, controller.DefaultScannerPollInterval)
+	vexStore := controller.NewVEXStore(vexPath)
 
 	// The upload endpoint tells the SBOM Jobs which of them uploaded.
 	jobs := controller.NewSBOMJobs(mgr.GetClient(), mgr.GetAPIReader(),
@@ -235,6 +238,7 @@ func main() {
 		APIReader:      mgr.GetAPIReader(),
 		EventRecorder:  mgr.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events
 		Namespace:      runtimeNamespace,
+		VEX:            vexStore,
 		ScannerMonitor: scannerMonitor,
 		Jobs:           jobs,
 	}).SetupWithManager(mgr); err != nil {
@@ -246,6 +250,7 @@ func main() {
 		APIReader:      mgr.GetAPIReader(),
 		Scheme:         mgr.GetScheme(),
 		Storage:        artifactStorage,
+		VEX:            vexStore,
 		StatusManager:  controllerName,
 		EventRecorder:  mgr.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events
 		Scanner:        scannerClient,

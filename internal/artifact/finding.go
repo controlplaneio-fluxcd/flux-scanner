@@ -54,7 +54,7 @@ type suppressedRow struct {
 	// finding is the line the finding would have in the file of its image.
 	finding findingRow
 
-	// cells holds the 17 cells of the line, in the order of suppressedHeader.
+	// cells holds the 18 cells of the line, in the order of suppressedHeader.
 	cells []string
 }
 
@@ -84,7 +84,7 @@ func (o options) suppressedRows(suppressed []Suppressed, workloads, file string)
 		cells := make([]string, 0, len(suppressedHeader))
 		cells = append(cells, cleanCell(string(s.Status)), cleanCell(string(s.Justification)))
 		cells = append(cells, finding.cells...)
-		cells = append(cells, file, cleanCell(s.ImpactStatement))
+		cells = append(cells, file, cleanCell(s.Document), cleanCell(s.ImpactStatement))
 		rows = append(rows, suppressedRow{finding: finding, cells: cells})
 	}
 	slices.SortFunc(rows, func(a, b suppressedRow) int {

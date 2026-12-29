@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/fluxcd/pkg/apis/meta"
 	"github.com/fluxcd/pkg/runtime/conditions"
@@ -22,14 +23,16 @@ import (
 	scannerclient "github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
 )
 
-// ScannerConfigReconciler applies the settings of the controller's namespace.
+// ScannerConfigReconciler applies the scanner settings and the cluster-wide VEX source.
 type ScannerConfigReconciler struct {
 	client.Client
 	record.EventRecorder
-	APIReader      client.Reader
-	Namespace      string
-	ScannerMonitor *ScannerMonitor
-	Jobs           *SBOMJobs
+	APIReader       client.Reader
+	Namespace       string
+	ScannerMonitor  *ScannerMonitor
+	Jobs            *SBOMJobs
+	VEX             *VEXStore
+	downloadTimeout time.Duration
 
 	// Only the singleton's reconciliation accesses the last accepted settings.
 	last *scanner.Config
@@ -38,8 +41,9 @@ type ScannerConfigReconciler struct {
 // +kubebuilder:rbac:groups=fluxcd.controlplane.io,namespace=flux-system,resources=scannerconfigs,verbs=get;list;watch
 // +kubebuilder:rbac:groups=fluxcd.controlplane.io,namespace=flux-system,resources=scannerconfigs/status,verbs=get;patch
 // +kubebuilder:rbac:groups="",namespace=flux-system,resources=secrets,verbs=get
+// +kubebuilder:rbac:groups=source.toolkit.fluxcd.io,namespace=flux-system,resources=gitrepositories;ocirepositories;buckets;externalartifacts,verbs=get
 
-// Reconcile applies the current spec and restores the last accepted settings if necessary.
+// Reconcile restores the stored VEX set, applies settings, then checks the VEX source.
 func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	if req.Namespace != r.Namespace || req.Name != fluxcdv1.ScannerConfigName {
 		return ctrl.Result{}, nil
@@ -68,6 +72,7 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	before := obj.DeepCopy()
+	ref := r.prepareVEX(ctx, obj)
 	err = r.apply(ctx, obj, status, digest)
 	setScannerStatus(obj, status)
 	switch {
@@ -86,11 +91,14 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		conditions.MarkFalse(obj, meta.ReadyCondition, meta.ReconciliationFailedReason, "%s", err)
 		conditions.MarkReconciling(obj, meta.ProgressingWithRetryReason, "%s", err)
 	}
+	var restoreErr error
 	if err != nil && status != nil {
 		// A restart can coincide with a bad edit or a missing Secret.
-		if restoreErr := r.restore(ctx, digest); restoreErr != nil {
-			err = restoreErr
-		}
+		restoreErr = r.restore(ctx, digest)
+	}
+	var sourceErr error
+	if ref != nil {
+		sourceErr = r.reconcileVEX(ctx, obj, *ref)
 	}
 	if !equality.Semantic.DeepEqual(before.Status, obj.Status) {
 		patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
@@ -98,7 +106,14 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
 	}
-	if err != nil {
+	switch {
+	case restoreErr != nil:
+		return ctrl.Result{}, restoreErr
+	case err != nil && !errors.Is(err, reconcile.TerminalError(nil)):
+		return ctrl.Result{}, err
+	case sourceErr != nil:
+		return ctrl.Result{}, sourceErr
+	case err != nil && ref == nil:
 		return ctrl.Result{}, err
 	}
 	return periodic, nil

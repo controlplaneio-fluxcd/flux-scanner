@@ -67,5 +67,8 @@ Accepted by design. Do not report these or add guards for them:
 - Every SBOM Job mounts all the pull secrets of its service account.
 - Who can edit the VulnerabilityScan of a namespace can hide findings of
   that namespace with VEX statements.
+- Who can edit the ScannerConfig, the sources of the namespace of the
+  controller or what they fetch can hide findings of every namespace with
+  VEX statements.
 - The publishers of the vulnerability databases are trusted.
 - Registries on private addresses can be pulled from over plain HTTP.

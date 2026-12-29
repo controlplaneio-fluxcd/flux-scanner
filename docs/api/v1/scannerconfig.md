@@ -1,14 +1,15 @@
 ---
 title: ScannerConfig CRD
-description: Flux Scanner API for registry access, SBOM Jobs, scanning and vulnerability database updates
+description: Flux Scanner API for registry access, SBOM Jobs, scanning, vulnerability database updates and VEX documents
 ---
 
 # ScannerConfig CRD
 
 **ScannerConfig** configures flux-scanner for all namespaces. It controls how
 images are pulled, how their software bills of materials (SBOMs) are built and
-scanned, and where the scanner gets its vulnerability database. Its status
-shows the running engine and whether its databases are ready to scan with.
+scanned, and where the scanner gets its vulnerability database. It can also
+supply [OpenVEX documents](#vex) for every VulnerabilityScan. Its status shows
+the running engine and whether its databases are ready to scan with.
 
 The object must be named `flux-scanner`. The controller reads only the object
 in its own namespace, usually `flux-system`. The install includes this object:
@@ -104,6 +105,66 @@ source, certificate or proxy triggers a check of the new source. The build in
 use stays active until a newer build passes verification. A mirror with an
 older build does not replace the one in use.
 
+### VEX
+
+`.spec.vex.sourceRef` points to a Flux source whose artifact holds
+[OpenVEX](https://github.com/openvex/spec) v0.2.0 documents. Their statements
+apply to the findings of every VulnerabilityScan in the cluster.
+
+```yaml
+spec:
+  vex:
+    sourceRef:
+      kind: GitRepository
+      name: flux-system
+      path: security/vex
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | `GitRepository`, `OCIRepository`, `Bucket` or `ExternalArtifact`. |
+| `name` | Name of the source, in the namespace of the ScannerConfig. |
+| `path` | Optional. A directory or a file in the artifact. Without it, the whole artifact is searched. |
+
+To apply the documents of several sources, merge them into one
+ExternalArtifact with an
+[ArtifactGenerator](#vex-documents-from-several-sources).
+
+The controller reads the `.json` files under `path` that are OpenVEX documents
+and ignores the other files. A statement is applied when it has:
+
+- a `vulnerability.name` and a `status`: `not_affected`, `fixed`, `affected`
+  or `under_investigation`
+- a `timestamp` in RFC 3339 format, its own or the document's
+- at least one product whose `@id` is a
+  [package URL](vulnerabilityscan.md#how-a-product-matches)
+- for `not_affected`, a `justification` or an `impact_statement`
+
+A product is an image, `pkg:oci/<name>` with an optional digest and
+`repository_url`, or a package. An image can list packages as `subcomponents`
+to narrow the statement to them. A package matches in every image of the
+cluster and cannot have subcomponents. An image with a tag, a namespace or
+another qualifier is skipped.
+
+A document, statement or product that breaks a rule is skipped and
+[reported](#conditions), and the rest applies. A revision with no usable
+document is rejected.
+
+A VulnerabilityScan applies its [inline statements](vulnerabilityscan.md#vex-statements)
+first. For a finding that they leave, the newest statement of the source that
+matches decides: `not_affected` and `fixed` suppress the finding, `affected`
+and `under_investigation` keep it. A newer statement takes back an older one
+this way. At equal timestamps, the statement of the document that sorts last
+by path wins.
+
+A revision is rejected when the documents under `path` are more than 1,000,
+are larger than 8 MiB together, or hold more than 10,000 statements or 100,000
+products, subcomponents and aliases. A `.json` file larger than 8 MiB is not read.
+
+The controller checks the source at every reconciliation of the ScannerConfig,
+or at once on a [reconcile request](#reconciliation). When the documents
+change, every VulnerabilityScan runs a scan round.
+
 ### Certificate Secret
 
 `certSecretRef` names a Secret of type `Opaque` or `kubernetes.io/tls` in the
@@ -149,9 +210,10 @@ kubectl -n flux-system create secret generic egress-proxy \
 
 The controller reconciles the ScannerConfig when its spec changes and when
 the scanner reports a change of engine, database or health. It checks the
-database Secrets every 10 minutes. To apply a rotated Secret or check for a
-new database without waiting for the interval or the next retry, set a new
-value of `reconcile.fluxcd.io/requestedAt`:
+database Secrets and the VEX source every 10 minutes. To apply a rotated
+Secret or check for a new database or a new revision of the VEX source without
+waiting for the interval or the next retry, set a new value of
+`reconcile.fluxcd.io/requestedAt`:
 
 ```sh
 kubectl -n flux-system annotate --overwrite scannerconfig/flux-scanner \
@@ -180,7 +242,8 @@ database is fetched, no SBOM Job starts and VulnerabilityScans report
 the object with an empty spec.
 
 After a valid spec has been applied, an invalid edit or deletion leaves the
-last applied settings in use. If only the scanner restarts, the controller
+last applied settings in use, and a deletion leaves the statements of the VEX
+source in force. If only the scanner restarts, the controller
 supplies those settings again. If the controller also restarts, it waits for
 a valid object and its database Secrets.
 
@@ -190,7 +253,16 @@ a valid object and its database Secrets.
 (`grype` or `trivy`). `.status.database.build` identifies the vulnerability
 database in use. `.status.database.builtAt`, when available, is the time the
 publisher built it. `kubectl -n flux-system get scannerconfig` shows that
-build's age in the `DATABASE` column.
+build's age in the `DATABASE` column and the status of `VEXSourceReady` in the
+`VEX` column.
+
+`.status.vexSource` describes the artifact of the [VEX source](#vex):
+
+| Field | Meaning |
+|---|---|
+| `lastAppliedRevision` | Revision of the artifact whose statements are in force. |
+| `lastAppliedDigest` | Digest of that artifact. |
+| `lastAttemptedRevision` | Revision of the last artifact the controller tried to apply. |
 
 ### Conditions
 
@@ -207,6 +279,7 @@ to check which spec it describes.
 | `DatabaseReady` | `True` (`Succeeded`) when scanning can run. `False` if a required database is missing (`DatabaseMissing`) or the vulnerability database exceeds `maxAge` (`DatabaseTooOld`). `Unknown` (`ScannerNotReady`) while the scanner is unreachable or unconfigured. |
 | `DatabaseFetchFailed` | `True` (`DownloadFailed`) while a database check or download has failed. The message names the database. A successful check clears it. |
 | `DiskPressure` | `True` (`VolumeFull`) while the scanner refuses SBOMs because its volume is low on space. |
+| `VEXSourceReady` | `True` (`Succeeded`) when the statements of the current artifact of the VEX source are in force. `False` (`ArtifactFailed`) when the source cannot be read or fetched, or its revision is rejected. Absent without `.spec.vex.sourceRef`. |
 
 The three scanner conditions do not change `Ready`. For example, if a mirror
 goes down while its database is still fresh, both `DatabaseFetchFailed` and
@@ -217,6 +290,15 @@ too old, `DatabaseReady` becomes `False` and scanning stops, even though
 Trivy needs the index of Java archives as well as the vulnerability database.
 A missing index makes `DatabaseReady` false and a failed index download sets
 `DatabaseFetchFailed`. The index has no age limit and no field in `.status.database`.
+
+`Ready` does not depend on `VEXSourceReady`. While the source fails, the
+statements of the last applied revision stay in force, and the controller
+emits an `ArtifactFailed` warning event and retries with backoff.
+
+When something of a revision was skipped, the message of the condition has
+the counts, such as `Applied 7 documents, 31 statements; skipped 1 document,
+2 statements, 1 product`. A `VEXSkipped` warning event names the first five
+skips and the log of the controller the first 100.
 
 ## Examples
 
@@ -293,6 +375,78 @@ spec:
       javaRepositories:
         - registry.internal/aquasec/trivy-java-db:1
         - mirror.gcr.io/aquasec/trivy-java-db:1
+```
+
+### VEX documents from a GitRepository
+
+The Flux distribution publishes one OpenVEX document per minor version. Its
+statements name the controller images without a version, so `path` selects
+the document of the Flux version that runs in the cluster:
+
+```yaml
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: distribution
+  namespace: flux-system
+spec:
+  interval: 1h
+  url: https://github.com/controlplaneio-fluxcd/distribution
+  ref:
+    branch: main
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ScannerConfig
+metadata:
+  name: flux-scanner
+  namespace: flux-system
+spec:
+  vex:
+    sourceRef:
+      kind: GitRepository
+      name: distribution
+      path: vex/v2.7.json
+```
+
+### VEX documents from several sources
+
+An ArtifactGenerator, of the source-watcher component of Flux, copies files of
+several sources into one ExternalArtifact. This one merges the documents under
+`security/vex/` of the cluster's repository with the document of the Flux
+distribution from the example above:
+
+```yaml
+apiVersion: source.extensions.fluxcd.io/v1beta1
+kind: ArtifactGenerator
+metadata:
+  name: vex
+  namespace: flux-system
+spec:
+  sources:
+    - alias: cluster
+      kind: GitRepository
+      name: flux-system
+    - alias: distribution
+      kind: GitRepository
+      name: distribution
+  artifacts:
+    - name: vex
+      copy:
+        - from: "@cluster/security/vex/**"
+          to: "@artifact/cluster/"
+        - from: "@distribution/vex/v2.7.json"
+          to: "@artifact/flux/v2.7.json"
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ScannerConfig
+metadata:
+  name: flux-scanner
+  namespace: flux-system
+spec:
+  vex:
+    sourceRef:
+      kind: ExternalArtifact
+      name: vex
 ```
 
 ### Flux Kustomization patch
