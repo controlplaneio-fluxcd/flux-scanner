@@ -1,5 +1,10 @@
 # flux-scanner
 
+[![release](https://img.shields.io/github/release/controlplaneio-fluxcd/flux-scanner/all.svg)](https://github.com/controlplaneio-fluxcd/flux-scanner/releases)
+[![test](https://github.com/controlplaneio-fluxcd/flux-scanner/actions/workflows/test.yaml/badge.svg)](https://github.com/controlplaneio-fluxcd/flux-scanner/actions/workflows/test.yaml)
+[![license](https://img.shields.io/github/license/controlplaneio-fluxcd/flux-scanner.svg)](https://github.com/controlplaneio-fluxcd/flux-scanner/blob/main/LICENSE)
+[![slsa](https://slsa.dev/images/gh-badge-level2.svg)](https://github.com/controlplaneio-fluxcd/flux-scanner/attestations)
+
 Flux Scanner is a Kubernetes controller that scans the container images of
 running pods for known vulnerabilities and publishes the findings of each
 opted-in namespace as a Flux artifact, which lets AI agents triage the CVEs
