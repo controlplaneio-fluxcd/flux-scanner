@@ -32,6 +32,7 @@ Update in the same pull request:
 - `docs/api/v1/scannerconfig.md` for the ScannerConfig API, its Secrets,
   conditions and reasons
 - `docs/api/v1/artifact.md` for the files of the artifact
+- `docs/monitoring.md` for the metrics and their labels
 - `internal/scanner/server/doc.go` for the scanner API
 
 ## Upgrading an engine

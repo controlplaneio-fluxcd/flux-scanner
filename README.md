@@ -79,6 +79,7 @@ Follow the [install guide](docs/install.md) to run your first scan.
 
 - [Install guide](docs/install.md): install and configure Flux Scanner.
 - [VEX guide](docs/vex.md): keep OpenVEX documents in Git and apply them to every namespace.
+- [Monitoring guide](docs/monitoring.md): check status, scrape metrics and alert on findings.
 - [VulnerabilityScan API](docs/api/v1/vulnerabilityscan.md): scan spec and status.
 - [ScannerConfig API](docs/api/v1/scannerconfig.md): SBOM Jobs, databases and the VEX source.
 - [Artifact format](docs/api/v1/artifact.md): CSV files and columns in the result.

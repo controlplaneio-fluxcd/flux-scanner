@@ -256,6 +256,9 @@ restarts, it waits for a valid object and its database Secrets.
 
 ## ScannerConfig Status
 
+The status is also exported as Prometheus metrics, see the
+[monitoring guide](../../monitoring.md#scannerconfig-metrics).
+
 `.status.engine.name` and `.status.engine.version` identify the running engine
 (`grype` or `trivy`). `.status.database.build` identifies the vulnerability
 database in use. `.status.database.builtAt`, when available, is the time the

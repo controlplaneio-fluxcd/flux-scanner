@@ -132,6 +132,9 @@ statements, see the
 [VulnerabilityScan API](api/v1/vulnerabilityscan.md), which also covers the
 scan interval and suspension.
 
+To scrape the metrics of the scans and set up alerts, see the
+[monitoring guide](monitoring.md).
+
 ## Read the result
 
 The result is the `flux-scanner-result` ExternalArtifact in the scanned

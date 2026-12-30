@@ -477,6 +477,13 @@ func (s *SBOMJobs) wakeChangedScans() {
 	}
 }
 
+// counts returns the current queue length, held slots and concurrency limit for a scrape.
+func (s *SBOMJobs) counts() (queued, running, limit int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.queue), len(s.jobs), s.options.MaxJobs
+}
+
 // currentOptions returns the Job settings in effect at the time of the call.
 func (s *SBOMJobs) currentOptions() SBOMJobOptions {
 	s.mu.Lock()

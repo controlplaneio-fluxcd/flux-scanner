@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"k8s.io/utils/ptr"
@@ -57,6 +58,9 @@ type ScannerMonitor struct {
 	status *scanner.Status
 	err    error
 	state  scannerState
+
+	// lastResponse preserves the measurements for Prometheus across failed polls.
+	lastResponse atomic.Pointer[scanner.Status]
 
 	// A successful PUT can be newer than the last poll. Compare its digest
 	// on the next poll even if the scanner restarted between the two reads.
@@ -150,6 +154,7 @@ func (m *ScannerMonitor) Poll(ctx context.Context) {
 	state := scannerState{known: true}
 	digest := ""
 	if err == nil {
+		m.lastResponse.Store(status)
 		state.configured = status.Configured
 		if status.Configured {
 			digest = status.ConfigDigest

@@ -28,7 +28,7 @@ apiVersion: source.toolkit.fluxcd.io/v1
 kind: ExternalArtifact
 metadata:
   name: flux-scanner-result
-  namespace: nubis
+  namespace: apps
   ownerReferences:
     - apiVersion: fluxcd.controlplane.io/v1
       kind: VulnerabilityScan
@@ -40,13 +40,13 @@ spec:
     apiVersion: fluxcd.controlplane.io/v1
     kind: VulnerabilityScan
     name: flux-scanner
-    namespace: nubis
+    namespace: apps
 status:
   artifact:
     digest: sha256:5cf51335944d49f05210a1c351fb1a29a1379483f3bda92a5c51b8e6d0b21a50
     revision: latest@sha256:5cf51335944d49f05210a1c351fb1a29a1379483f3bda92a5c51b8e6d0b21a50
-    path: externalartifact/nubis/flux-scanner-result/2410445226.tar.gz
-    url: http://flux-scanner.flux-system.svc.cluster.local./externalartifact/nubis/flux-scanner-result/2410445226.tar.gz
+    path: externalartifact/apps/flux-scanner-result/2410445226.tar.gz
+    url: http://flux-scanner.flux-system.svc.cluster.local./externalartifact/apps/flux-scanner-result/2410445226.tar.gz
     size: 3689
     lastUpdateTime: "2026-12-27T14:02:11Z"
     metadata:
