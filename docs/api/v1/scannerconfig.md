@@ -37,15 +37,23 @@ controller or scanner. Durations are written with `s`, `m` and `h`, such as `90s
 The `.spec.sbom` settings control the Jobs that build SBOMs and how long the
 scanner keeps SBOMs and findings.
 
-| Field | Default | Limits and meaning |
-|---|---|---|
-| `concurrency` | `4` | From 1 to 64. Maximum number of SBOM Jobs running at once across all namespaces. |
-| `retention` | `720h` (30 days) | At least `1h`. How long to keep the SBOM and findings of an image after no scanned pod runs it. A change applies at the next hourly check of the images in use. |
-| `job.memoryLimit` | `2Gi` | Memory limit of the Job container, as a Kubernetes quantity. |
-| `job.tempLimit` | `1Gi` | Size limit of the `emptyDir` holding the SBOM file and the engine's temporary files. |
-| `job.timeout` | `15m` | From `2m` to `24h`. Time the pod has to mount the image, build its SBOM and upload it. This includes the kubelet's pull if the node does not have the image. |
-| `job.tolerations` | None | Node taints an SBOM Job tolerates. The supported operators are `Equal` (the default) and `Exists`. |
-| `job.runAsRoot` | `false` | Read the image as root with the `DAC_OVERRIDE` capability. The controller's namespace must allow `baseline` pod security. |
+- `concurrency` (default `4`): From 1 to 64. Maximum number of SBOM Jobs running
+  at once across all namespaces.
+- `retention` (default `720h`, 30 days): At least `1h`. How long to keep the
+  SBOM and findings of an image after no scanned pod runs it. A change applies
+  at the next hourly check of the images in use.
+- `job.memoryLimit` (default `2Gi`): Memory limit of the Job container, as a
+  Kubernetes quantity.
+- `job.tempLimit` (default `1Gi`): Size limit of the `emptyDir` holding the SBOM
+  file and the engine's temporary files.
+- `job.timeout` (default `15m`): From `2m` to `24h`. Time the pod has to mount
+  the image, build its SBOM and upload it. This includes the kubelet's pull if
+  the node does not have the image.
+- `job.tolerations` (default none): Node taints an SBOM Job tolerates. The
+  supported operators are `Equal` (the default) and `Exists`.
+- `job.runAsRoot` (default `false`): Read the image as root with the
+  `DAC_OVERRIDE` capability. The controller's namespace must allow `baseline`
+  pod security.
 
 Turning on `job.runAsRoot` reads every image again unless a root Job made its SBOM.
 See [Reading images as root](../../install.md#reading-images-as-root).
@@ -71,12 +79,15 @@ The `.spec.database` settings apply to database updates. The install selects
 the engine. Set at most one of `grype` and `trivy`, and only the one for the
 running engine.
 
-| Field | Default | Limits and meaning |
-|---|---|---|
-| `interval` | `2h` | At least `1m`. Time to wait after a successful check for a newer database. A failed check retries sooner. |
-| `maxAge` | `120h` (5 days) | At least `1h`. Maximum age of the vulnerability database, counted from when the publisher built it. Scanning stops once the database is older. |
-| `certSecretRef.name` | | Name of the [certificate Secret](#certificate-secret) for database downloads. |
-| `proxySecretRef.name` | | Name of the [proxy Secret](#proxy-secret) for database downloads. |
+- `interval` (default `2h`): At least `1m`. Time to wait after a successful
+  check for a newer database. A failed check retries sooner.
+- `maxAge` (default `120h`, 5 days): At least `1h`. Maximum age of the
+  vulnerability database, counted from when the publisher built it. Scanning
+  stops once the database is older.
+- `certSecretRef.name`: Name of the [certificate Secret](#certificate-secret)
+  for database downloads.
+- `proxySecretRef.name`: Name of the [proxy Secret](#proxy-secret) for database
+  downloads.
 
 **Grype.** `.spec.database.grype.url` is the HTTP or HTTPS URL of a
 `latest.json` listing, or the base URL that holds `v6/latest.json`. The
@@ -86,10 +97,11 @@ password, query or fragment.
 **Trivy.** Each of the following fields lists up to 8 OCI repositories with their tag,
 in the order the scanner tries them.
 
-| Field under `.spec.database.trivy` | Default repositories, in order |
-|---|---|
-| `repositories` (vulnerability database) | `mirror.gcr.io/aquasec/trivy-db:2`, `ghcr.io/aquasecurity/trivy-db:2` |
-| `javaRepositories` (index of Java archives) | `mirror.gcr.io/aquasec/trivy-java-db:1`, `ghcr.io/aquasecurity/trivy-java-db:1` |
+- `repositories` (vulnerability database), by default
+  `mirror.gcr.io/aquasec/trivy-db:2`, `ghcr.io/aquasecurity/trivy-db:2`.
+- `javaRepositories` (index of Java archives), by default
+  `mirror.gcr.io/aquasec/trivy-java-db:1`,
+  `ghcr.io/aquasecurity/trivy-java-db:1`.
 
 Shortening `interval` shortens the current wait. If raising `maxAge` makes the
 build in use fresh enough again, scanning resumes. Changing the database
@@ -112,11 +124,10 @@ spec:
       path: security/vex
 ```
 
-| Field | Meaning |
-|---|---|
-| `kind` | `GitRepository`, `OCIRepository`, `Bucket` or `ExternalArtifact`. |
-| `name` | Name of the source, in the namespace of the ScannerConfig. |
-| `path` | Optional. A directory or a file in the artifact. Without it, the whole artifact is searched. |
+- `kind`: `GitRepository`, `OCIRepository`, `Bucket` or `ExternalArtifact`.
+- `name`: Name of the source, in the namespace of the ScannerConfig.
+- `path`: Optional. A directory or a file in the artifact. Without it, the whole
+  artifact is searched.
 
 To apply the documents of several sources, merge them into one
 ExternalArtifact with an
@@ -185,12 +196,12 @@ kubectl -n flux-system create secret generic database-mirror-tls \
 `.spec.database.proxySecretRef` names a Secret in the controller's namespace.
 Its keys are:
 
-| Key | Required | Meaning |
-|---|---|---|
-| `address` | Yes | Proxy URL with scheme `http`, `https` or `socks5`, such as `http://proxy.internal:3128`. |
-| `username` | No | Username for proxy authentication. |
-| `password` | No | Password for proxy authentication with `username`. |
-| `noProxy` | No | Comma-separated exceptions in `NO_PROXY` format, such as `registry.internal,10.0.0.0/8`. |
+- `address` (required): Proxy URL with scheme `http`, `https` or `socks5`, such
+  as `http://proxy.internal:3128`.
+- `username` (optional): Username for proxy authentication.
+- `password` (optional): Password for proxy authentication with `username`.
+- `noProxy` (optional): Comma-separated exceptions in `NO_PROXY` format, such as
+  `registry.internal,10.0.0.0/8`.
 
 ```sh
 kubectl -n flux-system create secret generic egress-proxy \
@@ -231,9 +242,11 @@ A missing or unusable database Secret or an unreachable scanner sets
 (`ProgressingWithRetry`). The controller retries with backoff.
 
 At startup the scanner waits for a valid ScannerConfig. While it waits, no
-database is fetched and no SBOM Job starts. On a supported cluster,
-VulnerabilityScans report `Ready=False` with reason `ScannerNotReady`. To
-request the defaults, create the object with an empty spec.
+database is fetched and no SBOM Job starts. On a supported cluster, a
+VulnerabilityScan reports the wait in `Reconciling`. If scanning is still
+unavailable 150 seconds after startup, including time spent waiting for the
+databases, the scan reports `Ready=False` with reason `ScannerNotReady`.
+To request the defaults, create the object with an empty spec.
 
 After a valid spec has been applied, an invalid edit or deletion of the
 ScannerConfig leaves the last applied settings in use. Deleting the ScannerConfig
@@ -252,11 +265,10 @@ build's age in the `DATABASE` column and the status of `VEXSourceReady` in the
 
 `.status.vexSource` describes the artifact of the [VEX source](#vex):
 
-| Field | Meaning |
-|---|---|
-| `lastAppliedRevision` | Revision of the artifact whose statements are in force. |
-| `lastAppliedDigest` | Digest of that artifact. |
-| `lastAttemptedRevision` | Revision of the last artifact the controller tried to apply. |
+- `lastAppliedRevision`: Revision of the artifact whose statements are in force.
+- `lastAppliedDigest`: Digest of that artifact.
+- `lastAttemptedRevision`: Revision of the last artifact the controller tried to
+  apply.
 
 ### Conditions
 
@@ -266,15 +278,27 @@ without waiting for the first database download.
 Compare the `Ready` condition's `observedGeneration` with `.metadata.generation`
 to check which spec it describes.
 
-| Condition | When |
-|---|---|
-| `Ready` | `True` with `ReconciliationSucceeded` when the settings are applied and the cluster supports image volumes. `False` with `InvalidSpec`, `ClusterNotSupported` or `ReconciliationFailed`. |
-| `Reconciling` | `True` with `ProgressingWithRetry` while the controller retries applying the settings or retries a failed first cluster check. |
-| `Stalled` | `True` with `InvalidSpec` when the settings cannot be applied until the spec is corrected, or with `ClusterNotSupported` when the settings are applied but the cluster does not support image volumes. |
-| `DatabaseReady` | `True` (`Succeeded`) when the databases are ready to scan with. `False` if a required database is missing (`DatabaseMissing`) or the vulnerability database exceeds `maxAge` (`DatabaseTooOld`). `Unknown` (`ScannerNotReady`) while the scanner is unreachable or unconfigured. |
-| `DatabaseFetchFailed` | `True` (`DownloadFailed`) while a database check or download has failed. The message names the database. A successful check clears it. |
-| `DiskPressure` | `True` (`VolumeFull`) while the scanner refuses SBOMs because its volume is low on space. |
-| `VEXSourceReady` | `True` (`Succeeded`) when the statements of the current artifact of the VEX source are in force. `False` (`ArtifactFailed`) when the source cannot be read or fetched, or its revision is rejected. Absent without `.spec.vex.sourceRef`. |
+- `Ready`: `True` with `ReconciliationSucceeded` when the settings are applied
+  and the cluster supports image volumes. `False` with `InvalidSpec`,
+  `ClusterNotSupported` or `ReconciliationFailed`.
+- `Reconciling`: `True` with `ProgressingWithRetry` while the controller retries
+  applying the settings or retries a failed first cluster check.
+- `Stalled`: `True` with `InvalidSpec` when the settings cannot be applied until
+  the spec is corrected, or with `ClusterNotSupported` when the settings are
+  applied but the cluster does not support image volumes.
+- `DatabaseReady`: `True` (`Succeeded`) when the databases are ready to scan
+  with. `False` if a required database is missing (`DatabaseMissing`) or the
+  vulnerability database exceeds `maxAge` (`DatabaseTooOld`). `Unknown`
+  (`ScannerNotReady`) while the scanner is unreachable or unconfigured.
+- `DatabaseFetchFailed`: `True` (`DownloadFailed`) while a database check or
+  download has failed. The message names the database. A successful check clears
+  it.
+- `DiskPressure`: `True` (`VolumeFull`) while the scanner refuses SBOMs because
+  its volume is low on space.
+- `VEXSourceReady`: `True` (`Succeeded`) when the statements of the current
+  artifact of the VEX source are in force. `False` (`ArtifactFailed`) when the
+  source cannot be read or fetched, or its revision is rejected. Absent without
+  `.spec.vex.sourceRef`.
 
 `ClusterNotSupported` means the API server is older than 1.35 or no Linux node
 meets the [image volume requirements](../../install.md#prerequisites). Upgrade
@@ -302,6 +326,36 @@ When something of a revision was skipped, the message of the condition has
 the counts, such as `Applied 7 documents, 31 statements; skipped 1 document,
 2 statements, 1 product`. A `VEXSkipped` warning event names the first five
 skips and the log of the controller the first 100.
+
+## ScannerConfig Events
+
+The controller emits the following Kubernetes events for the ScannerConfig.
+An event is sent when the state changes, not at every retry:
+
+- `Warning` `InvalidSpec`: The controller refuses the spec. The message says
+  which setting it cannot apply. Sent once for a generation.
+- `Warning` `ReconciliationFailed`: The settings cannot be applied, or support
+  for image volumes cannot be checked, and the controller retries. The message
+  says why, such as which database Secret it cannot read. Sent again when the
+  cause changes.
+- `Normal` `ReconciliationSucceeded`: `Ready` is `True` again after one of the
+  two warnings above.
+- `Warning` `DownloadFailed`: A database check or download failed. The message
+  names the database and gives the error.
+- `Normal` `Succeeded`: The download error is gone. The database can still be
+  too old to scan with, which `DatabaseReady` says.
+- `Warning` `VolumeFull`: The scanner refuses SBOMs because its volume is low
+  on space.
+- `Normal` `Succeeded`: The volume has room again.
+- `Warning` `ArtifactFailed`: The VEX source cannot be applied. Sent again when
+  the message changes.
+- `Warning` `VEXSkipped`: A VEX artifact was applied and part of it was
+  skipped. The message has the counts and the first five skips.
+- `Normal` `ReconciliationSucceeded`: A VEX artifact was applied with nothing
+  skipped. The message names the source and the revision.
+
+A scanner that does not answer sends no event here. The VulnerabilityScans
+report it with `ScannerNotReady` after 150 seconds.
 
 ## Examples
 

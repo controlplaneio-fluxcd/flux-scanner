@@ -114,23 +114,26 @@ func (s *Server) scan(ctx context.Context, key scanner.ImageKey, request scanReq
 		if !errors.Is(err, store.ErrReplaced) {
 			break
 		}
-		s.log.Info("scan thrown away, the SBOM changed while it was scanned", "image", key.String())
+		s.log.Info("scan thrown away, the SBOM changed while it was scanned", "key", key.String())
 	}
 	switch {
 	case err == nil:
 		s.forgetFailure(key)
 	case errors.Is(err, store.ErrNotFound):
-		// The SBOM is gone, or it was of no use and is gone now.
 		s.forgetFailure(key)
-		s.log.Info("no SBOM to scan", "image", key.String(), "reason", err.Error())
+		if errors.Is(err, scanner.ErrInvalidSBOM) {
+			s.log.Error("SBOM removed, the engine cannot read it", "key", key.String(), "error", err)
+		} else {
+			s.log.Info("no SBOM to scan", "key", key.String(), "reason", err.Error())
+		}
 	case errors.Is(err, errNoDatabase), errors.Is(err, errDatabaseTooOld):
 		// The SBOM waits for a usable build or a longer maximum age.
-		s.log.Info("scan put off", "image", key.String(), "reason", err.Error())
+		s.log.Info("scan put off", "key", key.String(), "reason", err.Error())
 	case ctx.Err() != nil:
 		// An interrupted scan is not a failure of the SBOM.
 	default:
 		recorded := s.setFailureOf(key, upload, err.Error())
-		s.log.Error("scan failed", "image", key.String(), "error", err, "uploadedSince", !recorded)
+		s.log.Error("scan failed", "key", key.String(), "error", err, "uploadedSince", !recorded)
 	}
 }
 

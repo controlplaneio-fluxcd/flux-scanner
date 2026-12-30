@@ -42,6 +42,7 @@ func (r *ScannerConfigReconciler) prepareVEX(ctx context.Context, obj *fluxcdv1.
 		s.loaded = true
 		s.attemptedRef = fluxcdv1.VEXSourceReference{}
 		s.attemptedRevision = ""
+		s.readDigest = ""
 		obj.Status.VEXSource = nil
 		conditions.Delete(obj, fluxcdv1.VEXSourceReadyCondition)
 		return nil
@@ -52,6 +53,8 @@ func (r *ScannerConfigReconciler) prepareVEX(ctx context.Context, obj *fluxcdv1.
 		r.sourceLimiter = scannerConfigRateLimiter(2 * time.Minute)
 		s.attemptedRef = key
 		s.attemptedRevision = ""
+		s.readDigest = ""
+		s.failureLogged = false
 	}
 	if !s.loaded {
 		s.loaded = true
@@ -66,36 +69,47 @@ func (r *ScannerConfigReconciler) prepareVEX(ctx context.Context, obj *fluxcdv1.
 func (r *ScannerConfigReconciler) reconcileVEX(ctx context.Context, obj *fluxcdv1.ScannerConfig, ref fluxcdv1.VEXSourceReference) error {
 	s := r.VEX
 	source := fmt.Sprintf("%s/%s/%s", ref.Kind, r.Namespace, ref.Name)
-	ctx = ctrl.LoggerInto(ctx, ctrl.LoggerFrom(ctx).WithValues("source", source))
+	log := ctrl.LoggerFrom(ctx).WithValues("source", source)
+	ctx = ctrl.LoggerInto(ctx, log)
 	key := cleanVEXRef(ref)
-	sentence, err := r.applyVEX(ctx, obj, source, key, ref.Path)
+	artifact, err := r.vexArtifact(ctx, key)
+	var sentence string
+	switch {
+	case apierrors.IsNotFound(err):
+		sentence = "the source was not found"
+	case apimeta.IsNoMatchError(err):
+		sentence = "the kind of the source is not installed"
+	case err != nil:
+		sentence = "the source could not be read"
+	case artifact == nil:
+		sentence = "the source has no artifact"
+		err = errors.New(sentence)
+	default:
+		log = log.WithValues("revision", artifact.Revision, "digest", artifact.Digest)
+		sentence, err = r.applyVEX(ctrl.LoggerInto(ctx, log), obj, source, key, ref.Path, artifact)
+	}
 	if err != nil && s.applied != nil && !s.applied.matches(key) {
 		s.remove(ctx)
 	}
-	r.setVEXStatus(obj, source, sentence)
+	warned := r.setVEXStatus(obj, source, sentence)
+	if err != nil {
+		if errors.Is(err, fetch.ErrFileNotFound) {
+			log = log.WithValues("httpStatus", http.StatusNotFound)
+		}
+		if warned || !s.failureLogged {
+			log.Error(err, "Failed to apply VEX source")
+			s.failureLogged = true
+		} else {
+			log.V(1).Info("Failed to apply VEX source", "error", err)
+		}
+	}
 	return err
 }
 
 // applyVEX stores and publishes a verified revision, returning a stable sentence on failure.
 func (r *ScannerConfigReconciler) applyVEX(ctx context.Context, obj *fluxcdv1.ScannerConfig, source string,
-	key fluxcdv1.VEXSourceReference, specPath string) (sentence string, err error) {
+	key fluxcdv1.VEXSourceReference, specPath string, artifact *meta.Artifact) (string, error) {
 	log := ctrl.LoggerFrom(ctx)
-	defer func() {
-		if err != nil {
-			log.Error(err, "Failed to apply VEX source")
-		}
-	}()
-	artifact, err := r.vexArtifact(ctx, key)
-	switch {
-	case apierrors.IsNotFound(err):
-		return "the source was not found", err
-	case apimeta.IsNoMatchError(err):
-		return "the kind of the source is not installed", err
-	case err != nil:
-		return "the source could not be read", err
-	case artifact == nil:
-		return "the source has no artifact", errors.New("the source has no artifact")
-	}
 	s := r.VEX
 	s.attemptedRevision = artifact.Revision
 	if s.applied.matches(key) && s.applied.Digest == artifact.Digest {
@@ -103,19 +117,23 @@ func (r *ScannerConfigReconciler) applyVEX(ctx context.Context, obj *fluxcdv1.Sc
 			record := *s.applied
 			record.Revision = artifact.Revision
 			if err := s.write(ctx, &record); err != nil {
-				log.Error(err, "Could not update stored VEX revision", "revision", record.Revision)
+				log.Error(err, "Could not update stored VEX revision")
 			}
 			s.applied = &record
 		}
 		return "", nil
 	}
 
-	log = log.WithValues("revision", artifact.Revision, "digest", artifact.Digest)
-	ctx = ctrl.LoggerInto(ctx, log)
-	reading, err := r.fetchVEX(ctx, artifact, key.Path, specPath)
+	fetchCtx := ctx
+	if s.readDigest != "" && s.readDigest == artifact.Digest {
+		fetchCtx = ctrl.LoggerInto(ctx, log.V(1))
+	}
+	reading, err := r.fetchVEX(fetchCtx, artifact, key.Path, specPath)
+	if reading != nil {
+		s.readDigest = artifact.Digest
+	}
 	switch {
 	case errors.Is(err, fetch.ErrFileNotFound):
-		log = log.WithValues("httpStatus", http.StatusNotFound)
 		return "the artifact was not found on the server", err
 	case errors.Is(err, fetch.ErrDigestMismatch):
 		return "the digest of the artifact does not match", err
@@ -179,6 +197,7 @@ func (r *ScannerConfigReconciler) vexArtifact(ctx context.Context, ref fluxcdv1.
 }
 
 // fetchVEX verifies the artifact and reads the selected files in bytewise path order.
+// It returns the reading even when the contents are rejected.
 func (r *ScannerConfigReconciler) fetchVEX(ctx context.Context, artifact *meta.Artifact, prefix, specPath string) (*vexReading, error) {
 	dir, err := os.MkdirTemp("", "vex-")
 	if err != nil {
@@ -240,7 +259,7 @@ func (r *ScannerConfigReconciler) fetchVEX(ctx context.Context, artifact *meta.A
 			return nil, err
 		}
 		if err := reading.add(vexFile{Path: name, Data: data}); err != nil {
-			return nil, err
+			return reading, err
 		}
 	}
 	return reading, reading.checkUsable()

@@ -328,7 +328,7 @@ func Test_failureMessages(t *testing.T) {
 	reasons := []string{
 		ReasonPlatformNotSupported, ReasonUnschedulable,
 		ReasonImagePullFailed, ReasonOutOfMemory, ReasonTempDirFull, ReasonDeadlineExceeded, ReasonJobDeadlineExceeded,
-		ReasonInterrupted, ReasonSBOMNotUploaded, ReasonJobExists, ReasonUnknown, scanner.ReasonScanFailed,
+		ReasonInterrupted, ReasonSBOMNotUploaded, ReasonJobExists, ReasonJobRefused, ReasonUnknown, scanner.ReasonScanFailed,
 	}
 	for _, code := range jobExitCodes {
 		g.Expect(code.Reason()).ToNot(Equal(ReasonUnknown), "exit code %d", code)

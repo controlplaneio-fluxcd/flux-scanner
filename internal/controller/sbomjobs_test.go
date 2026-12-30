@@ -4,11 +4,13 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -18,8 +20,10 @@ import (
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -1069,7 +1073,12 @@ func TestSBOMJobs_Completed(t *testing.T) {
 	unreachable, err := scannerclient.New("http://127.0.0.1:1", nil)
 	g.Expect(err).ToNot(HaveOccurred())
 	jobs.Scanner = unreachable
+	var log bytes.Buffer
+	jobs.log = debugLogger(&log)
 	g.Expect(jobs.Sync(ctx)).To(Succeed())
+	g.Expect(readLog(t, &log)).To(ContainElement(SatisfyAll(
+		HaveKeyWithValue("msg", "Failed to ask the scanner for the SBOM of a completed job"),
+		HaveKeyWithValue("level", "debug"), HaveKey("error"), HaveKeyWithValue("job", sbomJobName(images[2].key)))))
 	g.Expect(jobImages(ctx, g, tc.namespace)).To(ConsistOf(images[0].reference, images[2].reference))
 	g.Expect(request(ctx, g, jobs, images[2])).To(Equal(sbomState{}))
 
@@ -1369,6 +1378,146 @@ func TestSBOMJobs_JobExists(t *testing.T) {
 	}
 	g.Expect(jobImages(ctx, g, tc.namespace)).To(ConsistOf(images[0].reference))
 	g.Expect(getSBOMJob(ctx, g, tc.namespace, images[0].key).Labels).To(Equal(sbomJobLabels()))
+}
+
+func TestSBOMJobs_JobRefused(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	s := newScanTest(ctx, t, g)
+	serveArchives(t, s)
+	jobs := s.Jobs
+	jobs.options.MaxJobs = 1
+	images := newTestImages(4)
+	refused := images[:3]
+	for i, image := range refused {
+		s.run(ctx, g, s.obj, fmt.Sprintf("app-%d", i), image)
+	}
+	jobs.SetImages(client.ObjectKeyFromObject(s.obj), requestsOf(refused...))
+	for _, image := range images {
+		_, queued := jobs.request(image.key, image.reference, false)
+		g.Expect(queued).To(BeTrue())
+	}
+
+	const detail = "private admission diagnostic"
+	c, err := client.NewWithWatch(testEnv.Config, client.Options{Scheme: s.Scheme})
+	g.Expect(err).NotTo(HaveOccurred())
+	jobs.Client = interceptor.NewClient(c, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			switch obj.GetName() {
+			case sbomJobName(images[0].key):
+				return apierrors.NewForbidden(batchv1.Resource("jobs"), obj.GetName(), errors.New(detail))
+			case sbomJobName(images[1].key):
+				return apierrors.NewInvalid(batchv1.SchemeGroupVersion.WithKind("Job").GroupKind(), obj.GetName(),
+					field.ErrorList{field.Forbidden(field.NewPath("spec"), detail)})
+			case sbomJobName(images[2].key):
+				// A webhook denial without a code comes back as HTTP 400 with no reason.
+				return &apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusBadRequest, Message: detail}}
+			default:
+				return c.Create(ctx, obj, opts...)
+			}
+		},
+	})
+	var log bytes.Buffer
+	jobs.log = debugLogger(&log)
+	other := s.addScan(ctx, g)
+	s.reconcile(ctx, g, other)
+	g.Expect(s.sent()).To(ConsistOf(HavePrefix("Normal ReconciliationSucceeded ")))
+	g.Expect(jobImages(ctx, g, s.namespace)).To(ConsistOf(images[3].reference))
+	g.Expect(jobs.jobChanges).To(Receive())
+	g.Expect(jobs.requestsForJobChanges(ctx, struct{}{})).To(ConsistOf(HaveField("NamespacedName", client.ObjectKeyFromObject(s.obj))))
+	entries := readLog(t, &log)
+	for _, image := range refused {
+		g.Expect(entries).To(ContainElement(SatisfyAll(HaveKeyWithValue("reason", ReasonJobRefused),
+			HaveKeyWithValue("job", sbomJobName(image.key)), HaveKeyWithValue("image", image.reference),
+			HaveKeyWithValue("key", image.key.String()), HaveKeyWithValue("detail", ContainSubstring(detail)))))
+	}
+
+	g.Expect(s.reconcile(ctx, g, s.obj).RequeueAfter).To(Equal(minRetryDelay))
+	g.Expect(s.obj.Status.Coverage).To(Equal(&fluxcdv1.Coverage{Failed: len(refused)}))
+	g.Expect(s.sent()).To(ConsistOf(SatisfyAll(HavePrefix("Warning ScanFailed "),
+		ContainSubstring("JobRefused: API server refused to create the SBOM job"), Not(ContainSubstring(detail)))))
+	files := publishedFiles(t, resultArtifact(ctx, g, s.obj.Namespace).Status.Artifact)
+	g.Expect(fmt.Sprint(files["index.csv"])).To(ContainSubstring("API server refused to create the SBOM job"))
+	g.Expect(fmt.Sprint(files)).NotTo(ContainSubstring(detail))
+	g.Expect(fmt.Sprint(s.obj.Status.Conditions)).NotTo(ContainSubstring(detail))
+
+	jobs.Client = c
+	jobs.options.MaxJobs = len(images)
+	s.clock.Advance(minRetryDelay - time.Second)
+	g.Expect(s.reconcile(ctx, g, s.obj).RequeueAfter).To(Equal(time.Second))
+	g.Expect(jobImages(ctx, g, s.namespace)).To(ConsistOf(images[3].reference))
+	s.clock.Advance(time.Second)
+	s.reconcile(ctx, g, s.obj)
+	g.Expect(jobImages(ctx, g, s.namespace)).To(ConsistOf(references(images...)))
+}
+
+func TestSBOMJobs_RetryableCreateErrorsYieldToNextImage(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	s := newScanTest(ctx, t, g)
+	images := newTestImages(2)
+	for i, image := range images {
+		s.run(ctx, g, s.obj, fmt.Sprintf("app-%d", i), image)
+		_, queued := s.Jobs.request(image.key, image.reference, false)
+		g.Expect(queued).To(BeTrue())
+	}
+	c, err := client.NewWithWatch(testEnv.Config, client.Options{Scheme: s.Scheme})
+	g.Expect(err).NotTo(HaveOccurred())
+	var code int32
+	s.Jobs.Client = interceptor.NewClient(c, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if obj.GetName() == sbomJobName(images[0].key) {
+				return &apierrors.StatusError{ErrStatus: metav1.Status{Code: code}}
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	code = http.StatusRequestTimeout
+	g.Expect(s.reconcile(ctx, g, s.obj).RequeueAfter).To(Equal(jobRequeueDelay))
+	g.Expect(s.Jobs.queue).To(Equal([]scanner.ImageKey{images[1].key, images[0].key}))
+	g.Expect(jobImages(ctx, g, s.namespace)).To(BeEmpty())
+	for _, code = range []int32{http.StatusRequestTimeout, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		g.Expect(s.reconcile(ctx, g, s.obj).RequeueAfter).To(Equal(jobRequeueDelay))
+		g.Expect(s.Jobs.queue).To(Equal([]scanner.ImageKey{images[0].key}))
+		g.Expect(jobImages(ctx, g, s.namespace)).To(ConsistOf(images[1].reference))
+		g.Expect(s.sent()).To(BeEmpty())
+	}
+}
+
+func TestSBOMJobs_TransientCreateError(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	s := newScanTest(ctx, t, g)
+	image := newTestImages(1)[0]
+	s.run(ctx, g, s.obj, "app", image)
+	c, err := client.NewWithWatch(testEnv.Config, client.Options{Scheme: s.Scheme})
+	g.Expect(err).NotTo(HaveOccurred())
+	var createErr error
+	s.Jobs.Client = interceptor.NewClient(c, interceptor.Funcs{
+		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+			return createErr
+		},
+	})
+	var log bytes.Buffer
+	s.Jobs.log = debugLogger(&log)
+	for port := range 3 {
+		createErr = &net.OpError{Op: "read", Net: "tcp", Source: &net.TCPAddr{Port: 50000 + port},
+			Addr: &net.TCPAddr{Port: 6443}, Err: errors.New("connection reset by peer")}
+		g.Expect(s.reconcile(ctx, g, s.obj).RequeueAfter).To(Equal(jobRequeueDelay))
+		g.Expect(s.Jobs.queue).To(Equal([]scanner.ImageKey{image.key}))
+		g.Expect(s.sent()).To(BeEmpty())
+		if port == 0 {
+			g.Expect(readLog(t, &log)).To(ConsistOf(SatisfyAll(HaveKeyWithValue("error", createErr.Error()),
+				HaveKeyWithValue("job", sbomJobName(image.key)), HaveKeyWithValue("image", image.reference),
+				HaveKeyWithValue("key", image.key.String()))))
+		} else {
+			g.Expect(log.Len()).To(BeZero())
+		}
+	}
+	createErr = apierrors.NewServiceUnavailable("a different error")
+	s.reconcile(ctx, g, s.obj)
+	g.Expect(readLog(t, &log)).To(ConsistOf(HaveKeyWithValue("error", createErr.Error())))
+	s.Jobs.Client = c
+	s.reconcile(ctx, g, s.obj)
+	g.Expect(jobImages(ctx, g, s.namespace)).To(ConsistOf(image.reference))
+	g.Expect(s.Jobs.queue).To(BeEmpty())
 }
 
 // A failed pull delays only the reference the node could not pull.

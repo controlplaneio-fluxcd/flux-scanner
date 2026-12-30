@@ -81,9 +81,11 @@ spec:
 
 Run `kubectl -n flux-system get deploy flux-scanner` and look for `1/1` ready.
 
-The Deployment can be ready during the first database download. Until the
-databases are ready, a VulnerabilityScan shows `Ready=False` with reason
-`ScannerNotReady`. It starts scanning automatically afterwards.
+The Deployment can be ready during the first database download. For the first
+150 seconds after controller startup, a new VulnerabilityScan waiting for the
+databases shows `Ready=Unknown`. If it is still waiting at that point, it shows
+`Ready=False` with reason `ScannerNotReady`. Scanning starts automatically
+when the databases are ready.
 
 ### Install without Flux reconciling it
 
@@ -265,13 +267,14 @@ constraint that allows UID 0 and the `DAC_OVERRIDE` capability.
 ### Private registries
 
 The kubelet uses the node's registry mirrors, certificates and credentials
-when it provides the image volume.
+when it provides the image volume. What a scan needs depends on how the
+workload image is pulled:
 
-| How the workload image is pulled | What the scan needs |
-|---|---|
-| Public image, without credentials | Nothing |
-| With the node's credentials, from the runtime's registry settings or a cloud kubelet credential provider | Nothing |
-| With a pull secret in the workload's namespace | A pull secret with valid credentials for that registry on the `flux-scanner-sbom` service account |
+- A public image, without credentials: nothing.
+- With the node's credentials, from the runtime's registry settings or a cloud
+  kubelet credential provider: nothing.
+- With a pull secret in the workload's namespace: a pull secret with valid
+  credentials for that registry on the `flux-scanner-sbom` service account.
 
 For an image pulled with a workload secret, Kubernetes checks credentials even
 when the image is cached. Without valid credentials the kubelet cannot mount
@@ -427,7 +430,7 @@ remains.
   are not scanned. They are reported as `PlatformNotSupported`.
 - An SBOM Job runs as a non-root user with group 0, so it reads the files
   open to that group. The directories it cannot open are missing from the
-  SBOM, and the controller's log names them. To read them, set
+  SBOM, and the controller logs them with `--log-level=debug`. To read them, set
   [`spec.sbom.job.runAsRoot`](#reading-images-as-root).
 - Grype matches a RapidFort image marked only by its `maintainer` label
   against the plain distribution.

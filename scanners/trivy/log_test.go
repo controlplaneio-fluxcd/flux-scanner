@@ -70,7 +70,6 @@ func TestLogHandler(t *testing.T) {
 				trivylog.WithPrefix("dpkg").Debug("Failed to parse", trivylog.String("file", "a"), trivylog.Err(unknown))
 				trivylog.WithPrefix("jar").Debug("Walk error", trivylog.FilePath("a"), trivylog.Err(unknown))
 			},
-			wantLog: []string{"This OS version is not on the EOL list"},
 		},
 		{
 			name: "an analysis error that no function of Trivy wrapped",
@@ -278,10 +277,11 @@ func TestChildLogHandler(t *testing.T) {
 	trivylog.WithPrefix("alpine").Warn("Mixing Alpine versions is unsupported",
 		trivylog.String("os", "3.20"), trivylog.String("repository", "3.21"))
 	trivylog.Warn("two\nlines")
-	// The warnings that say nothing of the image, as Trivy writes them.
 	trivylog.Warnf("Using severities from other vendors for some vulnerabilities. Read %s for details.",
 		doc.URL("guide/scanner/vulnerability/", "severity-selection"))
 	trivylog.Warn("The vulnerability detection may be insufficient because security updates are not provided")
+	trivylog.Warn("This OS version is no longer supported by the distribution")
+	trivylog.Warn("This OS version is not on the EOL list")
 	trivylog.Warn(`e.g. files under "/lib/apk/db/", "/var/lib/dpkg/" and "/var/lib/rpm"`)
 	// Another text is passed on, and so is an error with that text.
 	trivylog.Warn("Using severities from other vendors for some vulnerabilities.")

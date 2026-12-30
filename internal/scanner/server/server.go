@@ -418,7 +418,7 @@ func (s *Server) serve(ctx context.Context, listener net.Listener) error {
 	}()
 
 	s.log.Info("scanner started", "address", listener.Addr().String(),
-		"engine", s.info.Name, "version", s.info.Version, "sbomRevision", s.info.SBOMRevision)
+		"engine", s.info.Name, "engineVersion", s.info.Version, "sbomRevision", s.info.SBOMRevision)
 	runErr := s.Run(ctx)
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), s.shutdownTimeout)

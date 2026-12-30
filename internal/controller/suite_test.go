@@ -170,8 +170,7 @@ type testController struct {
 	// node can run SBOM Jobs for the test images.
 	node *corev1.Node
 
-	// clock is the clock of the SBOM Jobs: moving it lets the delay
-	// after a failed Job pass.
+	// clock controls scanner outages and Job retry delays.
 	clock *fake.Clock
 }
 
@@ -189,10 +188,10 @@ func newTestController(t *testing.T, opts ...fake.Option) *testController {
 	})).To(Succeed())
 
 	sc := fake.Start(t, opts...)
-	monitor := NewScannerMonitor(sc.Client, 0)
+	clock := fake.NewClock()
+	monitor := newScannerMonitor(sc.Client, 0, clock.Now)
 	monitor.Poll(ctx)
 
-	clock := fake.NewClock()
 	jobs := NewSBOMJobs(testClient, testClient, sc.Client, monitor, testJobOptions(ns.Name))
 	jobs.now = clock.Now
 	node := createNode(ctx, t, g, testPlatform.OS, testPlatform.Arch)

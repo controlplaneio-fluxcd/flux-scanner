@@ -55,19 +55,19 @@ const (
 // The process is killed when ctx ends and when it writes more than the
 // limit of the engine. The error wraps scanner.ErrInvalidSBOM when the
 // process says that it cannot make sense of the SBOM. A successful process
-// returns its EngineScan as JSON. What Trivy warns about in the process
-// is logged as one warning, with the image that ctx names.
+// returns its EngineScan as JSON. Warnings that pass the log filter share
+// one record with the image key from ctx.
 func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanner.EngineScan, error) {
 	args := []string{commandScan, "--" + flagDatabaseDir, databaseDir, "--" + flagSBOM, sbomPath}
 	if e.now != nil {
 		args = append(args, "--"+flagNow, e.now().UTC().Format(time.RFC3339Nano))
 	}
 	output, warnings, err := e.runChild(ctx, args...)
-	var image []any
+	var fields []any
 	if key, ok := scanner.ImageKeyFrom(ctx); ok {
-		image = []any{"image", key.String()}
+		fields = []any{"key", key.String()}
 	}
-	warnings.log(ctx, e.log, "trivy warned during the scan", image...)
+	warnings.log(ctx, e.log, "trivy warned during the scan", fields...)
 	if err != nil {
 		var child *childError
 		if errors.As(err, &child) && child.exitCode == exitInvalidSBOM {

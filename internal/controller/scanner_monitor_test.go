@@ -119,6 +119,8 @@ func TestScannerMonitor_Poll(t *testing.T) {
 	g.Expect(changed(monitor)).To(BeFalse())
 
 	// The first read is a change: the scanner answers, and cannot scan.
+	var log bytes.Buffer
+	ctx = ctrl.LoggerInto(ctx, zap.New(zap.WriteTo(&log)))
 	monitor.Poll(ctx)
 	status, err = monitor.Status()
 	g.Expect(err).ToNot(HaveOccurred())
@@ -127,10 +129,13 @@ func TestScannerMonitor_Poll(t *testing.T) {
 	g.Expect(status.Ready).To(BeFalse())
 	g.Expect(monitor.Ready()).To(BeFalse())
 	g.Expect(changed(monitor)).To(BeTrue())
+	g.Expect(readLog(t, &log)).To(ConsistOf(SatisfyAll(HaveKeyWithValue("msg", "Scanner is not ready"),
+		HaveKeyWithValue("reason", scannerNotReady(status, nil)), Not(HaveKey("sbomRevision")))))
 
 	// A read that finds the same is no change.
 	monitor.Poll(ctx)
 	g.Expect(changed(monitor)).To(BeFalse())
+	g.Expect(log.Len()).To(BeZero())
 
 	// The scanner downloads its database.
 	g.Expect(sc.Engine.PublishDatabase(fake.DefaultDatabaseBuild, sc.Clock.Now(), fake.DefaultAdvisories()...)).To(Succeed())
@@ -140,6 +145,9 @@ func TestScannerMonitor_Poll(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(status.Ready).To(BeTrue())
 	g.Expect(status.Database.Build).To(Equal(fake.DefaultDatabaseBuild))
+	g.Expect(readLog(t, &log)).To(ConsistOf(SatisfyAll(HaveKeyWithValue("msg", "Scanner is ready"),
+		HaveKeyWithValue("engineVersion", status.EngineVersion), HaveKeyWithValue("databaseBuild", status.Database.Build),
+		HaveKey("javaIndexBuild"), Not(HaveKey("reason")), Not(HaveKey("sbomRevision")))))
 	g.Expect(monitor.Ready()).To(BeTrue())
 	g.Expect(changed(monitor)).To(BeTrue())
 
@@ -215,10 +223,8 @@ func TestScannerMonitor_StartupLogs(t *testing.T) {
 			var log bytes.Buffer
 			ctx := ctrl.LoggerInto(t.Context(), zap.New(zap.WriteTo(&log)))
 			unreachable := unreachableScanner(g)
-			monitor := NewScannerMonitor(unreachable, 0)
 			clock := fake.NewClock()
-			monitor.now = clock.Now
-			monitor.startupDeadline = clock.Now().Add(scannerStartupPeriod)
+			monitor := newScannerMonitor(unreachable, 0, clock.Now)
 			expectFailureLog := func(level string) {
 				t.Helper()
 				_, err := monitor.Status()

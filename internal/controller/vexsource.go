@@ -31,7 +31,7 @@ const (
 )
 
 // VEXStore publishes immutable statements to the scans. Only the ScannerConfig
-// worker accesses the stored documents, their counts and the attempted revision.
+// worker accesses the stored documents and the source reconciliation state.
 type VEXStore struct {
 	source  atomic.Pointer[vex.Source]
 	changes chan event.TypedGenericEvent[struct{}]
@@ -42,6 +42,8 @@ type VEXStore struct {
 	counts            vexCounts
 	attemptedRef      fluxcdv1.VEXSourceReference
 	attemptedRevision string
+	readDigest        string
+	failureLogged     bool
 }
 
 // NewVEXStore returns a store that loads its file once the ScannerConfig is known.

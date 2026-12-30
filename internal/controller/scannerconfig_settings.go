@@ -19,6 +19,7 @@ import (
 
 	"github.com/fluxcd/pkg/runtime/secrets"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -28,6 +29,22 @@ import (
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
+
+const (
+	clusterCheckFailure  = "Could not check support for image volumes"
+	sendSettingsFailure  = "could not send settings to the scanner (/v1/config)"
+	scannerDoesNotAnswer = "the scanner does not answer"
+)
+
+// settingsError keeps the original condition detail separate from the stable, public error.
+type settingsError struct {
+	detail  error
+	message string
+}
+
+func (e *settingsError) Error() string { return e.message }
+
+func (e *settingsError) Unwrap() error { return e.detail }
 
 // jobSettings returns the SBOM Job settings with defaults for omitted fields.
 func jobSettings(spec fluxcdv1.ScannerConfigSpec) sbomJobSettings {
@@ -137,7 +154,15 @@ func (r *ScannerConfigReconciler) databaseSecrets(ctx context.Context, c *scanne
 	read := func(name string) (*corev1.Secret, error) {
 		secret := &corev1.Secret{}
 		if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, secret); err != nil {
-			return nil, fmt.Errorf("cannot read database Secret %q: %w", name, err)
+			detail := fmt.Errorf("cannot read database Secret %q: %w", name, err)
+			msg := fmt.Sprintf("cannot read database Secret %q", name)
+			switch {
+			case apierrors.IsNotFound(err):
+				msg += ": not found"
+			case apierrors.IsForbidden(err):
+				msg += ": access forbidden"
+			}
+			return nil, &settingsError{detail: detail, message: msg}
 		}
 		return secret, nil
 	}
@@ -148,7 +173,10 @@ func (r *ScannerConfigReconciler) databaseSecrets(ctx context.Context, c *scanne
 		}
 		for _, key := range []string{secrets.LegacyKeyCACert, secrets.LegacyKeyTLSCert, secrets.LegacyKeyTLSPrivateKey} {
 			if _, ok := secret.Data[key]; ok {
-				return fmt.Errorf("database certificate Secret %q contains legacy key %q; use ca.crt, tls.crt and tls.key", ref.Name, key)
+				return &settingsError{
+					detail:  fmt.Errorf("database certificate Secret %q contains legacy key %q; use ca.crt, tls.crt and tls.key", ref.Name, key),
+					message: fmt.Sprintf("database certificate Secret %q contains legacy keys; use ca.crt, tls.crt and tls.key", ref.Name),
+				}
 			}
 		}
 		c.DatabaseTLS = &scanner.TLSConfig{

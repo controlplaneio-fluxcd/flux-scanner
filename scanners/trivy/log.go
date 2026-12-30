@@ -372,16 +372,18 @@ func describe(record slog.Record) string {
 	return text.String()
 }
 
-// adviceWarnings are the warnings of Trivy that say nothing of the image
-// that is read or scanned, as Trivy writes them: a hint for a person at
-// a terminal, which follows a warning that does or, for the first, comes
-// with nearly every scan. They are not passed on to the log.
+// adviceWarnings are the warnings of Trivy that are not passed on to the
+// log, as Trivy writes them: hints for a person at a terminal, and what
+// it says of the end of life of a release, which a scan reports as the
+// END-OF-LIFE finding.
 var adviceWarnings = []string{
 	// pkg/vulnerability, once for a process.
 	fmt.Sprintf("Using severities from other vendors for some vulnerabilities. Read %s for details.",
 		doc.URL("guide/scanner/vulnerability/", "severity-selection")),
-	// pkg/scan, after "This OS version is no longer supported by the
-	// distribution".
+	// pkg/detector/ospkg/version.
+	"This OS version is not on the EOL list",
+	// pkg/scan, and the hint that follows it.
+	"This OS version is no longer supported by the distribution",
 	"The vulnerability detection may be insufficient because security updates are not provided",
 	// pkg/scan/local, after "No OS package is detected".
 	`e.g. files under "/lib/apk/db/", "/var/lib/dpkg/" and "/var/lib/rpm"`,

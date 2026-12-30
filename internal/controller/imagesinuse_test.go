@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -18,6 +19,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
@@ -219,7 +221,10 @@ func TestVulnerabilityScanReconciler_sendImagesInUse(t *testing.T) {
 		node:       s.arm64.Name,
 		containers: []testContainer{imageContainer(unknownNode)},
 	})
-	g.Expect(s.sendImagesInUse(ctx)).To(Succeed())
+	var log bytes.Buffer
+	g.Expect(s.sendImagesInUse(ctrl.LoggerInto(ctx, debugLogger(&log)))).To(Succeed())
+	g.Expect(readLog(t, &log)).To(ContainElement(SatisfyAll(
+		HaveKeyWithValue("msg", "Sent the list of the images in use to the scanner"), HaveKeyWithValue("level", "debug"))))
 	g.Expect(stored(inUse)).To(BeTrue())
 	g.Expect(stored(unknownNode)).To(BeTrue())
 	g.Expect(stored(unused)).To(BeFalse())

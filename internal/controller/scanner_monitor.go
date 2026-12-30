@@ -65,7 +65,10 @@ type ScannerMonitor struct {
 	// The retention endpoint takes its first list only after configuration.
 	firstConfigured chan struct{}
 	configuredOnce  sync.Once
-	startupDeadline time.Time
+
+	// graceDeadline is zero once the scanner is ready and the controller's startup checks are done.
+	graceDeadline   time.Time
+	controllerReady bool
 	waiting         bool
 
 	// changes gets an event when the state changes. It holds one event:
@@ -89,13 +92,17 @@ type scannerState struct {
 // NewScannerMonitor returns a monitor of the scanner behind the client.
 // The startup period begins here. It knows nothing of the scanner until its first Poll.
 func NewScannerMonitor(scannerClient *scannerclient.Client, interval time.Duration) *ScannerMonitor {
+	return newScannerMonitor(scannerClient, interval, time.Now)
+}
+
+func newScannerMonitor(scannerClient *scannerclient.Client, interval time.Duration, now func() time.Time) *ScannerMonitor {
 	return &ScannerMonitor{
 		Scanner:         scannerClient,
 		Interval:        interval,
-		now:             time.Now,
+		now:             now,
 		after:           time.After,
 		firstConfigured: make(chan struct{}),
-		startupDeadline: time.Now().Add(scannerStartupPeriod),
+		graceDeadline:   now().Add(scannerStartupPeriod),
 		changes:         make(chan event.TypedGenericEvent[struct{}], 1),
 		configChanges:   make(chan event.TypedGenericEvent[struct{}], 1),
 	}
@@ -147,7 +154,7 @@ func (m *ScannerMonitor) Poll(ctx context.Context) {
 		if status.Configured {
 			digest = status.ConfigDigest
 		}
-		state.ready = status.Ready
+		state.ready = status.Configured && status.Ready
 		state.engine = status.Engine
 		state.version = status.EngineVersion
 		state.revision = status.SBOMRevision
@@ -161,13 +168,12 @@ func (m *ScannerMonitor) Poll(ctx context.Context) {
 	changed := state != m.state
 	configChanged := !m.state.known || digest != m.configDigest || scannerConfigChanged(m.status, status)
 	m.configDigest = digest
-	if err == nil && !m.startupDeadline.IsZero() {
-		m.startupDeadline = time.Time{}
-	}
-	if err == nil && status.Configured {
+	if state.configured {
 		m.configuredOnce.Do(func() { close(m.firstConfigured) })
 	}
-	waiting := err != nil && m.now().Before(m.startupDeadline)
+	m.updateGraceDeadline(state.ready)
+	// Only a missing first answer is expected in the monitor's startup log.
+	waiting := err != nil && (!m.state.known || m.waiting) && m.now().Before(m.graceDeadline)
 	report := changed || waiting != m.waiting
 	m.waiting = waiting
 	m.status, m.err, m.state = status, err, state
@@ -188,14 +194,18 @@ func (m *ScannerMonitor) Poll(ctx context.Context) {
 	case err != nil:
 		log.Error(err, "The scanner does not answer")
 	default:
-		log.Info("The state of the scanner changed",
+		log = log.WithValues(
 			"engine", state.engine,
 			"engineVersion", state.version,
-			"sbomRevision", state.revision,
 			"configured", state.configured,
 			"ready", state.ready,
-			"database", state.database,
-			"javaIndex", state.javaIndex)
+			"databaseBuild", state.database,
+			"javaIndexBuild", state.javaIndex)
+		if state.ready {
+			log.Info("Scanner is ready")
+		} else {
+			log.Info("Scanner is not ready", "reason", scannerNotReady(status, nil))
+		}
 	}
 	if !changed {
 		return
@@ -203,6 +213,23 @@ func (m *ScannerMonitor) Poll(ctx context.Context) {
 	select {
 	case m.changes <- event.TypedGenericEvent[struct{}]{}:
 	default:
+	}
+}
+
+// setControllerReady reports whether the controller has Job settings and knows the cluster's support.
+func (m *ScannerMonitor) setControllerReady(ready bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.controllerReady = ready
+	m.updateGraceDeadline(m.state.ready)
+}
+
+// updateGraceDeadline times one uninterrupted wait, even if its cause changes. The caller holds the lock.
+func (m *ScannerMonitor) updateGraceDeadline(scannerReady bool) {
+	if scannerReady && m.controllerReady {
+		m.graceDeadline = time.Time{}
+	} else if m.graceDeadline.IsZero() {
+		m.graceDeadline = m.now().Add(scannerStartupPeriod)
 	}
 }
 
@@ -256,6 +283,13 @@ func (m *ScannerMonitor) Status() (*scanner.Status, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.status, m.err
+}
+
+// scanStatus returns one poll's status, why it cannot scan, and the time left for startup or recovery.
+func (m *ScannerMonitor) scanStatus() (*scanner.Status, string, time.Duration) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.status, scannerNotReady(m.status, m.err), max(0, m.graceDeadline.Sub(m.now()))
 }
 
 // Ready says whether the scanner could scan when its status was last
