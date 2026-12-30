@@ -394,6 +394,15 @@ cosign verify \
   ghcr.io/controlplaneio-fluxcd/flux-scanner-manifests:$VERSION
 ```
 
+Each of the four also has a GitHub attestation of its build provenance, which
+the GitHub CLI verifies:
+
+```sh
+gh attestation verify \
+  oci://ghcr.io/controlplaneio-fluxcd/flux-scanner:$VERSION \
+  --repo controlplaneio-fluxcd/flux-scanner
+```
+
 ## Uninstall
 
 First delete the VulnerabilityScans from every namespace, removing them from
