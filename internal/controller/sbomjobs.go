@@ -871,6 +871,7 @@ func (s *SBOMJobs) readEnd(ctx context.Context, job *batchv1.Job) error {
 	}
 
 	var failure *imageFailure
+	var closedDirs string
 	stopped := true
 	_, succeeded := sbomJobFinished(job)
 	pod, err := s.jobPod(ctx, job, succeeded)
@@ -887,7 +888,7 @@ func (s *SBOMJobs) readEnd(ctx context.Context, job *batchv1.Job) error {
 			failure = newImageFailure(ReasonSBOMNotUploaded, "the job completed")
 		} else if terminated := sbomContainerState(pod).Terminated; terminated != nil && terminated.ExitCode == 0 {
 			if message := commandMessage(terminated); message.Code == scanner.ExitOK && message.HasClosedDirs {
-				ctx = ctrl.LoggerInto(ctx, log.WithValues("detail", message.Message))
+				closedDirs = message.Message
 			}
 		}
 	} else {
@@ -898,6 +899,9 @@ func (s *SBOMJobs) readEnd(ctx context.Context, job *batchv1.Job) error {
 	entry := s.recordEnd(ctx, job, failure, false)
 	if entry == nil {
 		return nil
+	}
+	if closedDirs != "" {
+		log.V(1).Info("SBOM job could not open image directories", "job", job.Name, "detail", closedDirs)
 	}
 
 	// The Job keeps its place until it is deleted, so that the next Job

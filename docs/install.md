@@ -427,7 +427,7 @@ remains.
   are not scanned. They are reported as `PlatformNotSupported`.
 - An SBOM Job runs as a non-root user with group 0, so it reads the files
   open to that group. The directories it cannot open are missing from the
-  SBOM, and the controller's log names them. To read them, set
+  SBOM, and the controller logs them with `--log-level=debug`. To read them, set
   [`spec.sbom.job.runAsRoot`](#reading-images-as-root).
 - Grype matches a RapidFort image marked only by its `maintainer` label
   against the plain distribution.
