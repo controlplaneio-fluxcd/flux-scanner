@@ -30,13 +30,14 @@ const (
 	colLocation
 	colWorkloads
 	colPublishedDate
+	colFirstSeen
 )
 
 // kevMark is the content of the kev column of a known-exploited finding.
 const kevMark = "kev"
 
 // findingRow is a finding as a line of the file of an image,
-// with its sort keys and the publication time used for latestPublished.
+// with its sort keys and the timestamps used in the scan status.
 type findingRow struct {
 	// cells holds the cells of the line in the order of findingHeader.
 	cells []string
@@ -45,6 +46,7 @@ type findingRow struct {
 	severity int
 
 	published *time.Time
+	firstSeen time.Time
 
 	// hasRisk says that the risk column is not empty.
 	hasRisk bool
@@ -66,8 +68,8 @@ type suppressedRow struct {
 // the findings of the selected severities only.
 func (o options) findingRows(findings []scanner.Finding, workloads string) []findingRow {
 	rows := make([]findingRow, 0, len(findings))
-	for _, finding := range findings {
-		if row := o.findingRow(finding, workloads); o.selected[row.severity] {
+	for i, finding := range findings {
+		if row := o.findingRow(finding, workloads, i); o.selected[row.severity] {
 			rows = append(rows, row)
 		}
 	}
@@ -78,20 +80,21 @@ func (o options) findingRows(findings []scanner.Finding, workloads string) []fin
 // suppressedRows returns the lines of suppressed.csv for one image, in the
 // order their findings would have in the file of the image. Findings of a
 // severity that is not selected are left out here too.
-func (o options) suppressedRows(suppressed []Suppressed, workloads, file string) [][]string {
+func (o options) suppressedRows(suppressed []Suppressed, workloads, file string, offset int) [][]string {
 	rows := make([]suppressedRow, 0, len(suppressed))
-	for _, s := range suppressed {
-		finding := o.findingRow(s.Finding, workloads)
+	for i, s := range suppressed {
+		finding := o.findingRow(s.Finding, workloads, offset+i)
 		if !o.selected[finding.severity] {
 			continue
 		}
-		// The VEX columns break ties before the publication date.
-		published := finding.cells[colPublishedDate]
+		// The VEX columns break ties before the dates.
+		dates := finding.cells[colPublishedDate:]
 		finding.cells = finding.cells[:colPublishedDate]
 		cells := make([]string, 0, len(suppressedHeader))
 		cells = append(cells, cleanCell(string(s.Status)), cleanCell(string(s.Justification)))
 		cells = append(cells, finding.cells...)
-		cells = append(cells, file, cleanCell(s.Document), cleanCell(s.ImpactStatement), published)
+		cells = append(cells, file, cleanCell(s.Document), cleanCell(s.ImpactStatement))
+		cells = append(cells, dates...)
 		rows = append(rows, suppressedRow{finding: finding, cells: cells})
 	}
 	slices.SortFunc(rows, func(a, b suppressedRow) int {
@@ -108,7 +111,7 @@ func (o options) suppressedRows(suppressed []Suppressed, workloads, file string)
 // findingRow turns a finding into a line. The severity and the fix state
 // are made one of the values of the format, and the kev column is filled
 // only when the engine has a known-exploited list.
-func (o options) findingRow(f scanner.Finding, workloads string) findingRow {
+func (o options) findingRow(f scanner.Finding, workloads string, index int) findingRow {
 	severity := scanner.ParseSeverity(string(f.Severity))
 
 	state := f.State
@@ -130,6 +133,7 @@ func (o options) findingRow(f scanner.Finding, workloads string) findingRow {
 	}
 
 	row := findingRow{severity: slices.Index(severities, severity), published: f.Published}
+	row.firstSeen = o.firstSeen(o.image, index).UTC()
 	risk := formatNumber(f.Risk)
 	if risk != "" {
 		row.hasRisk = true
@@ -154,6 +158,7 @@ func (o options) findingRow(f scanner.Finding, workloads string) findingRow {
 	if f.Published != nil {
 		row.cells[colPublishedDate] = f.Published.UTC().Format(time.DateOnly)
 	}
+	row.cells[colFirstSeen] = row.firstSeen.Format(time.DateOnly)
 	return row
 }
 

@@ -354,16 +354,17 @@ The columns of an image's file, in order:
 - `risk`: Grype's risk score; empty with Trivy.
 - `location`: The file in the image where the package was found.
 - `workloads`: The [workloads](#workloads) that run the image, as in the index.
-- `published_date`: The UTC day the vulnerability record was published in the
-  engine's database, or empty if the database has no date. With Grype, a
-  distribution record without its own date takes the date of its CVE in NVD.
-  The two engines can give different days for the same vulnerability.
+- `published_date`: The UTC day the vulnerability was published, or empty when
+  the engine's database has no date. The two engines can give different days
+  for the same vulnerability.
+- `first_seen`: The UTC day the finding was [first found](#when-a-finding-keeps-its-date)
+  in this image repository of the namespace.
 
 ```csv
-severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,published_date
-high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache,2026-12-08
-critical,not-fixed,CVE-2026-151129,,perl-base,5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,Deployment/cache,2026-12-14
-high,fixed,GO-2026-7052,CVE-2026-97047,stdlib,go1.27.4,1.27.5,golang,1.3,,0.94,/agent-sandbox-controller,Deployment/agent-sandbox-controller,2026-12-21
+severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,published_date,first_seen
+high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache,2026-12-08,2026-12-26
+critical,not-fixed,CVE-2026-151129,,perl-base,5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,Deployment/cache,2026-12-14,2026-12-26
+high,fixed,GO-2026-7052,CVE-2026-97047,stdlib,go1.27.4,1.27.5,golang,1.3,,0.94,/agent-sandbox-controller,Deployment/agent-sandbox-controller,2026-12-21,2026-12-26
 ```
 
 The first two lines are from the Valkey image, as its file is without the VEX
@@ -382,6 +383,19 @@ what the status counts: a search for `^critical,` returns the findings behind
 Both engines leave out the vulnerabilities of the Linux kernel on its header
 packages, such as `linux-libc-dev`, `linux-headers-*`, `linux-kbuild-*` and
 `kernel-headers`, because those packages hold no kernel code that runs.
+
+#### When a finding keeps its date
+
+A finding keeps its `first_seen` date across the tags, digests, platforms and
+workloads of an image repository, and when its package is upgraded. The date
+is recorded also while the finding is suppressed or its severity is not selected.
+
+A new date starts when:
+
+- the image moves to another registry or repository;
+- the finding returns after 90 days of scans that did not find it;
+- the VulnerabilityScan is deleted and created again, or the volume of the
+  controller is lost.
 
 #### End of life
 
@@ -416,11 +430,11 @@ The columns of `suppressed.csv`, in order:
 - `document`: Path of the OpenVEX document in the artifact of the
   [VEX source](scannerconfig.md#vex); empty for an inline statement.
 - `impact_statement`: The statement's impact statement; may be empty.
-- `published_date`: The UTC publication day, as in the image's file.
+- `published_date` and `first_seen`: The last two columns of an image's file.
 
 ```csv
-vex,justification,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,impact_statement,published_date
-not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,,Valkey does not use sqlite,2026-12-08
+vex,justification,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,impact_statement,published_date,first_seen
+not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,,Valkey does not use sqlite,2026-12-08,2026-12-26
 ```
 
 - A suppressed line starts with `not_affected,` or `fixed,`, so it cannot match
@@ -487,7 +501,13 @@ grep -r '^critical,fixed,' images/
 grep -r 'CVE-2026-97047' images/
 
 # Which findings have records published in December 2026?
-grep -rE ',2026-12-[0-9]{2}$' images/
+grep -rE ',2026-12-[0-9]{2},[0-9-]+$' images/
+
+# What first appeared on December 26, suppressed findings included?
+grep -r ',2026-12-26$' .
+
+# Which findings have been open since before December 2026?
+find images -name '*.csv' -type f -exec awk -F, 'FNR > 1 && $NF < "2026-12-01"' {} +
 
 # Was a finding suppressed, and why?
 grep 'CVE-2026-119586' suppressed.csv

@@ -22,6 +22,8 @@ and patch the affected workloads.
   vulnerability databases update.
 - Read totals from the `VulnerabilityScan` status and per-image CSV findings
   from its Flux artifact.
+- See when each finding first appeared in a namespace, across image and
+  package updates.
 - Let AI agents read the status and search the artifact through the
   [Flux MCP Server](https://fluxoperator.dev/mcp-server/).
 - Suppress findings with OpenVEX documents from a Flux source or inline in a

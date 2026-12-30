@@ -1,5 +1,5 @@
-severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,published_date
-critical,unknown,CVE-2026-20003,,stdlib,v1.27.4,1.26.12;1.27.5,golang,,,,usr/bin/app,Deployment/cache,
-high,fixed,CVE-2026-20000,,libz,3.0,3.1,deb,,,,,Deployment/cache,
-high,not-fixed,CVE-2026-20001,,liba,2.0,,deb,,,,,Deployment/cache,
-medium,fixed,CVE-2026-20002,,libb,1.0,1.1,deb,,,,,Deployment/cache,
+severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,published_date,first_seen
+critical,unknown,CVE-2026-20003,,stdlib,v1.27.4,1.26.12;1.27.5,golang,,,,usr/bin/app,Deployment/cache,,2026-12-26
+high,fixed,CVE-2026-20000,,libz,3.0,3.1,deb,,,,,Deployment/cache,,2026-12-26
+high,not-fixed,CVE-2026-20001,,liba,2.0,,deb,,,,,Deployment/cache,,2026-12-26
+medium,fixed,CVE-2026-20002,,libb,1.0,1.1,deb,,,,,Deployment/cache,,2026-12-26

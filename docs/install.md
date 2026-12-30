@@ -413,8 +413,8 @@ gh attestation verify \
 
 First delete the VulnerabilityScans from every namespace, removing them from
 Git if Flux manages them. Wait until `kubectl get vulnerabilityscans -A` shows
-none: each finalizer removes its ExternalArtifact and archive files while the
-controller is still running.
+none: each finalizer removes its ExternalArtifact, archive files and findings
+history while the controller is still running.
 
 Then remove the `flux-scanner` Kustomization and OCIRepository from the manifests
 Flux reconciles. With `prune: true`, Flux deletes the installed resources,

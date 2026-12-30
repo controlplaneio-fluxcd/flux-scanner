@@ -1,2 +1,2 @@
-vex,justification,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,impact_statement,published_date
-not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/app,images/docker.io/team/app/5047a8649f16-linux-arm64.csv,,Valkey does not use sqlite,2026-12-08
+vex,justification,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,impact_statement,published_date,first_seen
+not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/app,images/docker.io/team/app/5047a8649f16-linux-arm64.csv,,Valkey does not use sqlite,2026-12-08,2026-12-26
