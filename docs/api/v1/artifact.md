@@ -377,7 +377,7 @@ the scanner has no score for the finding, which is not a score of `0`.
 Only findings of the severities selected by `.spec.severities` are in the file,
 and the "negligible" severity of Grype is written as `low`. The file holds exactly
 what the status counts: a search for `^critical,` returns the findings behind
-`.status.summary.critical`.
+`.status.findings.critical.count`.
 
 Both engines leave out the vulnerabilities of the Linux kernel on its header
 packages, such as `linux-libc-dev`, `linux-headers-*`, `linux-kbuild-*` and
@@ -402,7 +402,7 @@ namespace. A namespace where no statement matched has no `suppressed.csv`.
 Findings of the severities that `.spec.severities` leaves out are not in this file
 either, so a namespace where the statements matched only such findings has no
 `suppressed.csv`. The number of lines after the header is
-`.status.summary.suppressed`.
+`.status.findings.suppressed`.
 
 The lines follow the order of the index, image by image. The lines of an image
 are in the order they would have in the image's file.

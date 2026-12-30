@@ -36,13 +36,15 @@ const (
 const kevMark = "kev"
 
 // findingRow is a finding as a line of the file of an image,
-// with what the order of the lines needs.
+// with its sort keys and the publication time used for latestPublished.
 type findingRow struct {
 	// cells holds the cells of the line in the order of findingHeader.
 	cells []string
 
 	// severity is the rank of the severity, zero for critical.
 	severity int
+
+	published *time.Time
 
 	// hasRisk says that the risk column is not empty.
 	hasRisk bool
@@ -127,7 +129,7 @@ func (o options) findingRow(f scanner.Finding, workloads string) findingRow {
 		kev = kevMark
 	}
 
-	row := findingRow{severity: slices.Index(severities, severity)}
+	row := findingRow{severity: slices.Index(severities, severity), published: f.Published}
 	risk := formatNumber(f.Risk)
 	if risk != "" {
 		row.hasRisk = true

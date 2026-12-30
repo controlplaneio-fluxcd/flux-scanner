@@ -1180,7 +1180,7 @@ func TestScannerConfigReconciler_VEXReferenceChanges(t *testing.T) {
 	scan.scanner.Upload(image.reference, testPlatform)
 	scan.run(ctx, g, scan.obj, "app", image)
 	g.Expect(scan.reconcile(ctx, g, scan.obj).RequeueAfter).To(Equal(fluxcdv1.DefaultReconcileInterval))
-	g.Expect(scan.obj.Status.Summary.Suppressed).To(Equal(1))
+	g.Expect(scan.obj.Status.Findings.Suppressed).To(Equal(1))
 
 	s.obj.Spec.VEX.SourceRef.Name = "other"
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
@@ -1191,8 +1191,8 @@ func TestScannerConfigReconciler_VEXReferenceChanges(t *testing.T) {
 	_, err := os.Stat(filepath.Join(s.VEX.dir, "documents.json"))
 	g.Expect(errors.Is(err, os.ErrNotExist)).To(BeTrue())
 	g.Expect(scan.reconcile(ctx, g, scan.obj).RequeueAfter).To(Equal(fluxcdv1.DefaultReconcileInterval))
-	g.Expect(scan.obj.Status.Summary.Suppressed).To(BeZero())
-	g.Expect(scan.obj.Status.Summary.Critical).To(HaveValue(Equal(1)))
+	g.Expect(scan.obj.Status.Findings.Suppressed).To(BeZero())
+	g.Expect(scan.obj.Status.Findings.Critical).To(HaveField("Count", Equal(1)))
 
 	a = s.publishVEX(t, "second", goodVEXFile)
 	s.expectApplied(t, ctx, a, "1 document, 1 statement")

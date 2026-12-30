@@ -16,6 +16,7 @@ import (
 	"github.com/fluxcd/pkg/runtime/conditions"
 	. "github.com/onsi/gomega"
 	"github.com/prometheus/client_golang/prometheus"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -120,7 +121,7 @@ func TestMetricsVulnerabilityScan(t *testing.T) {
 		gaugeSample{"flux_vulnerabilityscan_findings_suppressed", base, 0})
 	g.Expect(samples()).To(ConsistOf(append(counts, info("True", meta.ReconciliationSucceededReason, "False"))))
 
-	// Suspending keeps the high-only summary while the spec selects critical.
+	// Suspending keeps the high-only status while the spec selects critical.
 	obj.Spec.Severities = []fluxcdv1.Severity{fluxcdv1.SeverityCritical}
 	obj.Annotations = map[string]string{fluxcdv1.ReconcileAnnotation: fluxcdv1.DisabledValue}
 	g.Expect(testClient.Update(ctx, obj)).To(Succeed())
@@ -128,9 +129,13 @@ func TestMetricsVulnerabilityScan(t *testing.T) {
 	g.Expect(samples()).To(ConsistOf(append(counts, info("True", meta.ReconciliationSucceededReason, "True"))))
 
 	obj.Status.Coverage = &fluxcdv1.Coverage{Scanned: 1, Failed: 2, Unsupported: 3}
-	obj.Status.Summary = &fluxcdv1.Summary{
-		Critical: new(4), High: new(5), Medium: new(6), Low: new(7), Unknown: new(8),
-		Fixable: 9, KnownExploited: new(10), Suppressed: 11,
+	obj.Status.Findings = &fluxcdv1.Findings{
+		Critical: &fluxcdv1.SeverityFindings{Count: 4, LatestPublished: new(metav1.Now())},
+		High:     &fluxcdv1.SeverityFindings{Count: 5},
+		Medium:   &fluxcdv1.SeverityFindings{Count: 6},
+		Low:      &fluxcdv1.SeverityFindings{Count: 7},
+		Unknown:  &fluxcdv1.SeverityFindings{Count: 8},
+		Fixable:  9, KnownExploited: new(10), Suppressed: 11,
 	}
 	g.Expect(testClient.Status().Update(ctx, obj)).To(Succeed())
 	s.reconcile(ctx, g, obj)

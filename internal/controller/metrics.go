@@ -112,7 +112,7 @@ func recordConfigMetrics(obj *fluxcdv1.ScannerConfig) {
 func recordScanMetrics(obj *fluxcdv1.VulnerabilityScan) {
 	key := client.ObjectKeyFromObject(obj)
 	scanInfo.set(key, objectInfoLabels(obj, fluxcdv1.VulnerabilityScanKind, obj.IsDisabled()))
-	recordScanCounts(key, obj.Status.Coverage, obj.Status.Summary)
+	recordScanCounts(key, obj.Status.Coverage, obj.Status.Findings)
 }
 
 func deleteScanMetrics(key client.ObjectKey) {
@@ -121,7 +121,7 @@ func deleteScanMetrics(key client.ObjectKey) {
 }
 
 // recordScanCounts updates applicable gauges in place and removes counts that no longer apply.
-func recordScanCounts(key client.ObjectKey, coverage *fluxcdv1.Coverage, summary *fluxcdv1.Summary) {
+func recordScanCounts(key client.ObjectKey, coverage *fluxcdv1.Coverage, findings *fluxcdv1.Findings) {
 	labels := []string{fluxcdv1.VulnerabilityScanKind, key.Name, key.Namespace}
 	if coverage != nil {
 		scanImages.WithLabelValues(append(labels, "scanned")...).Set(float64(coverage.Scanned))
@@ -133,26 +133,31 @@ func recordScanCounts(key client.ObjectKey, coverage *fluxcdv1.Coverage, summary
 		}
 	}
 
-	if summary != nil {
-		scanFixable.WithLabelValues(labels...).Set(float64(summary.Fixable))
-		scanSuppressed.WithLabelValues(labels...).Set(float64(summary.Suppressed))
+	if findings != nil {
+		scanFixable.WithLabelValues(labels...).Set(float64(findings.Fixable))
+		scanSuppressed.WithLabelValues(labels...).Set(float64(findings.Suppressed))
 	} else {
 		scanFixable.DeleteLabelValues(labels...)
 		scanSuppressed.DeleteLabelValues(labels...)
-		summary = &fluxcdv1.Summary{}
+		findings = &fluxcdv1.Findings{}
 	}
-	setOptionalCount(scanKnownExploited, summary.KnownExploited, labels...)
-	setOptionalCount(scanFindings, summary.Critical, append(labels, string(fluxcdv1.SeverityCritical))...)
-	setOptionalCount(scanFindings, summary.High, append(labels, string(fluxcdv1.SeverityHigh))...)
-	setOptionalCount(scanFindings, summary.Medium, append(labels, string(fluxcdv1.SeverityMedium))...)
-	setOptionalCount(scanFindings, summary.Low, append(labels, string(fluxcdv1.SeverityLow))...)
-	setOptionalCount(scanFindings, summary.Unknown, append(labels, string(fluxcdv1.SeverityUnknown))...)
-}
-
-func setOptionalCount(gauge *prometheus.GaugeVec, count *int, labels ...string) {
-	if count == nil {
-		gauge.DeleteLabelValues(labels...)
-		return
+	if findings.KnownExploited != nil {
+		scanKnownExploited.WithLabelValues(labels...).Set(float64(*findings.KnownExploited))
+	} else {
+		scanKnownExploited.DeleteLabelValues(labels...)
 	}
-	gauge.WithLabelValues(labels...).Set(float64(*count))
+	for severity, entry := range map[fluxcdv1.Severity]*fluxcdv1.SeverityFindings{
+		fluxcdv1.SeverityCritical: findings.Critical,
+		fluxcdv1.SeverityHigh:     findings.High,
+		fluxcdv1.SeverityMedium:   findings.Medium,
+		fluxcdv1.SeverityLow:      findings.Low,
+		fluxcdv1.SeverityUnknown:  findings.Unknown,
+	} {
+		values := append(labels, string(severity))
+		if entry == nil {
+			scanFindings.DeleteLabelValues(values...)
+		} else {
+			scanFindings.WithLabelValues(values...).Set(float64(entry.Count))
+		}
+	}
 }

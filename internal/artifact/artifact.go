@@ -16,6 +16,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
@@ -84,7 +87,7 @@ type Scan struct {
 	Version string
 
 	// KnownExploited says that the engine has a known-exploited list.
-	// When false, the kev columns are empty and the summary
+	// When false, the kev columns are empty and the status
 	// has no count of known-exploited findings.
 	KnownExploited bool
 
@@ -160,17 +163,15 @@ type Suppressed struct {
 	ImpactStatement string
 }
 
-// Result holds the counts of the files written by Write,
-// in the types of the status of a VulnerabilityScan.
+// Result holds the coverage and findings reported in the scan status.
 type Result struct {
 	// Coverage counts the lines of the index: the images with
 	// a file and the images with an error.
 	Coverage fluxcdv1.Coverage
 
-	// Summary counts the lines of the files of the images and of
-	// suppressed.csv. A severity that is not selected has no count, and
-	// KnownExploited is nil when the engine has no known-exploited list.
-	Summary fluxcdv1.Summary
+	// Findings reports finding counts and the latest publication time for each
+	// selected severity. KnownExploited is nil when the engine has no such list.
+	Findings fluxcdv1.Findings
 }
 
 // Write writes the files of the artifact of a namespace into dir and returns
@@ -279,7 +280,7 @@ func Write(dir string, scan Scan) (Result, error) {
 		return Result{}, err
 	}
 
-	return Result{Coverage: coverage, Summary: opts.summary(total)}, nil
+	return Result{Coverage: coverage, Findings: opts.findings(total)}, nil
 }
 
 // entry is an image of a scan with its original index and parsed reference.
@@ -437,10 +438,11 @@ func (o options) scanRow(scan Scan) []string {
 	return []string{cleanCell(scan.Scanner), cleanCell(scan.Version), strings.Join(selected, listSeparator)}
 }
 
-// counts holds the counts of the findings of one image, or of all images.
+// counts holds finding counts and publication times for one image or all images.
 type counts struct {
-	// severity counts the findings by severity, in the order of severities.
-	severity [5]int
+	// Both arrays follow the order of severities.
+	severity        [5]int
+	latestPublished [5]*time.Time
 
 	fixed      int
 	kev        int
@@ -448,15 +450,24 @@ type counts struct {
 	suppressed int
 }
 
-// add adds the counts of an image to the receiver.
+// add merges an image's counts and publication times into the scan totals.
 func (c *counts) add(other counts) {
 	for rank := range c.severity {
 		c.severity[rank] += other.severity[rank]
+		c.latestPublished[rank] = later(c.latestPublished[rank], other.latestPublished[rank])
 	}
 	c.fixed += other.fixed
 	c.kev += other.kev
 	c.total += other.total
 	c.suppressed += other.suppressed
+}
+
+// later returns the later of two known times, or nil if neither is known.
+func later(a, b *time.Time) *time.Time {
+	if a == nil || (b != nil && b.After(*a)) {
+		return b
+	}
+	return a
 }
 
 // countFindings counts the lines of the file of an image by reading their
@@ -466,6 +477,7 @@ func countFindings(rows []findingRow) counts {
 	var c counts
 	for _, row := range rows {
 		c.severity[row.severity]++
+		c.latestPublished[row.severity] = later(c.latestPublished[row.severity], row.published)
 		c.total++
 		if row.cells[colFix] != "" {
 			c.fixed++
@@ -516,29 +528,30 @@ func blankUnless(applies bool, count int) string {
 	return strconv.Itoa(count)
 }
 
-// summary turns the counts of all images into the summary of the status.
-func (o options) summary(c counts) fluxcdv1.Summary {
-	summary := fluxcdv1.Summary{
-		Critical:   o.severityCount(c, fluxcdv1.SeverityCritical),
-		High:       o.severityCount(c, fluxcdv1.SeverityHigh),
-		Medium:     o.severityCount(c, fluxcdv1.SeverityMedium),
-		Low:        o.severityCount(c, fluxcdv1.SeverityLow),
-		Unknown:    o.severityCount(c, fluxcdv1.SeverityUnknown),
+// findings returns the finding counts and publication times for the scan status.
+func (o options) findings(c counts) fluxcdv1.Findings {
+	severity := func(s fluxcdv1.Severity) *fluxcdv1.SeverityFindings {
+		rank := slices.Index(severities, s)
+		if !o.selected[rank] {
+			return nil
+		}
+		result := &fluxcdv1.SeverityFindings{Count: c.severity[rank]}
+		if published := c.latestPublished[rank]; published != nil {
+			result.LatestPublished = new(metav1.NewTime(published.UTC()))
+		}
+		return result
+	}
+	findings := fluxcdv1.Findings{
+		Critical:   severity(fluxcdv1.SeverityCritical),
+		High:       severity(fluxcdv1.SeverityHigh),
+		Medium:     severity(fluxcdv1.SeverityMedium),
+		Low:        severity(fluxcdv1.SeverityLow),
+		Unknown:    severity(fluxcdv1.SeverityUnknown),
 		Fixable:    c.fixed,
 		Suppressed: c.suppressed,
 	}
 	if o.knownExploited {
-		summary.KnownExploited = new(c.kev)
+		findings.KnownExploited = new(c.kev)
 	}
-	return summary
-}
-
-// severityCount returns the count of a severity,
-// or nil when the severity is not selected.
-func (o options) severityCount(c counts, severity fluxcdv1.Severity) *int {
-	rank := slices.Index(severities, severity)
-	if !o.selected[rank] {
-		return nil
-	}
-	return new(c.severity[rank])
+	return findings
 }
