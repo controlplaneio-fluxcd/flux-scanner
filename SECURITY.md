@@ -71,7 +71,7 @@ cluster that does not enforce it is not supported as a secure setup.
 |---|---|---|
 | Upload, 9292 | SBOMs from the Jobs | No authentication and no TLS by default. It takes an SBOM only for an image that an active Job is working on. With the [`upload-tls` component](docs/install.md#tls-on-the-upload-port), it has TLS and takes an SBOM only with the token of a pod of that Job. |
 | Artifacts, 9091 | The scan results | No authentication and no TLS, as in Flux source-controller. |
-| Metrics, 8080 | Prometheus metrics | Open, as in Flux. |
+| Metrics, 8080 | Prometheus metrics, including scan state and finding counts | Open, as in Flux. Anyone who can reach this port can read how many critical findings a namespace has, but not which images or vulnerabilities they concern. |
 | Scanner API, 9090 | The controller, inside the pod | No authentication. It listens on loopback only and refuses to start on any other address. |
 
 All of the above is accepted by design.
