@@ -52,24 +52,5 @@ Update in the same pull request:
 
 ## Threat model
 
-Accepted by design. Do not report these or add guards for them:
-
-- NetworkPolicy is what keeps other pods away from our ports. A cluster
-  that does not enforce it is not supported as a secure setup.
-- Without `--upload-tls-dir`, the upload port (9292) has no authentication
-  and no TLS. It takes an SBOM only for an image that an active Job is
-  working on. With it, the port has TLS and takes an SBOM only with the
-  token of a pod of that Job.
-- The artifact port (9091) has no authentication and no TLS, as in
-  source-controller. The metrics port is open, as in Flux.
-- The scanner API has no authentication. It listens on loopback only
-  (`127.0.0.1:9090`) and refuses to start on any other address.
-- Who can create pods or read Secrets in the namespace of the controller
-  is trusted.
-- Who can edit the VulnerabilityScan of a namespace can hide findings of
-  that namespace with VEX statements.
-- Who can edit the ScannerConfig, the sources of the namespace of the
-  controller or what they fetch can hide findings of every namespace with
-  VEX statements.
-- The publishers of the vulnerability databases are trusted.
-- With `runAsRoot`, the SBOM Job reads an untrusted image as root with one capability.
+The threat model is in [SECURITY.md](SECURITY.md). What it lists is accepted
+by design: do not report it or add guards for it.
