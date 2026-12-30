@@ -9,8 +9,7 @@ FLUX_SCANNER_DEV_VERSION?=0.0.0-devel
 ENVTEST_K8S_VERSION = 1.37.0
 GO_TEST_ARGS ?=
 STORAGE_PATH ?= $(LOCALBIN)/artifacts
-VEX_PATH ?= $(LOCALBIN)/vex
-HISTORY_PATH ?= $(LOCALBIN)/history
+STATE_PATH ?= $(LOCALBIN)/state
 
 # Name of the local kind cluster the images are loaded into.
 KIND_CLUSTER ?=
@@ -99,7 +98,7 @@ UPLOAD_ADV_ADDR ?=
 .PHONY: run
 run: require-scanner generate fmt vet ## Run the flux-scanner controller locally, with SCANNER=grype or SCANNER=trivy for the image of the SBOM Jobs and UPLOAD_ADV_ADDR=<host>:9292 for the address of this machine that the pods of the cluster upload to.
 	mkdir -p "$(STORAGE_PATH)"
-	CGO_ENABLED=0 GOFIPS140=latest go run ./cmd/controller/main.go --storage-path="$(STORAGE_PATH)" --vex-path="$(VEX_PATH)" --history-path="$(HISTORY_PATH)" --enable-leader-election=false --scanner-image=$(SCANNER_IMG) $(if $(UPLOAD_ADV_ADDR),--upload-adv-addr=$(UPLOAD_ADV_ADDR))
+	CGO_ENABLED=0 GOFIPS140=latest go run ./cmd/controller/main.go --storage-path="$(STORAGE_PATH)" --state-path="$(STATE_PATH)" --enable-leader-election=false --scanner-image=$(SCANNER_IMG) $(if $(UPLOAD_ADV_ADDR),--upload-adv-addr=$(UPLOAD_ADV_ADDR))
 
 .PHONY: docker-build
 docker-build: ## Build flux-scanner docker image.

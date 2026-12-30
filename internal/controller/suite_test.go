@@ -197,15 +197,16 @@ func newTestController(t *testing.T, opts ...fake.Option) *testController {
 	node := createNode(ctx, t, g, testPlatform.OS, testPlatform.Arch)
 	g.Expect(jobs.checkCluster(ctx, testDiscovery)).To(Succeed())
 
+	statePath := t.TempDir()
 	return &testController{
 		VulnerabilityScanReconciler: &VulnerabilityScanReconciler{
 			Client:         testClient,
 			APIReader:      testClient,
 			Scheme:         NewTestScheme(),
 			Storage:        testStorage(t),
-			HistoryPath:    t.TempDir(),
+			StatePath:      statePath,
 			Now:            clock.Now,
-			VEX:            NewVEXStore(t.TempDir()),
+			VEX:            NewVEXStore(statePath),
 			StatusManager:  controllerName,
 			EventRecorder:  testEnv.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events
 			Scanner:        sc.Client,

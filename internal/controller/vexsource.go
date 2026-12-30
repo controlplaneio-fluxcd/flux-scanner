@@ -46,9 +46,9 @@ type VEXStore struct {
 	failureLogged     bool
 }
 
-// NewVEXStore returns a store that loads its file once the ScannerConfig is known.
-func NewVEXStore(dir string) *VEXStore {
-	return &VEXStore{dir: dir, changes: make(chan event.TypedGenericEvent[struct{}], 1)}
+// NewVEXStore stores documents under the state path and loads them once the ScannerConfig is known.
+func NewVEXStore(statePath string) *VEXStore {
+	return &VEXStore{dir: filepath.Join(statePath, "vex"), changes: make(chan event.TypedGenericEvent[struct{}], 1)}
 }
 
 // storedVEX is the on-disk record of a verified source artifact.
@@ -145,20 +145,22 @@ func (s *VEXStore) load(ctx context.Context, ref fluxcdv1.VEXSourceReference) er
 
 // write replaces the stored set at rename. A failed directory sync cannot undo it.
 func (s *VEXStore) write(ctx context.Context, record *storedVEX) error {
-	if err := replaceFile(filepath.Join(s.dir, "documents.json"), func(f *os.File) error {
+	return replaceFile(filepath.Join(s.dir, "documents.json"), func(f *os.File) error {
 		return json.NewEncoder(f).Encode(record)
-	}); err != nil {
-		return err
-	}
-	if err := syncDirectory(s.dir); err != nil {
-		ctrl.LoggerFrom(ctx).Error(err, "Could not sync VEX directory after storing documents")
-	}
-	return nil
+	}, func(dir string) {
+		if err := syncDirectory(dir); err != nil {
+			ctrl.LoggerFrom(ctx).Error(err, "Could not sync VEX directory after storing documents", "path", dir)
+		}
+	})
 }
 
-// replaceFile syncs the new contents before replacing a single writer's file by rename.
-func replaceFile(name string, write func(*os.File) error) error {
-	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+// replaceFile atomically replaces a single writer's file and syncs the directories it changes.
+func replaceFile(name string, write func(*os.File) error, syncDir func(string)) error {
+	dir := filepath.Dir(name)
+	if err := os.Mkdir(dir, 0o700); err == nil {
+		// Even if the write fails, a retry will find the directory already present.
+		defer syncDir(filepath.Dir(dir))
+	} else if !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	tmp := name + ".tmp"
@@ -180,7 +182,11 @@ func replaceFile(name string, write func(*os.File) error) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(tmp, name)
+	if err := os.Rename(tmp, name); err != nil {
+		return err
+	}
+	syncDir(dir)
+	return nil
 }
 
 func syncDirectory(dirPath string) error {

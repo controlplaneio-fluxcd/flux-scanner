@@ -941,7 +941,7 @@ func (s *configTest) restart() *configTest {
 	return &configTest{ScannerConfigReconciler: &ScannerConfigReconciler{
 		Client: testClient, APIReader: testClient, Namespace: s.Namespace, EventRecorder: events,
 		ScannerMonitor: monitor, Jobs: NewSBOMJobs(testClient, testClient, monitor.Scanner, monitor, opts),
-		VEX: NewVEXStore(s.VEX.dir), Discovery: s.Discovery,
+		VEX: NewVEXStore(filepath.Dir(s.VEX.dir)), Discovery: s.Discovery,
 	}, obj: s.obj.DeepCopy(), events: events}
 }
 
@@ -1864,6 +1864,44 @@ func TestScannerConfigReconciler_VEXStatusPatchRetry(t *testing.T) {
 	g.Expect(s.VEX.changes).NotTo(Receive())
 }
 
+func TestVEXStore_WriteStateDirectory(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		mode os.FileMode
+	}{
+		{"empty state", 0o700},
+		{"parent sync fails", 0o300},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.mode == 0o300 && os.Geteuid() == 0 {
+				t.Skip("root can open the state directory without read permission")
+			}
+			g := NewWithT(t)
+			state := t.TempDir()
+			store := NewVEXStore(state)
+			g.Expect(os.Chmod(state, tt.mode)).To(Succeed())
+			t.Cleanup(func() { g.Expect(os.Chmod(state, 0o700)).To(Succeed()) })
+			var log bytes.Buffer
+			ctx := ctrl.LoggerInto(t.Context(), zap.New(zap.WriteTo(&log)))
+			for _, revision := range []string{"first", "second"} {
+				record := &storedVEX{Version: 1, Revision: revision}
+				g.Expect(store.write(ctx, record)).To(Succeed())
+				data, err := os.ReadFile(filepath.Join(state, "vex", "documents.json"))
+				g.Expect(err).NotTo(HaveOccurred())
+				var stored storedVEX
+				g.Expect(json.Unmarshal(data, &stored)).To(Succeed())
+				g.Expect(stored).To(Equal(*record))
+				if tt.mode == 0o300 && revision == "first" {
+					g.Expect(log.String()).To(ContainSubstring("Could not sync VEX directory after storing documents"))
+					log.Reset()
+				} else {
+					g.Expect(log.String()).To(BeEmpty())
+				}
+			}
+		})
+	}
+}
+
 func TestScannerConfigReconciler_VEXStoreFailure(t *testing.T) {
 	ctx, g := t.Context(), NewWithT(t)
 	s := newConfigTest(newTestController(t))
@@ -1893,7 +1931,6 @@ func TestScannerConfigReconciler_VEXStoreFailure(t *testing.T) {
 func TestScannerConfigReconciler_VEXStoredFile(t *testing.T) {
 	ctx, g := t.Context(), NewWithT(t)
 	s := newConfigTest(newTestController(t))
-	s.VEX.dir = filepath.Join(t.TempDir(), "state")
 	s.createVEX(t, sourcev1.ExternalArtifactKind)
 	s.obj.Spec.VEX.SourceRef.Path = "./vex/"
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
