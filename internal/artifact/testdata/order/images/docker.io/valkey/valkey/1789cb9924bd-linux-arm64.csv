@@ -1,12 +1,12 @@
-severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads
-high,fixed,CVE-2026-50004,ALAS-1;GHSA-b;GHSA-c GHSA-d,e,2,2.10;2.9,deb,97.13,kev,10,,CronJob/backup;Deployment/cache;StatefulSet/db
-medium,not-fixed,CVE-2026-50001,,Z,1,,,,,2,,CronJob/backup;Deployment/cache;StatefulSet/db
-medium,not-fixed,CVE-2026-50001,,a,0.9,,,,,2,,CronJob/backup;Deployment/cache;StatefulSet/db
-medium,not-fixed,CVE-2026-50001,,a,1,,,,,2,/a,CronJob/backup;Deployment/cache;StatefulSet/db
-medium,not-fixed,CVE-2026-50001,,a,1,,,,,2,/b,CronJob/backup;Deployment/cache;StatefulSet/db
-critical,fixed,CVE-2026-50002,,b,1,,,,,2,,CronJob/backup;Deployment/cache;StatefulSet/db
-high,fixed,CVE-2026-50002,,b,1,,,0,,2,,CronJob/backup;Deployment/cache;StatefulSet/db
-unknown,fixed,CVE-2026-50005,,f,1,,,0,,0,,CronJob/backup;Deployment/cache;StatefulSet/db
-critical,wont-fix,CVE-2026-50003,,c,1,,,,,,,CronJob/backup;Deployment/cache;StatefulSet/db
-low,unknown,CVE-2026-50000,,d,1,,,,,,,CronJob/backup;Deployment/cache;StatefulSet/db
-unknown,not-fixed,CVE-2026-50006,,g,1,,,,,,,CronJob/backup;Deployment/cache;StatefulSet/db
+severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,published_date
+high,fixed,CVE-2026-50004,ALAS-1;GHSA-b;GHSA-c GHSA-d,e,2,2.10;2.9,deb,97.13,kev,10,,CronJob/backup;Deployment/cache;StatefulSet/db,
+medium,not-fixed,CVE-2026-50001,,Z,1,,,,,2,,CronJob/backup;Deployment/cache;StatefulSet/db,
+medium,not-fixed,CVE-2026-50001,,a,0.9,,,,,2,,CronJob/backup;Deployment/cache;StatefulSet/db,
+medium,not-fixed,CVE-2026-50001,,a,1,,,,,2,/a,CronJob/backup;Deployment/cache;StatefulSet/db,
+medium,not-fixed,CVE-2026-50001,,a,1,,,,,2,/b,CronJob/backup;Deployment/cache;StatefulSet/db,
+critical,fixed,CVE-2026-50002,,b,1,,,,,2,,CronJob/backup;Deployment/cache;StatefulSet/db,
+high,fixed,CVE-2026-50002,,b,1,,,0,,2,,CronJob/backup;Deployment/cache;StatefulSet/db,
+unknown,fixed,CVE-2026-50005,,f,1,,,0,,0,,CronJob/backup;Deployment/cache;StatefulSet/db,
+critical,wont-fix,CVE-2026-50003,,c,1,,,,,,,CronJob/backup;Deployment/cache;StatefulSet/db,
+low,unknown,CVE-2026-50000,,d,1,,,,,,,CronJob/backup;Deployment/cache;StatefulSet/db,
+unknown,not-fixed,CVE-2026-50006,,g,1,,,,,,,CronJob/backup;Deployment/cache;StatefulSet/db,

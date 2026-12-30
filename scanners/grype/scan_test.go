@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -91,31 +92,33 @@ func testFindings() []scanner.Finding {
 			// probability of 1 and raises the risk by 5%: 0.75 * 1.05.
 			// Grype relates the record to the CVE of its own ID,
 			// which is not an alias.
-			ID:       "CVE-2099-0001",
-			Severity: fluxcdv1.SeverityHigh,
-			State:    scanner.FixStateFixed,
-			Package:  "openssl",
-			Version:  "3.5.0-1",
-			Fix:      []string{"3.5.1-1"},
-			PURL:     opensslPURL,
-			Type:     "deb",
-			Location: dpkgStatus,
-			EPSS:     new(1.23),
-			KEV:      true,
-			Risk:     new(78.75),
+			ID:        "CVE-2099-0001",
+			Severity:  fluxcdv1.SeverityHigh,
+			State:     scanner.FixStateFixed,
+			Package:   "openssl",
+			Version:   "3.5.0-1",
+			Fix:       []string{"3.5.1-1"},
+			PURL:      opensslPURL,
+			Type:      "deb",
+			Location:  dpkgStatus,
+			EPSS:      new(1.23),
+			KEV:       true,
+			Risk:      new(78.75),
+			Published: new(time.Date(2026, 12, 20, 14, 5, 0, 0, time.UTC)),
 		},
 		{
 			// Will not be fixed: 0.005 * 0.3.
-			ID:       "CVE-2099-0002",
-			Severity: fluxcdv1.SeverityLow,
-			State:    scanner.FixStateWontFix,
-			Package:  "openssl",
-			Version:  "3.5.0-1",
-			PURL:     opensslPURL,
-			Type:     "deb",
-			Location: dpkgStatus,
-			EPSS:     new(0.5),
-			Risk:     new(0.15),
+			ID:        "CVE-2099-0002",
+			Severity:  fluxcdv1.SeverityLow,
+			State:     scanner.FixStateWontFix,
+			Package:   "openssl",
+			Version:   "3.5.0-1",
+			PURL:      opensslPURL,
+			Type:      "deb",
+			Location:  dpkgStatus,
+			EPSS:      new(0.5),
+			Risk:      new(0.15),
+			Published: new(time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)),
 		},
 		{
 			// Not fixed, of a severity that Grype calls negligible,
@@ -147,18 +150,19 @@ func testFindings() []scanner.Finding {
 			// Fixed, with an EPSS score through the CVE of its alias.
 			// The risk is the EPSS probability times the severity as
 			// a number, 0.45678 * 0.5, on a scale of 100.
-			ID:       "GHSA-mini-0003-aaaa",
-			Aliases:  []string{"CVE-2099-0003"},
-			Severity: fluxcdv1.SeverityMedium,
-			State:    scanner.FixStateFixed,
-			Package:  "golang.org/x/net",
-			Version:  "v0.10.0",
-			Fix:      []string{"0.17.0"},
-			PURL:     "pkg:golang/golang.org/x/net@v0.10.0",
-			Type:     "golang",
-			Location: "/usr/local/bin/app",
-			EPSS:     new(45.678),
-			Risk:     new(22.839),
+			ID:        "GHSA-mini-0003-aaaa",
+			Aliases:   []string{"CVE-2099-0003"},
+			Severity:  fluxcdv1.SeverityMedium,
+			State:     scanner.FixStateFixed,
+			Package:   "golang.org/x/net",
+			Version:   "v0.10.0",
+			Fix:       []string{"0.17.0"},
+			PURL:      "pkg:golang/golang.org/x/net@v0.10.0",
+			Type:      "golang",
+			Location:  "/usr/local/bin/app",
+			EPSS:      new(45.678),
+			Risk:      new(22.839),
+			Published: new(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)),
 		},
 	}
 }
@@ -389,6 +393,7 @@ func TestScan_ApkByCPE(t *testing.T) {
 			g.Expect(got.Findings).To(HaveLen(1))
 			g.Expect(got.Findings[0].ID).To(Equal("CVE-2099-0003"))
 			g.Expect(got.Findings[0].Package).To(Equal("widget"))
+			g.Expect(got.Findings[0].Published).To(HaveValue(Equal(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))))
 		})
 	}
 }
@@ -789,7 +794,7 @@ func TestScan_ContextEndsWhileMatching(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 
 	provider := build.providers.Get().(*skippedLookups)
-	findings, err := findMatches(ctx, provider, packages, pkgContext)
+	findings, err := provider.findMatches(ctx, packages, pkgContext)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(rounded(findings)).To(Equal(testFindings()))
 
@@ -798,11 +803,12 @@ func TestScan_ContextEndsWhileMatching(t *testing.T) {
 	scanCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	lookups := 0
-	findings, err = findMatches(scanCtx, &lookupHook{scanProvider: provider, onLookup: func() error {
+	provider.scanProvider = &lookupHook{scanProvider: provider.scanProvider, onLookup: func() error {
 		lookups++
 		cancel()
 		return nil
-	}}, packages, pkgContext)
+	}}
+	findings, err = provider.findMatches(scanCtx, packages, pkgContext)
 	g.Expect(err).To(MatchError(context.Canceled))
 	g.Expect(findings).To(BeNil())
 	g.Expect(lookups).To(BeNumerically(">", 0))
@@ -1133,6 +1139,38 @@ func TestScan_PackageSkipped(t *testing.T) {
 	g.Expect(warning).To(HaveKeyWithValue("level", "WARN"))
 	g.Expect(warning).To(HaveKeyWithValue("error", ContainSubstring("must specify product to search by CPE")))
 	g.Expect(warning).To(HaveKeyWithValue("package", ContainSubstring(skipped.Name)))
+}
+
+func TestFillNVDPublishedDates(t *testing.T) {
+	g := NewWithT(t)
+	p := newPublisher(t)
+	p.publish(built)
+	engine := newTestEngine(p)
+	build, err := engine.database.openBuild(download(t, engine))
+	g.Expect(err).NotTo(HaveOccurred())
+	db := build.reader.(databaseReader).GetDB()
+	queries := 0
+	g.Expect(db.Callback().Query().After("gorm:query").Register("test:count", func(*gorm.DB) { queries++ })).To(Succeed())
+
+	findings := []scanner.Finding{{ID: "GHSA-no-cve"}, {ID: "GO-2099-0001", Aliases: []string{"GHSA-no-cve"}}}
+	g.Expect(fillNVDPublishedDates(ctx, db, findings)).To(Succeed())
+	g.Expect(queries).To(BeZero())
+	g.Expect(findings[0].Published).To(BeNil())
+	g.Expect(findings[1].Published).To(BeNil())
+
+	findings = []scanner.Finding{{ID: "GHSA-mini-0003-aaaa", Aliases: []string{"cve-2099-0003"}}}
+	for i := range 901 {
+		finding := scanner.Finding{ID: fmt.Sprintf("CVE-2099-%04d", i)}
+		findings = append(findings, finding, finding)
+	}
+	g.Expect(fillNVDPublishedDates(ctx, db, findings)).To(Succeed())
+	g.Expect(queries).To(Equal(2))
+	want := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	for _, f := range findings {
+		if f.ID == "GHSA-mini-0003-aaaa" || f.ID == "CVE-2099-0003" {
+			g.Expect(f.Published).To(HaveValue(Equal(want)))
+		}
+	}
 }
 
 func TestToFinding(t *testing.T) {

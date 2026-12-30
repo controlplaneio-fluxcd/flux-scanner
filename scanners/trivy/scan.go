@@ -389,6 +389,10 @@ func mapVulnerability(res types.Result, detected types.DetectedVulnerability) (s
 		Fix:      splitVersions(detected.FixedVersion),
 		Location: location(res, detected),
 	}
+	// trivy-db's NVD importer stores a zero time when it cannot parse the date.
+	if date := detected.PublishedDate; date != nil && !date.IsZero() {
+		finding.Published = date
+	}
 	if purl := detected.PkgIdentifier.PURL; purl != nil {
 		finding.PURL = purl.String()
 		finding.Type = purl.Type

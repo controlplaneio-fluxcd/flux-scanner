@@ -70,6 +70,7 @@ func TestScan(t *testing.T) {
 	fixed := zlib("CVE-2099-0001", fluxcdv1.SeverityMedium, scanner.FixStateFixed)
 	fixed.Aliases = []string{"DSA-9999-1"}
 	fixed.Fix = []string{"1:1.3.dfsg+really1.3.1-2"}
+	fixed.Published = new(time.Date(2026, 12, 21, 17, 30, 0, 0, time.UTC))
 	musl := func(fix string) scanner.Finding {
 		return scanner.Finding{
 			ID:       "CVE-2099-0020",
@@ -103,16 +104,17 @@ func TestScan(t *testing.T) {
 				zlib("CVE-2099-0006", fluxcdv1.SeverityHigh, scanner.FixStateUnknown),
 				zlib("CVE-2099-0007", fluxcdv1.SeverityMedium, scanner.FixStateWontFix),
 				{
-					ID:       "CVE-2099-0003",
-					Aliases:  []string{"GHSA-xxxx-yyyy-zzzz"},
-					Severity: fluxcdv1.SeverityCritical,
-					State:    scanner.FixStateFixed,
-					Package:  "example.com/flux/widget",
-					Version:  "v1.2.0",
-					Fix:      []string{"1.2.3", "2.0.1"},
-					PURL:     "pkg:golang/example.com/flux/widget@v1.2.0",
-					Type:     "golang",
-					Location: widgetBinary,
+					ID:        "CVE-2099-0003",
+					Aliases:   []string{"GHSA-xxxx-yyyy-zzzz"},
+					Severity:  fluxcdv1.SeverityCritical,
+					State:     scanner.FixStateFixed,
+					Package:   "example.com/flux/widget",
+					Version:   "v1.2.0",
+					Fix:       []string{"1.2.3", "2.0.1"},
+					PURL:      "pkg:golang/example.com/flux/widget@v1.2.0",
+					Type:      "golang",
+					Location:  widgetBinary,
+					Published: new(time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)),
 				},
 			},
 		},

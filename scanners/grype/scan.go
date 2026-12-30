@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -299,7 +300,7 @@ func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanne
 	lookups.started = failed
 	lookups.typeFromIDLike = pkgContext.typeFromIDLike
 	lookups.distribution.queried, lookups.distribution.present = false, false
-	findings, err := findMatches(ctx, lookups, packages, pkgContext)
+	findings, err := lookups.findMatches(ctx, packages, pkgContext)
 	if err != nil {
 		return scanner.EngineScan{}, err
 	}
@@ -462,13 +463,10 @@ func loadSBOM(ctx context.Context, sbomPath string) ([]grypepkg.Package, sbomCon
 	return packages, image, nil
 }
 
-// findMatches matches packages against a database build through its
-// provider and returns one finding per match, in the order of their IDs,
-// after the end-of-life finding for the image's own release, if any. An
-// image with packages gets a point-release lookup even when none of its
-// packages carried that release through Grype's checker. An empty image
-// gets no end-of-life finding.
-func findMatches(ctx context.Context, provider scanProvider, packages []grypepkg.Package, pkgContext sbomContext) ([]scanner.Finding, error) {
+// findMatches returns one finding per match in ID order, using this build
+// for matching and publication dates. For images with packages, any
+// end-of-life finding for the image's own release comes first.
+func (provider *skippedLookups) findMatches(ctx context.Context, packages []grypepkg.Package, pkgContext sbomContext) ([]scanner.Finding, error) {
 	ignoreRules := slices.Clone(ignoreLinuxKernelHeaders)
 	vexProcessor, err := vex.NewProcessor(vex.ProcessorOptions{IgnoreRules: ignoreRules})
 	if err != nil {
@@ -519,24 +517,69 @@ func findMatches(ctx context.Context, provider scanProvider, packages []grypepkg
 	for _, m := range sorted {
 		findings = append(findings, toFinding(m))
 	}
+	if err := fillNVDPublishedDates(ctx, provider.distribution.GetDB(), findings); err != nil {
+		return nil, err
+	}
 	return findings, nil
 }
 
-// toFinding maps a match of Grype to a finding in our own format:
-//
-//	id        the ID of the vulnerability record that matched
-//	aliases   the IDs of its related vulnerabilities, without the id
-//	severity  the severity of the record, negligible as low
-//	state     the fix state of the record
-//	fix       the fixed versions of the record, in its order
-//	package   the name of the package that matched
-//	version   its installed version
-//	purl      its package URL, as Syft wrote it
-//	type      the type in that package URL
-//	location  the file that is the evidence of the package
-//	epss      the EPSS probability of the record, in percent
-//	kev       whether the record is on the known-exploited list
-//	risk      the risk score that Grype computes from all of the above
+// fillNVDPublishedDates fills missing publication dates from the same build's NVD records.
+func fillNVDPublishedDates(ctx context.Context, db *gorm.DB, findings []scanner.Finding) error {
+	dates := make(map[string]*time.Time)
+	for i := range findings {
+		if id := undatedCVE(&findings[i]); id != "" {
+			dates[id] = nil
+		}
+	}
+	if len(dates) == 0 {
+		return nil
+	}
+
+	// GetVulnerabilities accepts only one name. Use the v6 name/provider
+	// index with its NOCASE collation, within SQLite's bind parameter limit.
+	const batchSize = 900
+	for batch := range slices.Chunk(slices.Collect(maps.Keys(dates)), batchSize) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var rows []v6.VulnerabilityHandle
+		err := db.Select("name", "published_date").
+			Where("name COLLATE NOCASE IN ? AND provider_id COLLATE NOCASE = ?", batch, "nvd").
+			Find(&rows).Error
+		if err != nil {
+			return fmt.Errorf("failed to read NVD publication dates: %w", err)
+		}
+		for _, row := range rows {
+			if row.PublishedDate != nil && !row.PublishedDate.IsZero() {
+				dates[strings.ToUpper(row.Name)] = row.PublishedDate
+			}
+		}
+	}
+	for i := range findings {
+		if id := undatedCVE(&findings[i]); id != "" {
+			findings[i].Published = dates[id]
+		}
+	}
+	return nil
+}
+
+// undatedCVE returns the CVE of an undated finding, preferring its ID to its sorted aliases.
+func undatedCVE(f *scanner.Finding) string {
+	if f.Published != nil {
+		return ""
+	}
+	if id := strings.ToUpper(f.ID); strings.HasPrefix(id, "CVE-") {
+		return id
+	}
+	for _, alias := range f.Aliases {
+		if id := strings.ToUpper(alias); strings.HasPrefix(id, "CVE-") {
+			return id
+		}
+	}
+	return ""
+}
+
+// toFinding maps a Grype match and its vulnerability record to a scanner finding.
 func toFinding(m match.Match) scanner.Finding {
 	finding := scanner.Finding{
 		ID:       m.Vulnerability.ID,
@@ -552,6 +595,10 @@ func toFinding(m match.Match) scanner.Finding {
 	}
 	if len(finding.Fix) == 0 {
 		finding.Fix = nil
+	}
+	record, _ := m.Vulnerability.Reference.Internal.(*v6.VulnerabilityHandle)
+	if record != nil && record.PublishedDate != nil && !record.PublishedDate.IsZero() {
+		finding.Published = record.PublishedDate
 	}
 
 	metadata := m.Vulnerability.Metadata

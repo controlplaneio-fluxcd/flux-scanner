@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 
@@ -44,50 +45,53 @@ func digest(prefix string) string {
 // which is also the finding of its suppressed.csv example.
 func sqliteFinding() scanner.Finding {
 	return scanner.Finding{
-		ID:       "CVE-2026-119586",
-		Severity: fluxcdv1.SeverityHigh,
-		State:    scanner.FixStateWontFix,
-		Package:  "libsqlite3-0",
-		Version:  "3.46.1-7+deb13u2",
-		PURL:     "pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2?arch=arm64&upstream=sqlite3",
-		Type:     "deb",
-		Location: dpkgStatus,
-		EPSS:     new(1.6),
-		Risk:     new(1.26),
+		ID:        "CVE-2026-119586",
+		Severity:  fluxcdv1.SeverityHigh,
+		State:     scanner.FixStateWontFix,
+		Package:   "libsqlite3-0",
+		Version:   "3.46.1-7+deb13u2",
+		PURL:      "pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2?arch=arm64&upstream=sqlite3",
+		Type:      "deb",
+		Location:  dpkgStatus,
+		EPSS:      new(1.6),
+		Risk:      new(1.26),
+		Published: new(time.Date(2026, 12, 7, 23, 30, 0, 0, time.FixedZone("UTC-2", -2*60*60))),
 	}
 }
 
 // perlFinding is the second finding of the image file example of the spec.
 func perlFinding() scanner.Finding {
 	return scanner.Finding{
-		ID:       "CVE-2026-151129",
-		Severity: fluxcdv1.SeverityCritical,
-		State:    scanner.FixStateNotFixed,
-		Package:  "perl-base",
-		Version:  "5.40.1-6+deb13u1",
-		PURL:     "pkg:deb/debian/perl-base@5.40.1-6%2Bdeb13u1?arch=arm64&upstream=perl",
-		Type:     "deb",
-		Location: dpkgStatus,
-		EPSS:     new(0.8),
-		Risk:     new(0.74),
+		ID:        "CVE-2026-151129",
+		Severity:  fluxcdv1.SeverityCritical,
+		State:     scanner.FixStateNotFixed,
+		Package:   "perl-base",
+		Version:   "5.40.1-6+deb13u1",
+		PURL:      "pkg:deb/debian/perl-base@5.40.1-6%2Bdeb13u1?arch=arm64&upstream=perl",
+		Type:      "deb",
+		Location:  dpkgStatus,
+		EPSS:      new(0.8),
+		Risk:      new(0.74),
+		Published: new(time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)),
 	}
 }
 
 // stdlibFinding is the third finding of the image file example of the spec.
 func stdlibFinding() scanner.Finding {
 	return scanner.Finding{
-		ID:       "GO-2026-7052",
-		Aliases:  []string{"CVE-2026-97047"},
-		Severity: fluxcdv1.SeverityHigh,
-		State:    scanner.FixStateFixed,
-		Package:  "stdlib",
-		Version:  "go1.27.4",
-		Fix:      []string{"1.27.5"},
-		PURL:     "pkg:golang/stdlib@1.27.4",
-		Type:     "golang",
-		Location: "/agent-sandbox-controller",
-		EPSS:     new(1.3),
-		Risk:     new(0.94),
+		ID:        "GO-2026-7052",
+		Aliases:   []string{"CVE-2026-97047"},
+		Severity:  fluxcdv1.SeverityHigh,
+		State:     scanner.FixStateFixed,
+		Package:   "stdlib",
+		Version:   "go1.27.4",
+		Fix:       []string{"1.27.5"},
+		PURL:      "pkg:golang/stdlib@1.27.4",
+		Type:      "golang",
+		Location:  "/agent-sandbox-controller",
+		EPSS:      new(1.3),
+		Risk:      new(0.94),
+		Published: new(time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)),
 	}
 }
 
@@ -321,13 +325,15 @@ func TestWrite_SpecExample(t *testing.T) {
 			// The perl-base finding has the highest risk left in the valkey
 			// file, since the sqlite finding is suppressed.
 			g.Expect(lines(tree[valkeyFile])[0]).To(Equal("critical,not-fixed,CVE-2026-151129,,perl-base," +
-				"5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,Deployment/cache"))
+				"5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,Deployment/cache,2026-12-14"))
 			g.Expect(tree[valkeyFile]).ToNot(ContainSubstring("CVE-2026-119586"))
 		})
 	}
 }
 
 func TestWrite_Files(t *testing.T) {
+	undatedStdlib := stdlibFinding()
+	undatedStdlib.Published = nil
 	tests := []struct {
 		name   string
 		golden string
@@ -1044,7 +1050,7 @@ func TestWrite_Files(t *testing.T) {
 						Workloads: []string{"Deployment/nubis"},
 						Suppressed: []Suppressed{
 							{
-								Finding:       stdlibFinding(),
+								Finding:       undatedStdlib,
 								Status:        fluxcdv1.VEXStatusNotAffected,
 								Justification: fluxcdv1.VEXComponentNotPresent,
 							},
@@ -1184,6 +1190,18 @@ func randomScan(seed uint64) Scan {
 				Justification:   fluxcdv1.VEXJustification(pick("", "component_not_present")),
 				ImpactStatement: pick("", "Not used", "Not used,\nat all"),
 			})
+		}
+		// Even rows that differ only in publication day must survive a shuffle byte for byte.
+		published := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+		if len(image.Findings) > 0 {
+			dated := image.Findings[0]
+			dated.Published = &published
+			image.Findings = append(image.Findings, dated)
+		}
+		if len(image.Suppressed) > 0 {
+			dated := image.Suppressed[0]
+			dated.Finding.Published = &published
+			image.Suppressed = append(image.Suppressed, dated)
 		}
 		scan.Images = append(scan.Images, image)
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 
@@ -186,6 +187,14 @@ func TestFinding_JSON(t *testing.T) {
 	g.Expect(string(data)).To(Equal(`{"id":"GO-2026-7052","aliases":["CVE-2026-97047"],"severity":"high","state":"fixed","package":"stdlib",` +
 		`"version":"go1.27.4","fix":["1.27.5"],"epss":0,"kev":true,"risk":0.94}`))
 	var got Finding
+	g.Expect(json.Unmarshal(data, &got)).To(Succeed())
+	g.Expect(got).To(Equal(finding))
+	g.Expect(got.Validate()).To(Succeed())
+
+	finding.Published = new(time.Date(2026, 12, 30, 14, 5, 0, 0, time.UTC))
+	data, err = json.Marshal(finding)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(string(data)).To(ContainSubstring(`"published":"2026-12-30T14:05:00Z"`))
 	g.Expect(json.Unmarshal(data, &got)).To(Succeed())
 	g.Expect(got).To(Equal(finding))
 	g.Expect(got.Validate()).To(Succeed())

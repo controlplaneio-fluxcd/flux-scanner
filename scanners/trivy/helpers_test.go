@@ -499,12 +499,26 @@ func writeDatabase(t *testing.T, dir string, built time.Time) {
 
 		// CVE-2099-0004 has no details: its severity is not known.
 		details := map[string]dbtypes.Vulnerability{
-			"CVE-2099-0001": {Title: "zlib: test overflow", Severity: "HIGH", VendorSeverity: dbtypes.VendorSeverity{
-				vulnerability.NVD: dbtypes.SeverityHigh, vulnerability.Debian: dbtypes.SeverityMedium}},
-			"CVE-2099-0002": {Title: "zlib: test minor", Severity: "MEDIUM", VendorSeverity: dbtypes.VendorSeverity{
-				vulnerability.NVD: dbtypes.SeverityMedium}},
-			"CVE-2099-0003": {Title: "widget: test", Severity: "CRITICAL", VendorSeverity: dbtypes.VendorSeverity{
-				vulnerability.GHSA: dbtypes.SeverityCritical}},
+			"CVE-2099-0001": {
+				Title:         "zlib: test overflow",
+				Severity:      "HIGH",
+				PublishedDate: new(time.Date(2026, 12, 21, 17, 30, 0, 0, time.UTC)),
+				VendorSeverity: dbtypes.VendorSeverity{
+					vulnerability.NVD: dbtypes.SeverityHigh, vulnerability.Debian: dbtypes.SeverityMedium,
+				},
+			},
+			"CVE-2099-0002": {
+				Title:          "zlib: test minor",
+				Severity:       "MEDIUM",
+				PublishedDate:  new(time.Time),
+				VendorSeverity: dbtypes.VendorSeverity{vulnerability.NVD: dbtypes.SeverityMedium},
+			},
+			"CVE-2099-0003": {
+				Title:          "widget: test",
+				Severity:       "CRITICAL",
+				PublishedDate:  new(time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)),
+				VendorSeverity: dbtypes.VendorSeverity{vulnerability.GHSA: dbtypes.SeverityCritical},
+			},
 			"CVE-2099-0005": {Title: "zlib: not affected", Severity: "HIGH"},
 			"CVE-2099-0006": {Title: "zlib: under investigation", Severity: "HIGH"},
 			"CVE-2099-0007": {Title: "zlib: end of life", Severity: "MEDIUM"},

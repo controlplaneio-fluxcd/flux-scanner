@@ -354,12 +354,16 @@ The columns of an image's file, in order:
 - `risk`: Grype's risk score; empty with Trivy.
 - `location`: The file in the image where the package was found.
 - `workloads`: The [workloads](#workloads) that run the image, as in the index.
+- `published_date`: The UTC day the vulnerability record was published in the
+  engine's database, or empty if the database has no date. With Grype, a
+  distribution record without its own date takes the date of its CVE in NVD.
+  The two engines can give different days for the same vulnerability.
 
 ```csv
-severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads
-high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache
-critical,not-fixed,CVE-2026-151129,,perl-base,5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,Deployment/cache
-high,fixed,GO-2026-7052,CVE-2026-97047,stdlib,go1.27.4,1.27.5,golang,1.3,,0.94,/agent-sandbox-controller,Deployment/agent-sandbox-controller
+severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,published_date
+high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache,2026-12-08
+critical,not-fixed,CVE-2026-151129,,perl-base,5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,Deployment/cache,2026-12-14
+high,fixed,GO-2026-7052,CVE-2026-97047,stdlib,go1.27.4,1.27.5,golang,1.3,,0.94,/agent-sandbox-controller,Deployment/agent-sandbox-controller,2026-12-21
 ```
 
 The first two lines are from the Valkey image, as its file is without the VEX
@@ -385,9 +389,9 @@ When the scanner reports a distribution release past its end of life, the
 image has one finding with ID `END-OF-LIFE`, severity `critical` and state
 `wont-fix`. The `package` and `version` are the distribution and its release,
 for example `debian` and `10`. There is no fix, advisory alias, package type,
-location or risk data. A VEX statement naming `END-OF-LIFE` with the image
-as its product moves this line to `suppressed.csv`, where it comes first among
-the suppressed findings of that image. A `.spec.severities`
+location, risk data or publication date. A VEX statement naming `END-OF-LIFE`
+with the image as its product moves this line to `suppressed.csv`, where it
+comes first among the suppressed findings of that image. A `.spec.severities`
 that leaves out `critical` excludes it from both files and all counts.
 
 ### suppressed.csv
@@ -403,20 +407,20 @@ either, so a namespace where the statements matched only such findings has no
 The lines follow the order of the index, image by image. The lines of an image
 are in the order they would have in the image's file.
 
-A line is the finding as it would have been in the image's file, with two columns
-in front and three at the end:
+The columns of `suppressed.csv`, in order:
 
 - `vex`: The statement's status: `not_affected` or `fixed`.
 - `justification`: The statement's justification; may be empty.
-- `severity` to `workloads`: The 13 columns of an [image's file](#image-files).
+- `severity` to `workloads`: The first 13 columns of an [image's file](#image-files).
 - `file`: Path of the image's file in the archive.
 - `document`: Path of the OpenVEX document in the artifact of the
   [VEX source](scannerconfig.md#vex); empty for an inline statement.
 - `impact_statement`: The statement's impact statement; may be empty.
+- `published_date`: The UTC publication day, as in the image's file.
 
 ```csv
-vex,justification,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,impact_statement
-not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,,Valkey does not use sqlite
+vex,justification,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,impact_statement,published_date
+not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,,Valkey does not use sqlite,2026-12-08
 ```
 
 - A suppressed line starts with `not_affected,` or `fixed,`, so it cannot match
@@ -481,6 +485,9 @@ grep -r '^critical,fixed,' images/
 # Which workloads are affected by a CVE? The aliases column makes the search
 # find a finding that the database filed under another ID.
 grep -r 'CVE-2026-97047' images/
+
+# Which findings have records published in December 2026?
+grep -rE ',2026-12-[0-9]{2}$' images/
 
 # Was a finding suppressed, and why?
 grep 'CVE-2026-119586' suppressed.csv

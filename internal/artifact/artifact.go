@@ -64,11 +64,12 @@ var (
 
 	findingHeader = []string{
 		"severity", "state", "id", "aliases", "package", "version", "fix", "type",
-		"epss", "kev", "risk", "location", "workloads",
+		"epss", "kev", "risk", "location", "workloads", "published_date",
 	}
 
 	suppressedHeader = slices.Concat(
-		[]string{"vex", "justification"}, findingHeader, []string{"file", "document", "impact_statement"},
+		[]string{"vex", "justification"}, findingHeader[:colPublishedDate],
+		[]string{"file", "document", "impact_statement", "published_date"},
 	)
 )
 

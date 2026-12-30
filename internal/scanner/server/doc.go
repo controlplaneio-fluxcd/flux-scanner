@@ -128,6 +128,10 @@
 //	     It is omitted if the mark cannot be read.
 //	     An image with findings of an earlier scan still returns 200.
 //
+// A finding's published field is the RFC 3339 publication time of the
+// vulnerability record in the engine's database. It is omitted when unknown
+// and for the END-OF-LIFE finding.
+//
 // Findings are served only next to the SBOM they were made from, and for
 // as long as that SBOM is stored, also when the database has become too
 // old to scan with. A client can compare the engine version, scan revision

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
@@ -28,6 +29,7 @@ const (
 	colRisk
 	colLocation
 	colWorkloads
+	colPublishedDate
 )
 
 // kevMark is the content of the kev column of a known-exploited finding.
@@ -36,7 +38,7 @@ const kevMark = "kev"
 // findingRow is a finding as a line of the file of an image,
 // with what the order of the lines needs.
 type findingRow struct {
-	// cells holds the 13 cells of the line, in the order of findingHeader.
+	// cells holds the cells of the line in the order of findingHeader.
 	cells []string
 
 	// severity is the rank of the severity, zero for critical.
@@ -51,10 +53,10 @@ type findingRow struct {
 
 // suppressedRow is a suppressed finding as a line of suppressed.csv.
 type suppressedRow struct {
-	// finding is the line the finding would have in the file of its image.
+	// finding holds the image row through workloads for sorting.
 	finding findingRow
 
-	// cells holds the 18 cells of the line, in the order of suppressedHeader.
+	// cells holds the cells of the line in the order of suppressedHeader.
 	cells []string
 }
 
@@ -81,10 +83,13 @@ func (o options) suppressedRows(suppressed []Suppressed, workloads, file string)
 		if !o.selected[finding.severity] {
 			continue
 		}
+		// The VEX columns break ties before the publication date.
+		published := finding.cells[colPublishedDate]
+		finding.cells = finding.cells[:colPublishedDate]
 		cells := make([]string, 0, len(suppressedHeader))
 		cells = append(cells, cleanCell(string(s.Status)), cleanCell(string(s.Justification)))
 		cells = append(cells, finding.cells...)
-		cells = append(cells, file, cleanCell(s.Document), cleanCell(s.ImpactStatement))
+		cells = append(cells, file, cleanCell(s.Document), cleanCell(s.ImpactStatement), published)
 		rows = append(rows, suppressedRow{finding: finding, cells: cells})
 	}
 	slices.SortFunc(rows, func(a, b suppressedRow) int {
@@ -144,6 +149,9 @@ func (o options) findingRow(f scanner.Finding, workloads string) findingRow {
 	row.cells[colRisk] = risk
 	row.cells[colLocation] = cleanCell(f.Location)
 	row.cells[colWorkloads] = workloads
+	if f.Published != nil {
+		row.cells[colPublishedDate] = f.Published.UTC().Format(time.DateOnly)
+	}
 	return row
 }
 
