@@ -3,7 +3,7 @@
 
 // Package artifact writes the files of the archive that a VulnerabilityScan
 // publishes as an ExternalArtifact: scan.csv, index.csv, one file per scanned
-// image and suppressed.csv. The format is documented in docs/api/v1/artifact.md.
+// image, suppressed.csv and vulnerabilities.csv. See docs/api/v1/artifact.md.
 //
 // The package fills a directory and counts what it wrote. It does not make
 // the archive, name it or serve it.
@@ -16,6 +16,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
@@ -31,6 +34,9 @@ const (
 	// SuppressedFile is the name of the file with the findings
 	// that VEX statements took out.
 	SuppressedFile = "suppressed.csv"
+
+	// VulnerabilitiesFile describes the vulnerabilities in the finding files.
+	VulnerabilitiesFile = "vulnerabilities.csv"
 
 	// ImagesDir is the name of the directory with the files of the images.
 	ImagesDir = "images"
@@ -57,6 +63,8 @@ var severities = []fluxcdv1.Severity{
 var (
 	scanHeader = []string{"scanner", "version", "severities"}
 
+	vulnerabilityHeader = []string{"id", "aliases", "title", "description", "url"}
+
 	indexHeader = []string{
 		"file", "image", "platform", "workloads", "critical", "high", "medium", "low", "unknown",
 		"fixed", "kev", "total", "suppressed", "unsupported_os", "error",
@@ -64,11 +72,12 @@ var (
 
 	findingHeader = []string{
 		"severity", "state", "id", "aliases", "package", "version", "fix", "type",
-		"epss", "kev", "risk", "location", "workloads",
+		"epss", "kev", "risk", "location", "workloads", "published_date", "first_seen",
 	}
 
 	suppressedHeader = slices.Concat(
-		[]string{"vex", "justification"}, findingHeader, []string{"file", "document", "impact_statement"},
+		[]string{"vex", "justification"}, findingHeader[:colPublishedDate],
+		[]string{"file", "document", "impact_statement"}, findingHeader[colPublishedDate:],
 	)
 )
 
@@ -83,7 +92,7 @@ type Scan struct {
 	Version string
 
 	// KnownExploited says that the engine has a known-exploited list.
-	// When false, the kev columns are empty and the summary
+	// When false, the kev columns are empty and the status
 	// has no count of known-exploited findings.
 	KnownExploited bool
 
@@ -136,6 +145,9 @@ type Image struct {
 
 	// Suppressed holds the findings that VEX statements took out.
 	Suppressed []Suppressed
+
+	// Vulnerabilities describes the IDs in Findings and Suppressed.
+	Vulnerabilities []scanner.Vulnerability
 }
 
 // Suppressed is a finding that a VEX statement took out,
@@ -159,21 +171,21 @@ type Suppressed struct {
 	ImpactStatement string
 }
 
-// Result holds the counts of the files written by Write,
-// in the types of the status of a VulnerabilityScan.
+// Result holds the coverage and findings reported in the scan status.
 type Result struct {
 	// Coverage counts the lines of the index: the images with
 	// a file and the images with an error.
 	Coverage fluxcdv1.Coverage
 
-	// Summary counts the lines of the files of the images and of
-	// suppressed.csv. A severity that is not selected has no count, and
-	// KnownExploited is nil when the engine has no known-exploited list.
-	Summary fluxcdv1.Summary
+	// Findings reports finding counts and the latest dates for each
+	// selected severity. KnownExploited is nil when the engine has no such list.
+	Findings fluxcdv1.Findings
 }
 
 // Write writes the files of the artifact of a namespace into dir and returns
-// the counts of what it wrote. The same scan always gives the same bytes,
+// the counts of what it wrote. firstSeen takes the input image index and the
+// index within its Findings followed by its Suppressed findings.
+// The same scan and first-seen dates give the same bytes,
 // whatever the order of its slices. Images with an unsupported distribution
 // have a file but are counted separately from scanned images.
 //
@@ -213,7 +225,7 @@ type Result struct {
 // known. An image with an error is not checked beyond that error. An error
 // is also returned when a file cannot be written. The directory may then
 // hold some of the files and has to be removed by the caller.
-func Write(dir string, scan Scan) (Result, error) {
+func Write(dir string, scan Scan, firstSeen func(image, finding int) time.Time) (Result, error) {
 	entries, err := prepare(scan)
 	if err != nil {
 		return Result{}, err
@@ -222,6 +234,7 @@ func Write(dir string, scan Scan) (Result, error) {
 	opts := options{
 		selected:       selectSeverities(scan.Severities),
 		knownExploited: scan.KnownExploited,
+		firstSeen:      firstSeen,
 	}
 
 	var (
@@ -232,6 +245,7 @@ func Write(dir string, scan Scan) (Result, error) {
 		total      counts
 	)
 	taken := newFileSet()
+	vulnerabilities := make(vulnerabilityRows)
 	for _, e := range entries {
 		workloads := joinList(e.image.Workloads)
 		platform := ""
@@ -249,8 +263,9 @@ func Write(dir string, scan Scan) (Result, error) {
 			continue
 		}
 
+		opts.image = e.index
 		findings := opts.findingRows(e.image.Findings, workloads)
-		suppressedRows := opts.suppressedRows(e.image.Suppressed, workloads, file)
+		suppressedRows := opts.suppressedRows(e.image.Suppressed, workloads, file, len(e.image.Findings))
 
 		c := countFindings(findings)
 		c.suppressed = len(suppressedRows)
@@ -263,7 +278,9 @@ func Write(dir string, scan Scan) (Result, error) {
 
 		index = append(index, opts.indexRow(file, e.name.String(), platform, workloads, e.image.UnsupportedOS, c))
 		suppressed = append(suppressed, suppressedRows...)
-		tables = append(tables, table{name: file, header: findingHeader, rows: cellsOf(findings)})
+		cells := cellsOf(findings)
+		tables = append(tables, table{name: file, header: findingHeader, rows: cells})
+		vulnerabilities.addImage(e.image.Vulnerabilities, cells, suppressedRows)
 	}
 
 	tables = append(tables,
@@ -273,12 +290,15 @@ func Write(dir string, scan Scan) (Result, error) {
 	if len(suppressed) > 0 {
 		tables = append(tables, table{name: SuppressedFile, header: suppressedHeader, rows: suppressed})
 	}
+	if len(vulnerabilities) > 0 {
+		tables = append(tables, table{name: VulnerabilitiesFile, header: vulnerabilityHeader, rows: vulnerabilities.cells()})
+	}
 
 	if err := writeTables(dir, tables); err != nil {
 		return Result{}, err
 	}
 
-	return Result{Coverage: coverage, Summary: opts.summary(total)}, nil
+	return Result{Coverage: coverage, Findings: opts.findings(total)}, nil
 }
 
 // entry is an image of a scan with its original index and parsed reference.
@@ -405,14 +425,16 @@ func errorText(s string) string {
 	return unknownError
 }
 
-// options holds what the spec of the VulnerabilityScan
-// and the scanner engine decide about the files.
+// options holds the severity selection, engine capabilities and history lookup used to write rows.
 type options struct {
 	// selected says for each entry of severities whether it is reported.
 	selected [5]bool
 
 	// knownExploited says that the engine has a known-exploited list.
 	knownExploited bool
+
+	image     int
+	firstSeen func(image, finding int) time.Time
 }
 
 // selectSeverities turns the list of severities of the spec
@@ -436,10 +458,12 @@ func (o options) scanRow(scan Scan) []string {
 	return []string{cleanCell(scan.Scanner), cleanCell(scan.Version), strings.Join(selected, listSeparator)}
 }
 
-// counts holds the counts of the findings of one image, or of all images.
+// counts holds finding counts and dates for one image or all images.
 type counts struct {
-	// severity counts the findings by severity, in the order of severities.
-	severity [5]int
+	// The arrays follow the order of severities.
+	severity        [5]int
+	latestPublished [5]*time.Time
+	latestFirstSeen [5]*time.Time
 
 	fixed      int
 	kev        int
@@ -447,10 +471,12 @@ type counts struct {
 	suppressed int
 }
 
-// add adds the counts of an image to the receiver.
+// add merges an image's counts and dates into the scan totals.
 func (c *counts) add(other counts) {
 	for rank := range c.severity {
 		c.severity[rank] += other.severity[rank]
+		c.latestPublished[rank] = later(c.latestPublished[rank], other.latestPublished[rank])
+		c.latestFirstSeen[rank] = later(c.latestFirstSeen[rank], other.latestFirstSeen[rank])
 	}
 	c.fixed += other.fixed
 	c.kev += other.kev
@@ -458,13 +484,24 @@ func (c *counts) add(other counts) {
 	c.suppressed += other.suppressed
 }
 
+// later returns the later of two known times, or nil if neither is known.
+func later(a, b *time.Time) *time.Time {
+	if a == nil || (b != nil && b.After(*a)) {
+		return b
+	}
+	return a
+}
+
 // countFindings counts the lines of the file of an image by reading their
 // cells, so that a search of the file returns what the counts say. A finding
 // has a fixed version when its fix cell is not empty, whatever its state.
 func countFindings(rows []findingRow) counts {
 	var c counts
-	for _, row := range rows {
+	for i := range rows {
+		row := &rows[i]
 		c.severity[row.severity]++
+		c.latestPublished[row.severity] = later(c.latestPublished[row.severity], row.published)
+		c.latestFirstSeen[row.severity] = later(c.latestFirstSeen[row.severity], &row.firstSeen)
 		c.total++
 		if row.cells[colFix] != "" {
 			c.fixed++
@@ -515,29 +552,33 @@ func blankUnless(applies bool, count int) string {
 	return strconv.Itoa(count)
 }
 
-// summary turns the counts of all images into the summary of the status.
-func (o options) summary(c counts) fluxcdv1.Summary {
-	summary := fluxcdv1.Summary{
-		Critical:   o.severityCount(c, fluxcdv1.SeverityCritical),
-		High:       o.severityCount(c, fluxcdv1.SeverityHigh),
-		Medium:     o.severityCount(c, fluxcdv1.SeverityMedium),
-		Low:        o.severityCount(c, fluxcdv1.SeverityLow),
-		Unknown:    o.severityCount(c, fluxcdv1.SeverityUnknown),
+// findings returns the finding counts and dates for the scan status.
+func (o options) findings(c counts) fluxcdv1.Findings {
+	severity := func(s fluxcdv1.Severity) *fluxcdv1.SeverityFindings {
+		rank := slices.Index(severities, s)
+		if !o.selected[rank] {
+			return nil
+		}
+		result := &fluxcdv1.SeverityFindings{Count: c.severity[rank]}
+		if seen := c.latestFirstSeen[rank]; seen != nil {
+			result.LatestFirstSeen = new(metav1.NewTime(*seen))
+		}
+		if published := c.latestPublished[rank]; published != nil {
+			result.LatestPublished = new(metav1.NewTime(published.UTC()))
+		}
+		return result
+	}
+	findings := fluxcdv1.Findings{
+		Critical:   severity(fluxcdv1.SeverityCritical),
+		High:       severity(fluxcdv1.SeverityHigh),
+		Medium:     severity(fluxcdv1.SeverityMedium),
+		Low:        severity(fluxcdv1.SeverityLow),
+		Unknown:    severity(fluxcdv1.SeverityUnknown),
 		Fixable:    c.fixed,
 		Suppressed: c.suppressed,
 	}
 	if o.knownExploited {
-		summary.KnownExploited = new(c.kev)
+		findings.KnownExploited = new(c.kev)
 	}
-	return summary
-}
-
-// severityCount returns the count of a severity,
-// or nil when the severity is not selected.
-func (o options) severityCount(c counts, severity fluxcdv1.Severity) *int {
-	rank := slices.Index(severities, severity)
-	if !o.selected[rank] {
-		return nil
-	}
-	return new(c.severity[rank])
+	return findings
 }

@@ -174,8 +174,9 @@ mkdir -p scan-result
 curl -fsS "http://127.0.0.1:8080/$archive_path" -o scan-result.tar.gz && tar -xzf scan-result.tar.gz -C scan-result
 ```
 
-Start with `scan-result/index.csv` to see the images, workloads and counts. The
-[artifact reference](api/v1/artifact.md) describes the files and columns.
+Start with `scan-result/index.csv` to see the images, workloads and counts. Look
+up a finding's ID or alias in `scan-result/vulnerabilities.csv` for its description.
+The [artifact reference](api/v1/artifact.md) describes the files and columns.
 
 ## Configure
 
@@ -413,8 +414,8 @@ gh attestation verify \
 
 First delete the VulnerabilityScans from every namespace, removing them from
 Git if Flux manages them. Wait until `kubectl get vulnerabilityscans -A` shows
-none: each finalizer removes its ExternalArtifact and archive files while the
-controller is still running.
+none: each finalizer removes its ExternalArtifact, archive files and findings
+history while the controller is still running.
 
 Then remove the `flux-scanner` Kustomization and OCIRepository from the manifests
 Flux reconciles. With `prune: true`, Flux deletes the installed resources,

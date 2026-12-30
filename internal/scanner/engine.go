@@ -4,8 +4,12 @@
 package scanner
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -61,6 +65,10 @@ type EngineScan struct {
 	// Findings holds what the scan found, in any order.
 	Findings []Finding `json:"findings"`
 
+	// Vulnerabilities holds one record per package vulnerability ID.
+	// The end-of-life finding has no record.
+	Vulnerabilities []Vulnerability `json:"vulnerabilities,omitempty"`
+
 	// UnsupportedOS names the distribution of the image, as its family
 	// and its release such as "gentoo 2.17", when the image has packages
 	// of a distribution that the engine has no advisories for, in its
@@ -70,6 +78,60 @@ type EngineScan struct {
 	// when the engine knows the distribution, and when the image has no
 	// packages of a distribution, as a static binary on scratch.
 	UnsupportedOS string `json:"unsupportedOS,omitempty"`
+}
+
+// TextRank ranks a description above a title or URL alone, and those above an empty record.
+func (v Vulnerability) TextRank() int {
+	switch {
+	case v.Description != "":
+		return 2
+	case v.Title != "" || v.URL != "":
+		return 1
+	default:
+		return 0
+	}
+}
+
+// AddVulnerability keeps the highest-ranked record for an ID within an image.
+// Ties go to the smaller URL, then description, then title, regardless of match order.
+func AddVulnerability(byID map[string]Vulnerability, v Vulnerability) {
+	old, ok := byID[v.ID]
+	if !ok || cmp.Or(
+		cmp.Compare(old.TextRank(), v.TextRank()),
+		strings.Compare(v.URL, old.URL),
+		strings.Compare(v.Description, old.Description),
+		strings.Compare(v.Title, old.Title),
+	) < 0 {
+		byID[v.ID] = v
+	}
+}
+
+// VulnerabilityList returns an image's records in ID order with descriptions
+// bounded before the scan is stored or sent to another process.
+func VulnerabilityList(byID map[string]Vulnerability) []Vulnerability {
+	list := slices.Grow([]Vulnerability(nil), len(byID))
+	for _, id := range slices.Sorted(maps.Keys(byID)) {
+		v := byID[id]
+		v.Description = cutDescription(v.Description)
+		list = append(list, v)
+	}
+	return list
+}
+
+// cutDescription keeps at most 4,000 characters, including the ellipsis when cut.
+func cutDescription(s string) string {
+	const limit = 4000
+	if len(s) > limit {
+		count, last := 0, 0
+		for i := range s {
+			if count == limit {
+				return s[:last] + "…"
+			}
+			last = i
+			count++
+		}
+	}
+	return s
 }
 
 // imageKeyContext is the key of the image of a scan in a context.

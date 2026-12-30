@@ -16,6 +16,21 @@ import (
 
 const testDigest = "sha256:1789cb9924bd0f2b8f1a4c8f4c1e3c1f6e0d6a3a4c1a2b3c4d5e6f708192a3b4"
 
+func TestVulnerabilityList_DescriptionLimit(t *testing.T) {
+	prefix := strings.Repeat("a", 3998) + "界"
+	for _, tt := range []struct{ name, text, want string }{
+		{"4000 characters", prefix + "🙂", prefix + "🙂"},
+		{"4001 characters", strings.Repeat("a", 4001), strings.Repeat("a", 3999) + "…"},
+		{"multi-byte characters at the cut", prefix + "🙂b", prefix + "…"},
+		{"invalid UTF-8 at the cut", prefix + "\xff界", prefix + "…"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			list := VulnerabilityList(map[string]Vulnerability{"ID": {ID: "ID", Description: tt.text}})
+			NewWithT(t).Expect(list).To(Equal([]Vulnerability{{ID: "ID", Description: tt.want}}))
+		})
+	}
+}
+
 func TestParsePlatform(t *testing.T) {
 	tests := []struct {
 		in      string
@@ -126,10 +141,12 @@ func TestAPI_JSON(t *testing.T) {
 					Type:     "deb",
 					Location: "/var/lib/dpkg/status",
 				}},
+				Vulnerabilities: []Vulnerability{{ID: "CVE-2026-0001", Description: "A test advisory", URL: "https://example.org/1"}},
 			},
 			want: `{"engine":"grype","engineVersion":"0.115.0","sbomRevision":2,"scanRevision":1,"database":"20261227T060000Z",` +
 				`"findings":[{"id":"CVE-2026-0001","severity":"high","state":"fixed","package":"openssl",` +
-				`"version":"3.5.0","fix":["3.5.1"],"purl":"pkg:deb/debian/openssl@3.5.0","type":"deb","location":"/var/lib/dpkg/status"}]}`,
+				`"version":"3.5.0","fix":["3.5.1"],"purl":"pkg:deb/debian/openssl@3.5.0","type":"deb","location":"/var/lib/dpkg/status"}],` +
+				`"vulnerabilities":[{"id":"CVE-2026-0001","description":"A test advisory","url":"https://example.org/1"}]}`,
 		},
 		{
 			name: "scan result of an image of a distribution without advisories",

@@ -56,6 +56,7 @@ spec:
           metadata:
             type: object
           spec:
+            default: {}
             description: |-
               ScannerConfigSpec defines the cluster-wide settings of flux-scanner.
               Every field is optional; an empty spec uses the built-in defaults.

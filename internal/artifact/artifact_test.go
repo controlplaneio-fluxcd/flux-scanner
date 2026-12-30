@@ -15,8 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
@@ -30,10 +32,15 @@ const (
 )
 
 var (
-	valkeyImage  = "docker.io/valkey/valkey@" + digest("1789cb9924bd")
-	nubisImage   = "ghcr.io/nubis-weather/nubis@" + digest("1679b085581f")
-	sandboxImage = "registry.k8s.io/agent-sandbox/agent-sandbox-controller@" + digest("3f1572c6bb2b")
+	valkeyImage   = "docker.io/valkey/valkey@" + digest("1789cb9924bd")
+	nubisImage    = "ghcr.io/nubis-weather/nubis@" + digest("1679b085581f")
+	sandboxImage  = "registry.k8s.io/agent-sandbox/agent-sandbox-controller@" + digest("3f1572c6bb2b")
+	firstSeenTime = new(metav1.NewTime(time.Date(2026, 12, 26, 14, 5, 0, 0, time.UTC)))
 )
+
+func firstSeen(int, int) time.Time {
+	return firstSeenTime.Time
+}
 
 // digest returns a sha256 digest that starts with the given hex characters.
 func digest(prefix string) string {
@@ -44,50 +51,53 @@ func digest(prefix string) string {
 // which is also the finding of its suppressed.csv example.
 func sqliteFinding() scanner.Finding {
 	return scanner.Finding{
-		ID:       "CVE-2026-119586",
-		Severity: fluxcdv1.SeverityHigh,
-		State:    scanner.FixStateWontFix,
-		Package:  "libsqlite3-0",
-		Version:  "3.46.1-7+deb13u2",
-		PURL:     "pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2?arch=arm64&upstream=sqlite3",
-		Type:     "deb",
-		Location: dpkgStatus,
-		EPSS:     new(1.6),
-		Risk:     new(1.26),
+		ID:        "CVE-2026-119586",
+		Severity:  fluxcdv1.SeverityHigh,
+		State:     scanner.FixStateWontFix,
+		Package:   "libsqlite3-0",
+		Version:   "3.46.1-7+deb13u2",
+		PURL:      "pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2?arch=arm64&upstream=sqlite3",
+		Type:      "deb",
+		Location:  dpkgStatus,
+		EPSS:      new(1.6),
+		Risk:      new(1.26),
+		Published: new(time.Date(2026, 12, 7, 23, 30, 0, 0, time.FixedZone("UTC-2", -2*60*60))),
 	}
 }
 
 // perlFinding is the second finding of the image file example of the spec.
 func perlFinding() scanner.Finding {
 	return scanner.Finding{
-		ID:       "CVE-2026-151129",
-		Severity: fluxcdv1.SeverityCritical,
-		State:    scanner.FixStateNotFixed,
-		Package:  "perl-base",
-		Version:  "5.40.1-6+deb13u1",
-		PURL:     "pkg:deb/debian/perl-base@5.40.1-6%2Bdeb13u1?arch=arm64&upstream=perl",
-		Type:     "deb",
-		Location: dpkgStatus,
-		EPSS:     new(0.8),
-		Risk:     new(0.74),
+		ID:        "CVE-2026-151129",
+		Severity:  fluxcdv1.SeverityCritical,
+		State:     scanner.FixStateNotFixed,
+		Package:   "perl-base",
+		Version:   "5.40.1-6+deb13u1",
+		PURL:      "pkg:deb/debian/perl-base@5.40.1-6%2Bdeb13u1?arch=arm64&upstream=perl",
+		Type:      "deb",
+		Location:  dpkgStatus,
+		EPSS:      new(0.8),
+		Risk:      new(0.74),
+		Published: new(time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)),
 	}
 }
 
 // stdlibFinding is the third finding of the image file example of the spec.
 func stdlibFinding() scanner.Finding {
 	return scanner.Finding{
-		ID:       "GO-2026-7052",
-		Aliases:  []string{"CVE-2026-97047"},
-		Severity: fluxcdv1.SeverityHigh,
-		State:    scanner.FixStateFixed,
-		Package:  "stdlib",
-		Version:  "go1.27.4",
-		Fix:      []string{"1.27.5"},
-		PURL:     "pkg:golang/stdlib@1.27.4",
-		Type:     "golang",
-		Location: "/agent-sandbox-controller",
-		EPSS:     new(1.3),
-		Risk:     new(0.94),
+		ID:        "GO-2026-7052",
+		Aliases:   []string{"CVE-2026-97047"},
+		Severity:  fluxcdv1.SeverityHigh,
+		State:     scanner.FixStateFixed,
+		Package:   "stdlib",
+		Version:   "go1.27.4",
+		Fix:       []string{"1.27.5"},
+		PURL:      "pkg:golang/stdlib@1.27.4",
+		Type:      "golang",
+		Location:  "/agent-sandbox-controller",
+		EPSS:      new(1.3),
+		Risk:      new(0.94),
+		Published: new(time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)),
 	}
 }
 
@@ -248,6 +258,7 @@ func lines(content string) []string {
 }
 
 func TestWrite_SpecExample(t *testing.T) {
+	perlPublished := new(metav1.NewTime(perlFinding().Published.UTC()))
 	tests := []struct {
 		name       string
 		golden     string
@@ -261,12 +272,12 @@ func TestWrite_SpecExample(t *testing.T) {
 			wantLines: map[string]int{valkeyFile: 233, nubisFile: 12},
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Scanned: 2, Failed: 1},
-				Summary: fluxcdv1.Summary{
-					Critical:       new(2),
-					High:           new(77),
-					Medium:         new(97),
-					Low:            new(69),
-					Unknown:        new(0),
+				Findings: fluxcdv1.Findings{
+					Critical:       &fluxcdv1.SeverityFindings{Count: 2, LatestFirstSeen: firstSeenTime, LatestPublished: perlPublished},
+					High:           &fluxcdv1.SeverityFindings{Count: 77, LatestFirstSeen: firstSeenTime},
+					Medium:         &fluxcdv1.SeverityFindings{Count: 97, LatestFirstSeen: firstSeenTime},
+					Low:            &fluxcdv1.SeverityFindings{Count: 69, LatestFirstSeen: firstSeenTime},
+					Unknown:        &fluxcdv1.SeverityFindings{Count: 0},
 					Fixable:        33,
 					KnownExploited: new(0),
 					Suppressed:     1,
@@ -280,9 +291,9 @@ func TestWrite_SpecExample(t *testing.T) {
 			wantLines:  map[string]int{valkeyFile: 70, nubisFile: 9},
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Scanned: 2, Failed: 1},
-				Summary: fluxcdv1.Summary{
-					Critical:       new(2),
-					High:           new(77),
+				Findings: fluxcdv1.Findings{
+					Critical:       &fluxcdv1.SeverityFindings{Count: 2, LatestFirstSeen: firstSeenTime, LatestPublished: perlPublished},
+					High:           &fluxcdv1.SeverityFindings{Count: 77, LatestFirstSeen: firstSeenTime},
 					Fixable:        15,
 					KnownExploited: new(0),
 					Suppressed:     1,
@@ -298,7 +309,7 @@ func TestWrite_SpecExample(t *testing.T) {
 			scan := specExample()
 			scan.Severities = tt.severities
 			dir := filepath.Join(t.TempDir(), "artifact")
-			got, err := Write(dir, scan)
+			got, err := Write(dir, scan, firstSeen)
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(got).To(Equal(tt.want))
 
@@ -312,7 +323,7 @@ func TestWrite_SpecExample(t *testing.T) {
 			}
 
 			g.Expect(fileNames(tree)).To(Equal([]string{
-				valkeyFile, nubisFile, IndexFile, ScanFile, SuppressedFile,
+				valkeyFile, nubisFile, IndexFile, ScanFile, SuppressedFile, VulnerabilitiesFile,
 			}))
 			for name, count := range tt.wantLines {
 				g.Expect(records(g, tree[name], findingHeader)).To(HaveLen(count), name)
@@ -321,13 +332,189 @@ func TestWrite_SpecExample(t *testing.T) {
 			// The perl-base finding has the highest risk left in the valkey
 			// file, since the sqlite finding is suppressed.
 			g.Expect(lines(tree[valkeyFile])[0]).To(Equal("critical,not-fixed,CVE-2026-151129,,perl-base," +
-				"5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,Deployment/cache"))
+				"5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,Deployment/cache,2026-12-14,2026-12-26"))
 			g.Expect(tree[valkeyFile]).ToNot(ContainSubstring("CVE-2026-119586"))
 		})
 	}
 }
 
+func TestWrite_LatestPublished(t *testing.T) {
+	sqlite := sqliteFinding()
+	earlier := sqlite
+	earlier.Published = new(sqlite.Published.Add(-time.Minute))
+	later := sqlite.Published.Add(time.Minute)
+	suppressed := sqliteSuppressed()
+	suppressed.Finding.Published = new(later.Add(time.Minute))
+
+	tests := []struct {
+		name            string
+		stdlibPublished time.Time
+		wantLatest      time.Time
+	}{
+		{"latest in supported image", *earlier.Published, *sqlite.Published},
+		{"latest in unsupported image", later, later},
+		{"same instant in different zones", sqlite.Published.In(time.FixedZone("UTC+3", 3*60*60)), *sqlite.Published},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			stdlib := stdlibFinding()
+			stdlib.Published = &tt.stdlibPublished
+			findings := []scanner.Finding{sqlite, earlier}
+			scan := Scan{Scanner: "grype", Version: "0.124.0", Images: []Image{
+				{Reference: valkeyImage, OS: "linux", Arch: "arm64", Findings: findings, Suppressed: []Suppressed{suppressed}},
+				{Reference: sandboxImage, OS: "linux", Arch: "arm64", UnsupportedOS: "custom", Findings: []scanner.Finding{stdlib}},
+			}}
+			for range 2 {
+				result, err := Write(t.TempDir(), scan, firstSeen)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(result.Coverage).To(Equal(fluxcdv1.Coverage{Scanned: 1, Unsupported: 1}))
+				g.Expect(result.Findings.High).To(Equal(&fluxcdv1.SeverityFindings{
+					Count: 3, LatestFirstSeen: firstSeenTime, LatestPublished: new(metav1.NewTime(tt.wantLatest.UTC())),
+				}))
+				slices.Reverse(findings)
+				slices.Reverse(scan.Images)
+			}
+		})
+	}
+}
+
+func TestWrite_Vulnerabilities(t *testing.T) {
+	g := NewWithT(t)
+	shared := stdlibFinding()
+	alsoSuppressed := shared
+	alsoSuppressed.Aliases = []string{"GO-ALIAS", shared.ID, shared.Aliases[0], "ALIAS-1"}
+	shared.Aliases = append(shared.Aliases, "ALIAS-2")
+	low := perlFinding()
+	low.Severity = fluxcdv1.SeverityLow
+	scan := Scan{Scanner: "trivy", Version: "0.77.0", Severities: []fluxcdv1.Severity{"critical", "high"}, Images: []Image{
+		{Reference: nubisImage, OS: "linux", Arch: "arm64", Suppressed: []Suppressed{
+			{Finding: alsoSuppressed, Status: fluxcdv1.VEXStatusFixed},
+			sqliteSuppressed(),
+		}, Vulnerabilities: []scanner.Vulnerability{
+			{ID: shared.ID, Title: "Other title", Description: "Other text", URL: "https://example.org/other"},
+			{ID: sqliteFinding().ID, Description: "Only suppressed"},
+		}},
+		{Reference: valkeyImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{
+			scanner.EndOfLifeFinding("debian", "10"), shared, low,
+		}, Vulnerabilities: []scanner.Vulnerability{
+			{ID: shared.ID, Title: "First title", Description: "First text", URL: "https://example.org/first"},
+			{ID: low.ID, Description: "Unselected"},
+		}},
+	}}
+	want := [][]string{
+		{sqliteFinding().ID, "", "", "Only suppressed", ""},
+		{shared.ID, "ALIAS-1;ALIAS-2;CVE-2026-97047;GO-ALIAS", "First title", "First text", "https://example.org/first"},
+	}
+	var previous map[string]string
+	for range 2 {
+		dir := t.TempDir()
+		_, err := Write(dir, scan, firstSeen)
+		g.Expect(err).NotTo(HaveOccurred())
+		tree := readTree(t, dir)
+		g.Expect(records(g, tree[VulnerabilitiesFile], vulnerabilityHeader)).To(Equal(want))
+		if previous != nil {
+			expectTree(g, tree, previous)
+		}
+		previous = tree
+		for _, image := range scan.Images {
+			slices.Reverse(image.Vulnerabilities)
+			slices.Reverse(image.Suppressed)
+			slices.Reverse(image.Findings)
+		}
+		slices.Reverse(scan.Images)
+	}
+}
+
+func TestWrite_VulnerabilityTextInIndexOrder(t *testing.T) {
+	f := sqliteFinding()
+	for _, tt := range []struct {
+		name          string
+		first, second scanner.Vulnerability
+		want          []string
+	}{
+		{"empty then described", scanner.Vulnerability{}, scanner.Vulnerability{Description: "later"}, []string{"", "later", ""}},
+		{"link then described", scanner.Vulnerability{URL: "first"}, scanner.Vulnerability{Description: "later"}, []string{"", "later", ""}},
+		{"empty then title", scanner.Vulnerability{}, scanner.Vulnerability{Title: "later"}, []string{"later", "", ""}},
+		{"link then title", scanner.Vulnerability{URL: "first"}, scanner.Vulnerability{Title: "later"}, []string{"", "", "first"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			tt.first.ID, tt.second.ID = f.ID, f.ID
+			scan := Scan{Scanner: "trivy", Version: "0.77.0", Images: []Image{
+				{Reference: valkeyImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{f}, Vulnerabilities: []scanner.Vulnerability{tt.first}},
+				{Reference: nubisImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{f}, Vulnerabilities: []scanner.Vulnerability{tt.second}},
+			}}
+			dir := t.TempDir()
+			_, err := Write(dir, scan, firstSeen)
+			g.Expect(err).NotTo(HaveOccurred())
+			rows := records(g, readTree(t, dir)[VulnerabilitiesFile], vulnerabilityHeader)
+			g.Expect(rows).To(Equal([][]string{append([]string{f.ID, ""}, tt.want...)}))
+		})
+	}
+}
+
+func TestWrite_EndOfLifeOnly(t *testing.T) {
+	g := NewWithT(t)
+	dir := t.TempDir()
+	_, err := Write(dir, Scan{Scanner: "grype", Version: "0.124.0", Images: []Image{{
+		Reference: valkeyImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{scanner.EndOfLifeFinding("debian", "10")},
+	}}}, firstSeen)
+	g.Expect(err).NotTo(HaveOccurred())
+	tree := readTree(t, dir)
+	g.Expect(tree[valkeyFile]).To(ContainSubstring(scanner.EndOfLifeID))
+	g.Expect(tree).NotTo(HaveKey(VulnerabilitiesFile))
+}
+
+func TestWrite_LatestFirstSeen(t *testing.T) {
+	g := NewWithT(t)
+	start := firstSeenTime.Time
+	high := sqliteFinding()
+	critical := perlFinding()
+	low := stdlibFinding()
+	low.Severity = fluxcdv1.SeverityLow
+	suppressed := sqliteSuppressed()
+	suppressed.Finding.Package = "suppressed"
+	scan := Scan{Scanner: "grype", Version: "0.124.0", Severities: []fluxcdv1.Severity{"critical", "high"}, Images: []Image{
+		{Reference: valkeyImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{high, critical, low}, Suppressed: []Suppressed{suppressed}},
+		{Reference: nubisImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{high}},
+	}}
+	lookup := func(image, finding int) time.Time {
+		input := scan.Images[image]
+		switch {
+		case finding >= len(input.Findings) || input.Findings[finding].Severity == "low":
+			return start.AddDate(0, 0, 1)
+		case input.Reference == nubisImage:
+			return start.Add(time.Second)
+		default:
+			return start
+		}
+	}
+	var previous map[string]string
+	for range 2 {
+		dir := t.TempDir()
+		result, err := Write(dir, scan, lookup)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result.Findings.High.LatestFirstSeen.Time).To(Equal(start.Add(time.Second)))
+		g.Expect(result.Findings.Critical.LatestFirstSeen.Time).To(Equal(start))
+		g.Expect(result.Findings.Low).To(BeNil())
+		tree := readTree(t, dir)
+		g.Expect(tree[SuppressedFile]).To(HaveSuffix(",2026-12-27\n"))
+		if previous != nil {
+			expectTree(g, tree, previous)
+		}
+		previous = tree
+		slices.Reverse(scan.Images[0].Findings)
+		slices.Reverse(scan.Images)
+	}
+}
+
 func TestWrite_Files(t *testing.T) {
+	perlPublished := new(metav1.NewTime(perlFinding().Published.UTC()))
+	stdlibPublished := new(metav1.NewTime(stdlibFinding().Published.UTC()))
+	sqlitePublished := new(metav1.NewTime(sqliteFinding().Published.UTC()))
+	undatedStdlib := stdlibFinding()
+	undatedStdlib.Published = nil
 	tests := []struct {
 		name   string
 		golden string
@@ -360,12 +547,12 @@ func TestWrite_Files(t *testing.T) {
 			},
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Scanned: 2},
-				Summary: fluxcdv1.Summary{
-					Critical:       new(1),
-					High:           new(2),
-					Medium:         new(0),
-					Low:            new(0),
-					Unknown:        new(0),
+				Findings: fluxcdv1.Findings{
+					Critical:       &fluxcdv1.SeverityFindings{Count: 1, LatestFirstSeen: firstSeenTime, LatestPublished: perlPublished},
+					High:           &fluxcdv1.SeverityFindings{Count: 2, LatestFirstSeen: firstSeenTime, LatestPublished: stdlibPublished},
+					Medium:         &fluxcdv1.SeverityFindings{Count: 0},
+					Low:            &fluxcdv1.SeverityFindings{Count: 0},
+					Unknown:        &fluxcdv1.SeverityFindings{Count: 0},
 					Fixable:        1,
 					KnownExploited: new(0),
 				},
@@ -380,12 +567,12 @@ func TestWrite_Files(t *testing.T) {
 				KnownExploited: true,
 			},
 			want: Result{
-				Summary: fluxcdv1.Summary{
-					Critical:       new(0),
-					High:           new(0),
-					Medium:         new(0),
-					Low:            new(0),
-					Unknown:        new(0),
+				Findings: fluxcdv1.Findings{
+					Critical:       &fluxcdv1.SeverityFindings{Count: 0},
+					High:           &fluxcdv1.SeverityFindings{Count: 0},
+					Medium:         &fluxcdv1.SeverityFindings{Count: 0},
+					Low:            &fluxcdv1.SeverityFindings{Count: 0},
+					Unknown:        &fluxcdv1.SeverityFindings{Count: 0},
 					KnownExploited: new(0),
 				},
 			},
@@ -449,12 +636,12 @@ func TestWrite_Files(t *testing.T) {
 			},
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Scanned: 1},
-				Summary: fluxcdv1.Summary{
-					Critical: new(1),
-					High:     new(2),
-					Medium:   new(1),
-					Low:      new(0),
-					Unknown:  new(0),
+				Findings: fluxcdv1.Findings{
+					Critical: &fluxcdv1.SeverityFindings{Count: 1, LatestFirstSeen: firstSeenTime},
+					High:     &fluxcdv1.SeverityFindings{Count: 2, LatestFirstSeen: firstSeenTime},
+					Medium:   &fluxcdv1.SeverityFindings{Count: 1, LatestFirstSeen: firstSeenTime},
+					Low:      &fluxcdv1.SeverityFindings{Count: 0},
+					Unknown:  &fluxcdv1.SeverityFindings{Count: 0},
 					Fixable:  3,
 				},
 			},
@@ -525,9 +712,9 @@ func TestWrite_Files(t *testing.T) {
 			},
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Scanned: 1},
-				Summary: fluxcdv1.Summary{
-					Critical:       new(1),
-					High:           new(1),
+				Findings: fluxcdv1.Findings{
+					Critical:       &fluxcdv1.SeverityFindings{Count: 1, LatestFirstSeen: firstSeenTime, LatestPublished: perlPublished},
+					High:           &fluxcdv1.SeverityFindings{Count: 1, LatestFirstSeen: firstSeenTime},
 					Fixable:        1,
 					KnownExploited: new(1),
 					Suppressed:     1,
@@ -555,8 +742,8 @@ func TestWrite_Files(t *testing.T) {
 			},
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Scanned: 1},
-				Summary: fluxcdv1.Summary{
-					Critical:       new(0),
+				Findings: fluxcdv1.Findings{
+					Critical:       &fluxcdv1.SeverityFindings{Count: 0},
 					KnownExploited: new(0),
 				},
 			},
@@ -597,6 +784,9 @@ func TestWrite_Files(t *testing.T) {
 								Risk:     new(3.0),
 							},
 						},
+						Vulnerabilities: []scanner.Vulnerability{{
+							ID: "CVE-2026-40001", Description: "First line,\r\nsecond \"line\".", URL: "https://example.org/advisory",
+						}},
 						Suppressed: []Suppressed{{
 							Finding: scanner.Finding{
 								ID:       "CVE-2026-40003",
@@ -620,12 +810,12 @@ func TestWrite_Files(t *testing.T) {
 			},
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Scanned: 1, Failed: 1},
-				Summary: fluxcdv1.Summary{
-					Critical:       new(0),
-					High:           new(1),
-					Medium:         new(0),
-					Low:            new(1),
-					Unknown:        new(0),
+				Findings: fluxcdv1.Findings{
+					Critical:       &fluxcdv1.SeverityFindings{Count: 0},
+					High:           &fluxcdv1.SeverityFindings{Count: 1, LatestFirstSeen: firstSeenTime},
+					Medium:         &fluxcdv1.SeverityFindings{Count: 0},
+					Low:            &fluxcdv1.SeverityFindings{Count: 1, LatestFirstSeen: firstSeenTime},
+					Unknown:        &fluxcdv1.SeverityFindings{Count: 0},
 					Fixable:        1,
 					KnownExploited: new(0),
 					Suppressed:     1,
@@ -660,12 +850,12 @@ func TestWrite_Files(t *testing.T) {
 			},
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Scanned: 2},
-				Summary: fluxcdv1.Summary{
-					Critical:       new(2),
-					High:           new(0),
-					Medium:         new(0),
-					Low:            new(0),
-					Unknown:        new(0),
+				Findings: fluxcdv1.Findings{
+					Critical:       &fluxcdv1.SeverityFindings{Count: 2, LatestFirstSeen: firstSeenTime, LatestPublished: perlPublished},
+					High:           &fluxcdv1.SeverityFindings{Count: 0},
+					Medium:         &fluxcdv1.SeverityFindings{Count: 0},
+					Low:            &fluxcdv1.SeverityFindings{Count: 0},
+					Unknown:        &fluxcdv1.SeverityFindings{Count: 0},
 					KnownExploited: new(0),
 				},
 			},
@@ -705,12 +895,12 @@ func TestWrite_Files(t *testing.T) {
 			},
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Scanned: 3},
-				Summary: fluxcdv1.Summary{
-					Critical:       new(1),
-					High:           new(1),
-					Medium:         new(0),
-					Low:            new(0),
-					Unknown:        new(0),
+				Findings: fluxcdv1.Findings{
+					Critical:       &fluxcdv1.SeverityFindings{Count: 1, LatestFirstSeen: firstSeenTime, LatestPublished: perlPublished},
+					High:           &fluxcdv1.SeverityFindings{Count: 1, LatestFirstSeen: firstSeenTime, LatestPublished: sqlitePublished},
+					Medium:         &fluxcdv1.SeverityFindings{Count: 0},
+					Low:            &fluxcdv1.SeverityFindings{Count: 0},
+					Unknown:        &fluxcdv1.SeverityFindings{Count: 0},
 					KnownExploited: new(0),
 				},
 			},
@@ -830,12 +1020,12 @@ func TestWrite_Files(t *testing.T) {
 			},
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Scanned: 1},
-				Summary: fluxcdv1.Summary{
-					Critical:       new(2),
-					High:           new(2),
-					Medium:         new(4),
-					Low:            new(1),
-					Unknown:        new(2),
+				Findings: fluxcdv1.Findings{
+					Critical:       &fluxcdv1.SeverityFindings{Count: 2, LatestFirstSeen: firstSeenTime},
+					High:           &fluxcdv1.SeverityFindings{Count: 2, LatestFirstSeen: firstSeenTime},
+					Medium:         &fluxcdv1.SeverityFindings{Count: 4, LatestFirstSeen: firstSeenTime},
+					Low:            &fluxcdv1.SeverityFindings{Count: 1, LatestFirstSeen: firstSeenTime},
+					Unknown:        &fluxcdv1.SeverityFindings{Count: 2, LatestFirstSeen: firstSeenTime},
 					Fixable:        1,
 					KnownExploited: new(1),
 				},
@@ -898,12 +1088,12 @@ func TestWrite_Files(t *testing.T) {
 			},
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Failed: 6},
-				Summary: fluxcdv1.Summary{
-					Critical:       new(0),
-					High:           new(0),
-					Medium:         new(0),
-					Low:            new(0),
-					Unknown:        new(0),
+				Findings: fluxcdv1.Findings{
+					Critical:       &fluxcdv1.SeverityFindings{Count: 0},
+					High:           &fluxcdv1.SeverityFindings{Count: 0},
+					Medium:         &fluxcdv1.SeverityFindings{Count: 0},
+					Low:            &fluxcdv1.SeverityFindings{Count: 0},
+					Unknown:        &fluxcdv1.SeverityFindings{Count: 0},
 					KnownExploited: new(0),
 				},
 			},
@@ -948,12 +1138,12 @@ func TestWrite_Files(t *testing.T) {
 			},
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Scanned: 2, Failed: 2},
-				Summary: fluxcdv1.Summary{
-					Critical:       new(2),
-					High:           new(0),
-					Medium:         new(0),
-					Low:            new(0),
-					Unknown:        new(0),
+				Findings: fluxcdv1.Findings{
+					Critical:       &fluxcdv1.SeverityFindings{Count: 2, LatestFirstSeen: firstSeenTime, LatestPublished: perlPublished},
+					High:           &fluxcdv1.SeverityFindings{Count: 0},
+					Medium:         &fluxcdv1.SeverityFindings{Count: 0},
+					Low:            &fluxcdv1.SeverityFindings{Count: 0},
+					Unknown:        &fluxcdv1.SeverityFindings{Count: 0},
 					KnownExploited: new(0),
 				},
 			},
@@ -1014,12 +1204,12 @@ func TestWrite_Files(t *testing.T) {
 			},
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Scanned: 3, Failed: 3},
-				Summary: fluxcdv1.Summary{
-					Critical:       new(1),
-					High:           new(1),
-					Medium:         new(0),
-					Low:            new(0),
-					Unknown:        new(0),
+				Findings: fluxcdv1.Findings{
+					Critical:       &fluxcdv1.SeverityFindings{Count: 1, LatestFirstSeen: firstSeenTime, LatestPublished: perlPublished},
+					High:           &fluxcdv1.SeverityFindings{Count: 1, LatestFirstSeen: firstSeenTime, LatestPublished: stdlibPublished},
+					Medium:         &fluxcdv1.SeverityFindings{Count: 0},
+					Low:            &fluxcdv1.SeverityFindings{Count: 0},
+					Unknown:        &fluxcdv1.SeverityFindings{Count: 0},
 					Fixable:        1,
 					KnownExploited: new(0),
 					Suppressed:     1,
@@ -1044,7 +1234,7 @@ func TestWrite_Files(t *testing.T) {
 						Workloads: []string{"Deployment/nubis"},
 						Suppressed: []Suppressed{
 							{
-								Finding:       stdlibFinding(),
+								Finding:       undatedStdlib,
 								Status:        fluxcdv1.VEXStatusNotAffected,
 								Justification: fluxcdv1.VEXComponentNotPresent,
 							},
@@ -1087,12 +1277,12 @@ func TestWrite_Files(t *testing.T) {
 			},
 			want: Result{
 				Coverage: fluxcdv1.Coverage{Scanned: 2},
-				Summary: fluxcdv1.Summary{
-					Critical:       new(2),
-					High:           new(0),
-					Medium:         new(0),
-					Low:            new(0),
-					Unknown:        new(0),
+				Findings: fluxcdv1.Findings{
+					Critical:       &fluxcdv1.SeverityFindings{Count: 2, LatestFirstSeen: firstSeenTime, LatestPublished: perlPublished},
+					High:           &fluxcdv1.SeverityFindings{Count: 0},
+					Medium:         &fluxcdv1.SeverityFindings{Count: 0},
+					Low:            &fluxcdv1.SeverityFindings{Count: 0},
+					Unknown:        &fluxcdv1.SeverityFindings{Count: 0},
 					KnownExploited: new(0),
 					Suppressed:     5,
 				},
@@ -1105,7 +1295,7 @@ func TestWrite_Files(t *testing.T) {
 			g := NewWithT(t)
 
 			dir := filepath.Join(t.TempDir(), "artifact")
-			got, err := Write(dir, tt.scan)
+			got, err := Write(dir, tt.scan, firstSeen)
 			g.Expect(err).ToNot(HaveOccurred())
 
 			expectTree(g, readTree(t, dir), readTree(t, filepath.Join("testdata", tt.golden)))
@@ -1185,6 +1375,18 @@ func randomScan(seed uint64) Scan {
 				ImpactStatement: pick("", "Not used", "Not used,\nat all"),
 			})
 		}
+		// Even rows that differ only in publication day must survive a shuffle byte for byte.
+		published := time.Date(2026, 12, i+1, 0, 0, 0, 0, time.UTC)
+		if len(image.Findings) > 0 {
+			dated := image.Findings[0]
+			dated.Published = &published
+			image.Findings = append(image.Findings, dated)
+		}
+		if len(image.Suppressed) > 0 {
+			dated := image.Suppressed[0]
+			dated.Finding.Published = &published
+			image.Suppressed = append(image.Suppressed, dated)
+		}
 		scan.Images = append(scan.Images, image)
 	}
 	return scan
@@ -1222,7 +1424,7 @@ func shuffleScan(rng *rand.Rand, scan Scan) Scan {
 	return scan
 }
 
-// The same scan gives the same bytes and the same counts, whatever the
+// The same scan gives the same bytes and status, whatever the
 // order of its slices, and Write leaves its input as it was.
 func TestWrite_Deterministic(t *testing.T) {
 	tests := []struct {
@@ -1248,7 +1450,7 @@ func TestWrite_Deterministic(t *testing.T) {
 			scan := randomScan(tt.seed)
 			scan.Severities = tt.severities
 			base := t.TempDir()
-			want, err := Write(filepath.Join(base, "first"), scan)
+			want, err := Write(filepath.Join(base, "first"), scan, firstSeen)
 			g.Expect(err).ToNot(HaveOccurred())
 			wantTree := readTree(t, filepath.Join(base, "first"))
 			g.Expect(wantTree).To(HaveKey(SuppressedFile))
@@ -1262,7 +1464,7 @@ func TestWrite_Deterministic(t *testing.T) {
 			rng := rand.New(rand.NewPCG(tt.seed, 42))
 			for i := range 20 {
 				dir := filepath.Join(base, strconv.Itoa(i))
-				got, err := Write(dir, shuffleScan(rng, scan))
+				got, err := Write(dir, shuffleScan(rng, scan), firstSeen)
 				g.Expect(err).ToNot(HaveOccurred())
 				g.Expect(got).To(Equal(want))
 				expectTree(g, readTree(t, dir), wantTree)
@@ -1271,9 +1473,8 @@ func TestWrite_Deterministic(t *testing.T) {
 	}
 }
 
-// A search of the files returns what the status counts: the lines of the
-// image files that start with a severity add up to the summary, and so do
-// the columns of the index.
+// The finding counts in the status match both the rows of the image files
+// and the totals of the index columns.
 func TestWrite_CountsMatchFiles(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -1310,7 +1511,7 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 			scan.KnownExploited = tt.knownExploited
 			scan.Severities = tt.severities
 			dir := filepath.Join(t.TempDir(), "artifact")
-			got, err := Write(dir, scan)
+			got, err := Write(dir, scan, firstSeen)
 			g.Expect(err).ToNot(HaveOccurred())
 			tree := readTree(t, dir)
 
@@ -1320,6 +1521,7 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 				fixed, kev, findings int
 			}
 			perFile := make(map[string]fileCounts)
+			latestDay := make(map[string]string)
 			all := fileCounts{severity: make(map[string]int)}
 			for name, content := range tree {
 				if !strings.HasPrefix(name, ImagesDir+"/") {
@@ -1332,6 +1534,7 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 						if strings.HasPrefix(line, string(severity)+",") {
 							c.severity[string(severity)]++
 							all.severity[string(severity)]++
+							latestDay[string(severity)] = max(latestDay[string(severity)], cells[i][colPublishedDate])
 						}
 					}
 					if cells[i][colFix] != "" {
@@ -1360,14 +1563,23 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 			}
 
 			// The status against the files.
-			count := func(severity fluxcdv1.Severity) *int {
+			count := func(severity fluxcdv1.Severity) *fluxcdv1.SeverityFindings {
 				if len(tt.severities) > 0 && !slices.Contains(tt.severities, severity) {
 					g.Expect(all.severity).ToNot(HaveKey(string(severity)))
 					return nil
 				}
-				return new(all.severity[string(severity)])
+				s := &fluxcdv1.SeverityFindings{Count: all.severity[string(severity)]}
+				if s.Count > 0 {
+					s.LatestFirstSeen = firstSeenTime
+				}
+				if day := latestDay[string(severity)]; day != "" {
+					published, err := time.Parse(time.DateOnly, day)
+					g.Expect(err).NotTo(HaveOccurred())
+					s.LatestPublished = new(metav1.NewTime(published))
+				}
+				return s
 			}
-			want := fluxcdv1.Summary{
+			want := fluxcdv1.Findings{
 				Critical: count(fluxcdv1.SeverityCritical),
 				High:     count(fluxcdv1.SeverityHigh),
 				Medium:   count(fluxcdv1.SeverityMedium),
@@ -1384,7 +1596,7 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 			} else {
 				g.Expect(all.kev).To(BeZero())
 			}
-			g.Expect(got.Summary).To(Equal(want))
+			g.Expect(got.Findings).To(Equal(want))
 			g.Expect(all.findings).To(BeNumerically(">", 20))
 			g.Expect(want.Suppressed).To(BeNumerically(">", 0))
 
@@ -1543,11 +1755,11 @@ func TestWrite_UnsafeReferences(t *testing.T) {
 
 			base := t.TempDir()
 			dir := filepath.Join(base, "artifact")
-			got, err := Write(dir, Scan{Scanner: "grype", Version: "0.124.0", Images: []Image{image}})
+			got, err := Write(dir, Scan{Scanner: "grype", Version: "0.124.0", Images: []Image{image}}, firstSeen)
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(got.Coverage).To(Equal(fluxcdv1.Coverage{Failed: 1}))
-			g.Expect(got.Summary.Critical).To(HaveValue(BeZero()))
-			g.Expect(got.Summary.Suppressed).To(BeZero())
+			g.Expect(got.Findings.Critical).To(HaveField("Count", BeZero()))
+			g.Expect(got.Findings.Suppressed).To(BeZero())
 
 			// Nothing but the two files that are always there, and nothing
 			// outside of the directory.
@@ -1611,7 +1823,7 @@ func TestWrite_SameImageTwice(t *testing.T) {
 
 			for _, images := range [][]Image{{tt.first, tt.second}, {tt.second, tt.first}} {
 				dir := filepath.Join(t.TempDir(), "artifact")
-				got, err := Write(dir, Scan{Scanner: "grype", Version: "0.124.0", Images: images})
+				got, err := Write(dir, Scan{Scanner: "grype", Version: "0.124.0", Images: images}, firstSeen)
 				g.Expect(err).To(MatchError(ContainSubstring(
 					fmt.Sprintf("image %q is listed twice for platform %s/%s", tt.wantImage, tt.first.OS, tt.first.Arch))))
 				g.Expect(got).To(Equal(Result{}))
@@ -1621,7 +1833,7 @@ func TestWrite_SameImageTwice(t *testing.T) {
 			// On two platforms the two are two lines of one image.
 			tt.second.OS, tt.second.Arch = "linux", "amd64"
 			dir := filepath.Join(t.TempDir(), "artifact")
-			_, err := Write(dir, Scan{Scanner: "grype", Version: "0.124.0", Images: []Image{tt.first, tt.second}})
+			_, err := Write(dir, Scan{Scanner: "grype", Version: "0.124.0", Images: []Image{tt.first, tt.second}}, firstSeen)
 			g.Expect(err).ToNot(HaveOccurred())
 			index := records(g, readTree(t, dir)[IndexFile], indexHeader)
 			g.Expect(index).To(HaveLen(2))
@@ -1647,13 +1859,13 @@ func TestWrite_Registries(t *testing.T) {
 		}},
 	}
 	dir := filepath.Join(t.TempDir(), "artifact")
-	got, err := Write(dir, scan)
+	got, err := Write(dir, scan, firstSeen)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(got.Coverage).To(Equal(fluxcdv1.Coverage{Scanned: 1}))
 
 	file := "images/" + registry + "/team/app/5047a8649f16-linux-amd64.csv"
 	tree := readTree(t, dir)
-	g.Expect(fileNames(tree)).To(ConsistOf(file, IndexFile, ScanFile))
+	g.Expect(fileNames(tree)).To(ConsistOf(file, IndexFile, ScanFile, VulnerabilitiesFile))
 	g.Expect(lines(tree[IndexFile])).To(Equal([]string{
 		file + "," + registry + "/team/app@" + digest("5047a8649f16") + ",linux/amd64,Deployment/app,1,0,0,0,0,0,,1,0,,",
 	}))
@@ -1733,7 +1945,7 @@ func TestWrite_InvalidScan(t *testing.T) {
 			scan := valid()
 			tt.change(&scan)
 			dir := filepath.Join(t.TempDir(), "artifact")
-			got, err := Write(dir, scan)
+			got, err := Write(dir, scan, firstSeen)
 			g.Expect(err).To(HaveOccurred())
 			for _, want := range tt.wantErr {
 				g.Expect(err.Error()).To(ContainSubstring(want))
@@ -1755,7 +1967,7 @@ func TestWrite_Directory(t *testing.T) {
 			Findings:  []scanner.Finding{perlFinding()},
 		}},
 	}
-	wantFiles := []string{valkeyFile, IndexFile, ScanFile}
+	wantFiles := []string{valkeyFile, IndexFile, ScanFile, VulnerabilitiesFile}
 
 	tests := []struct {
 		name string
@@ -1853,7 +2065,7 @@ func TestWrite_Directory(t *testing.T) {
 
 			base := t.TempDir()
 			dir := tt.prepare(g, base)
-			got, err := Write(dir, tt.scan)
+			got, err := Write(dir, tt.scan, firstSeen)
 			if tt.wantErr != "" {
 				g.Expect(err).To(HaveOccurred())
 				g.Expect(err.Error()).To(ContainSubstring(tt.wantErr))

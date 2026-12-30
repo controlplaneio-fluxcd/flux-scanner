@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -70,6 +71,7 @@ func TestScan(t *testing.T) {
 	fixed := zlib("CVE-2099-0001", fluxcdv1.SeverityMedium, scanner.FixStateFixed)
 	fixed.Aliases = []string{"DSA-9999-1"}
 	fixed.Fix = []string{"1:1.3.dfsg+really1.3.1-2"}
+	fixed.Published = new(time.Date(2026, 12, 21, 17, 30, 0, 0, time.UTC))
 	musl := func(fix string) scanner.Finding {
 		return scanner.Finding{
 			ID:       "CVE-2099-0020",
@@ -103,16 +105,17 @@ func TestScan(t *testing.T) {
 				zlib("CVE-2099-0006", fluxcdv1.SeverityHigh, scanner.FixStateUnknown),
 				zlib("CVE-2099-0007", fluxcdv1.SeverityMedium, scanner.FixStateWontFix),
 				{
-					ID:       "CVE-2099-0003",
-					Aliases:  []string{"GHSA-xxxx-yyyy-zzzz"},
-					Severity: fluxcdv1.SeverityCritical,
-					State:    scanner.FixStateFixed,
-					Package:  "example.com/flux/widget",
-					Version:  "v1.2.0",
-					Fix:      []string{"1.2.3", "2.0.1"},
-					PURL:     "pkg:golang/example.com/flux/widget@v1.2.0",
-					Type:     "golang",
-					Location: widgetBinary,
+					ID:        "CVE-2099-0003",
+					Aliases:   []string{"GHSA-xxxx-yyyy-zzzz"},
+					Severity:  fluxcdv1.SeverityCritical,
+					State:     scanner.FixStateFixed,
+					Package:   "example.com/flux/widget",
+					Version:   "v1.2.0",
+					Fix:       []string{"1.2.3", "2.0.1"},
+					PURL:      "pkg:golang/example.com/flux/widget@v1.2.0",
+					Type:      "golang",
+					Location:  widgetBinary,
+					Published: new(time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)),
 				},
 			},
 		},
@@ -242,6 +245,8 @@ func TestScan_KernelHeaders(t *testing.T) {
 				}
 			}
 			if tt.system.Family == ftypes.Debian {
+				// This advisory has details, but affects only a dropped header package.
+				putAdvisory(t, database, tt.bucket, "linux-cloud", "CVE-2099-0003", &dbtypes.Advisory{FixedVersion: "3"})
 				// A missing detail would log a warning if Trivy looked it up for the headers.
 				putAdvisory(t, database, tt.bucket, "linux-cloud", "CVE-2099-0004", &dbtypes.Advisory{FixedVersion: "3"})
 			}
@@ -257,6 +262,10 @@ func TestScan_KernelHeaders(t *testing.T) {
 				got = append(got, f.Package+"@"+f.Version)
 			}
 			g.Expect(got).To(ConsistOf(tt.want))
+			g.Expect(scanned.Vulnerabilities).To(Equal([]scanner.Vulnerability{{
+				ID: id, Title: "zlib: test overflow", Description: "The test decoder overflows.",
+				URL: "https://avd.aquasec.com/nvd/cve-2099-0001",
+			}}))
 			g.Expect(records()).To(BeEmpty())
 		})
 	}
@@ -737,6 +746,38 @@ func TestEngine_ChildCancellation(t *testing.T) {
 	}
 }
 
+func TestMapReport_DuplicateVulnerability(t *testing.T) {
+	const id = "CVE-2099-0001"
+	result := func(v scanner.Vulnerability) types.Result {
+		return types.Result{Vulnerabilities: []types.DetectedVulnerability{{
+			VulnerabilityID: id, PrimaryURL: v.URL, Status: dbtypes.StatusAffected,
+			Title: v.Title, Description: v.Description,
+		}}}
+	}
+	for _, tt := range []struct {
+		name        string
+		want, other scanner.Vulnerability
+	}{
+		{"title over empty", scanner.Vulnerability{Title: "title"}, scanner.Vulnerability{}},
+		{"description over title", scanner.Vulnerability{URL: "b", Description: "text"}, scanner.Vulnerability{Title: "title"}},
+		{"smaller link", scanner.Vulnerability{URL: "a", Description: "z"}, scanner.Vulnerability{URL: "b", Description: "a"}},
+		{"smaller description", scanner.Vulnerability{Description: "a"}, scanner.Vulnerability{Description: "z"}},
+		{"smaller title", scanner.Vulnerability{Description: "text", Title: "a"}, scanner.Vulnerability{Description: "text", Title: "z"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			tt.want.ID = id
+			report := types.Report{Results: types.Results{result(tt.want), result(tt.other)}}
+			for range 2 {
+				scanned := mapReport(report)
+				g.Expect(scanned.Findings).To(HaveLen(2))
+				g.Expect(scanned.Vulnerabilities).To(Equal([]scanner.Vulnerability{tt.want}))
+				slices.Reverse(report.Results)
+			}
+		})
+	}
+}
+
 func TestMapVulnerability(t *testing.T) {
 	purl := func(text string) *packageurl.PackageURL {
 		parsed, err := packageurl.FromString(text)
@@ -863,9 +904,11 @@ func TestMapVulnerability(t *testing.T) {
 			}
 			tt.result.Vulnerabilities = []types.DetectedVulnerability{vulnerability}
 
-			findings := mapReport(types.Report{Results: types.Results{tt.result}})
+			scanned := mapReport(types.Report{Results: types.Results{tt.result}})
+			findings := scanned.Findings
 
 			if tt.dropped {
+				g.Expect(scanned.Vulnerabilities).To(BeEmpty())
 				g.Expect(findings).To(BeEmpty())
 				g.Expect(findings).ToNot(BeNil())
 				return

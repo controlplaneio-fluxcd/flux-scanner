@@ -14,7 +14,7 @@ A VEX statement records that a reported vulnerability does not affect a running
 workload, or that a fix has been backported in a way the scanner cannot detect.
 Flux Scanner never deletes a suppressed finding: it removes the finding from
 the severity counts and the image's CSV file, counts it under
-`.status.summary.suppressed`, and records it in `suppressed.csv` with its
+`.status.findings.suppressed`, and records it in `suppressed.csv` with its
 reason and the path of the document that suppressed it.
 
 ## How the workflow fits together
@@ -393,7 +393,7 @@ To verify that a finding was suppressed in a namespace:
 kubectl -n apps describe vulnscan flux-scanner
 ```
 
-Check `.status.summary`: the suppressed finding leaves the severity counts and
+Check `.status.findings`: the suppressed finding leaves the severity counts and
 appears in `suppressed` (as long as its severity is included by
 `.spec.severities`).
 

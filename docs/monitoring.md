@@ -14,7 +14,7 @@ kubectl get vulnerabilityscans -A
 
 `Ready` says whether the namespace was scanned, not whether it has
 vulnerabilities: a scan with critical findings is `Ready=True`. The findings
-are counted in `.status.summary` and the failed images in `.status.coverage`.
+are counted in `.status.findings` and the failed images in `.status.coverage`.
 See the [VulnerabilityScan status](api/v1/vulnerabilityscan.md#vulnerabilityscan-status).
 
 To check the scanner, its vulnerability database and the VEX source, run:
@@ -117,7 +117,7 @@ Values:
 - `flux_vulnerabilityscan_images`: The number of images in each state, as in
   `.status.coverage`.
 - `flux_vulnerabilityscan_findings`: The number of findings of each severity,
-  as in `.status.summary`. A severity that `.spec.severities` leaves out has no
+  as in `.status.findings`. A severity that `.spec.severities` leaves out has no
   series.
 - `flux_vulnerabilityscan_findings_fixable`: The number of findings that have
   a fixed version.

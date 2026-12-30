@@ -145,10 +145,22 @@ func (s *VEXStore) load(ctx context.Context, ref fluxcdv1.VEXSourceReference) er
 
 // write replaces the stored set at rename. A failed directory sync cannot undo it.
 func (s *VEXStore) write(ctx context.Context, record *storedVEX) error {
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+	if err := replaceFile(filepath.Join(s.dir, "documents.json"), func(f *os.File) error {
+		return json.NewEncoder(f).Encode(record)
+	}); err != nil {
 		return err
 	}
-	name := filepath.Join(s.dir, "documents.json")
+	if err := syncDirectory(s.dir); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "Could not sync VEX directory after storing documents")
+	}
+	return nil
+}
+
+// replaceFile syncs the new contents before replacing a single writer's file by rename.
+func replaceFile(name string, write func(*os.File) error) error {
+	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		return err
+	}
 	tmp := name + ".tmp"
 	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -158,7 +170,7 @@ func (s *VEXStore) write(ctx context.Context, record *storedVEX) error {
 		return err
 	}
 	defer os.Remove(tmp)
-	if err = json.NewEncoder(f).Encode(record); err == nil {
+	if err = write(f); err == nil {
 		err = f.Sync()
 	}
 	closeErr := f.Close()
@@ -168,18 +180,16 @@ func (s *VEXStore) write(ctx context.Context, record *storedVEX) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if err := os.Rename(tmp, name); err != nil {
+	return os.Rename(tmp, name)
+}
+
+func syncDirectory(dirPath string) error {
+	dir, err := os.Open(dirPath)
+	if err != nil {
 		return err
 	}
-	dir, err := os.Open(s.dir)
-	if err == nil {
-		err = dir.Sync()
-		_ = dir.Close()
-	}
-	if err != nil {
-		ctrl.LoggerFrom(ctx).Error(err, "Could not sync VEX directory after storing documents")
-	}
-	return nil
+	defer dir.Close()
+	return dir.Sync()
 }
 
 // publish swaps a stored set into force and notifies the scans if the files changed.

@@ -73,6 +73,7 @@ func main() {
 		uploadAdvAddr string
 		uploadTLSDir  string
 		vexPath       string
+		historyPath   string
 	)
 
 	artifactOptions := artifactconfig.Options{
@@ -111,6 +112,7 @@ func main() {
 	flag.StringVar(&artifactOptions.StoragePath, "storage-path", cmp.Or(os.Getenv("STORAGE_PATH"), "/data"),
 		"The path to the directory where artifacts will be stored.")
 	flag.StringVar(&vexPath, "vex-path", "/vex", "The directory where the controller stores OpenVEX documents.")
+	flag.StringVar(&historyPath, "history-path", "/history", "The directory where the controller stores findings history, outside the archive storage.")
 	flag.StringVar(&uploadAddr, "upload-addr", ":9292",
 		"The address the SBOM upload endpoint binds to.")
 	flag.StringVar(&uploadTLSDir, "upload-tls-dir", "",
@@ -265,6 +267,8 @@ func main() {
 		APIReader:      mgr.GetAPIReader(),
 		Scheme:         mgr.GetScheme(),
 		Storage:        artifactStorage,
+		HistoryPath:    historyPath,
+		Now:            time.Now,
 		VEX:            vexStore,
 		StatusManager:  controllerName,
 		EventRecorder:  mgr.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events

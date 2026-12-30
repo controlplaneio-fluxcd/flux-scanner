@@ -45,6 +45,7 @@ spec:
         args:
         - --storage-path=/data
         - --vex-path=/vex
+        - --history-path=/history
         - --storage-addr=:9091
         - --storage-adv-addr=flux-scanner.$(RUNTIME_NAMESPACE).svc.cluster.local.
         volumeMounts:
@@ -54,6 +55,9 @@ spec:
         - name: data
           mountPath: /vex
           subPath: vex
+        - name: data
+          mountPath: /history
+          subPath: history
         - name: tmp
           mountPath: /tmp
         - name: kube-api-access

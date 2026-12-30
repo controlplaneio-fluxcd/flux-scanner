@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -248,38 +249,9 @@ func (r *sbomReader) Seek(offset int64, whence int) (int64, error) {
 	return position, err
 }
 
-// Scan matches the packages of the SBOM in the file sbomPath against the
-// database build in databaseDir, as the grype program does with its
-// default settings, and returns one finding per match, with the end-of-life
-// finding first when an image with packages is past end of life. The check
-// uses the machine's clock. A distribution with packages is named
-// alongside the findings if Grype cannot identify it or a lookup found no
-// matching OS record. A package error alone does not establish that. The first scan opens
-// the database in its directory, and the database stays open until
-// Database.Close is called for it. Several scans can run at once, on one
-// build and on two, but the scans of one build are no faster together
-// than one after the other: see openBuild.
-//
-// An SBOM that Grype cannot make sense of gets an error that wraps
-// scanner.ErrInvalidSBOM. A file that cannot be read does not: the SBOM in
-// it may be a good one. The scan ends with the error of ctx when ctx is
-// done: while the SBOM is read, and after the lookup that runs.
-//
-// The scan fails when the database could not be read while it ran. Grype
-// does not fail a scan for it: a matcher that gets an error from the
-// database gives up on its package, Grype logs a warning and goes on, and
-// the scan ends well with the findings of that package missing. It also
-// drops the error of a lookup of the known-exploited list, of an EPSS
-// score and of a CWE, and returns the record without that data (Grype
-// 0.124.0, searchDBForMatches and getVulnerabilityMetadata). Findings that
-// may be incomplete are not returned: see readFailures for how a failure
-// to read is told from the other errors of a lookup.
-//
-// An error of a lookup that is not a failure to read is about a package:
-// a CPE without a product, criteria that contradict each other. Grype
-// skips the package for the matcher that searched, and so does the scan,
-// which logs a warning with the package and the error: see
-// skippedLookups.
+// Scan matches the SBOM against the database with Grype's default settings.
+// It returns one finding per match, one record per matched vulnerability ID,
+// and any end-of-life finding or unsupported distribution.
 func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanner.EngineScan, error) {
 	if err := ctx.Err(); err != nil {
 		return scanner.EngineScan{}, err
@@ -299,11 +271,11 @@ func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanne
 	lookups.started = failed
 	lookups.typeFromIDLike = pkgContext.typeFromIDLike
 	lookups.distribution.queried, lookups.distribution.present = false, false
-	findings, err := findMatches(ctx, lookups, packages, pkgContext)
+	scanned, err := lookups.findMatches(ctx, packages, pkgContext)
 	if err != nil {
 		return scanner.EngineScan{}, err
 	}
-	unsupported, err := lookups.unsupportedOS(ctx, packages, pkgContext)
+	scanned.UnsupportedOS, err = lookups.unsupportedOS(ctx, packages, pkgContext)
 	if err != nil {
 		return scanner.EngineScan{}, err
 	}
@@ -311,7 +283,7 @@ func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanne
 		return scanner.EngineScan{}, fmt.Errorf("failed to read the database: %w", failure)
 	}
 	build.providers.Put(lookups)
-	return scanner.EngineScan{Findings: findings, UnsupportedOS: unsupported}, nil
+	return scanned, nil
 }
 
 // databaseReader includes the gorm handle that Grype's provider uses
@@ -462,17 +434,14 @@ func loadSBOM(ctx context.Context, sbomPath string) ([]grypepkg.Package, sbomCon
 	return packages, image, nil
 }
 
-// findMatches matches packages against a database build through its
-// provider and returns one finding per match, in the order of their IDs,
-// after the end-of-life finding for the image's own release, if any. An
-// image with packages gets a point-release lookup even when none of its
-// packages carried that release through Grype's checker. An empty image
-// gets no end-of-life finding.
-func findMatches(ctx context.Context, provider scanProvider, packages []grypepkg.Package, pkgContext sbomContext) ([]scanner.Finding, error) {
+// findMatches returns the package findings and their vulnerability records
+// from this build, in ID order. For images with packages, any
+// end-of-life finding for the image's own release comes first.
+func (provider *skippedLookups) findMatches(ctx context.Context, packages []grypepkg.Package, pkgContext sbomContext) (scanner.EngineScan, error) {
 	ignoreRules := slices.Clone(ignoreLinuxKernelHeaders)
 	vexProcessor, err := vex.NewProcessor(vex.ProcessorOptions{IgnoreRules: ignoreRules})
 	if err != nil {
-		return nil, err
+		return scanner.EngineScan{}, err
 	}
 	// A matcher holds what it learns during one scan,
 	// so every scan gets its own.
@@ -486,12 +455,12 @@ func findMatches(ctx context.Context, provider scanProvider, packages []grypepkg
 	}
 	matches, _, err := vulnerabilityMatcher.FindMatchesContext(ctx, packages, pkgContext.Context)
 	if err != nil {
-		return nil, fmt.Errorf("failed to match the packages of the SBOM: %w", err)
+		return scanner.EngineScan{}, fmt.Errorf("failed to match the packages of the SBOM: %w", err)
 	}
 	// Grype stops matching when ctx is done and returns what it has
 	// found until then, with no error.
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return scanner.EngineScan{}, err
 	}
 	var sorted []match.Match
 	if matches != nil {
@@ -507,7 +476,7 @@ func findMatches(ctx context.Context, provider scanProvider, packages []grypepkg
 		if !eol && d.MinorVersion() != "" && !slices.ContainsFunc(packages, imageRelease) {
 			date, _, err := provider.GetOperatingSystemEOL(d)
 			if err != nil {
-				return nil, fmt.Errorf("failed to read the end of life of %s: %w", d, err)
+				return scanner.EngineScan{}, fmt.Errorf("failed to read the end of life of %s: %w", d, err)
 			}
 			date = cmp.Or(date, d.SupportEnd)
 			eol = date != nil && date.Before(time.Now())
@@ -516,27 +485,109 @@ func findMatches(ctx context.Context, provider scanProvider, packages []grypepkg
 			findings = append(findings, scanner.EndOfLifeFinding(pkgContext.family, pkgContext.release))
 		}
 	}
+	byID := make(map[string]scanner.Vulnerability)
 	for _, m := range sorted {
 		findings = append(findings, toFinding(m))
+		addMatchRecord(byID, m)
 	}
-	return findings, nil
+	if err := fillFromNVD(ctx, provider.distribution.GetDB(), findings, byID); err != nil {
+		return scanner.EngineScan{}, err
+	}
+	return scanner.EngineScan{Findings: findings, Vulnerabilities: scanner.VulnerabilityList(byID)}, nil
 }
 
-// toFinding maps a match of Grype to a finding in our own format:
-//
-//	id        the ID of the vulnerability record that matched
-//	aliases   the IDs of its related vulnerabilities, without the id
-//	severity  the severity of the record, negligible as low
-//	state     the fix state of the record
-//	fix       the fixed versions of the record, in its order
-//	package   the name of the package that matched
-//	version   its installed version
-//	purl      its package URL, as Syft wrote it
-//	type      the type in that package URL
-//	location  the file that is the evidence of the package
-//	epss      the EPSS probability of the record, in percent
-//	kev       whether the record is on the known-exploited list
-//	risk      the risk score that Grype computes from all of the above
+// addMatchRecord considers the matched advisory as the image's record for its ID.
+func addMatchRecord(byID map[string]scanner.Vulnerability, m match.Match) {
+	v := scanner.Vulnerability{ID: m.Vulnerability.ID}
+	if metadata := m.Vulnerability.Metadata; metadata != nil {
+		v.Description, v.URL = metadata.Description, metadata.DataSource
+	}
+	scanner.AddVulnerability(byID, v)
+}
+
+// fillFromNVD fills missing dates and descriptions from the same build's NVD records.
+func fillFromNVD(ctx context.Context, db *gorm.DB, findings []scanner.Finding, byID map[string]scanner.Vulnerability) error {
+	type record struct {
+		Name          string
+		PublishedDate *time.Time
+		Description   string
+	}
+	records := make(map[string]record)
+	for i := range findings {
+		f := &findings[i]
+		if f.Published == nil || byID[f.ID].Description == "" {
+			if id := findingCVE(f); id != "" {
+				records[id] = record{}
+			}
+		}
+	}
+	if len(records) == 0 {
+		return nil
+	}
+
+	// GetVulnerabilities accepts only one name. Use the v6 name/provider
+	// index with its NOCASE collation, within SQLite's bind parameter limit.
+	const batchSize = 900
+	for batch := range slices.Chunk(slices.Collect(maps.Keys(records)), batchSize) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var rows []record
+		err := db.Model(&v6.VulnerabilityHandle{}).
+			Select("name, published_date, json_extract(blobs.value, '$.description') AS description").
+			Joins("LEFT JOIN blobs ON blobs.id = vulnerability_handles.blob_id").
+			Where("name COLLATE NOCASE IN ? AND provider_id COLLATE NOCASE = ?", batch, "nvd").
+			Find(&rows).Error
+		if err != nil {
+			return fmt.Errorf("failed to read NVD records: %w", err)
+		}
+		for _, row := range rows {
+			id := strings.ToUpper(row.Name)
+			// The name/provider index is not unique. Take the earliest non-zero date
+			// and smallest non-empty description so row order cannot affect findings.
+			r := records[id]
+			if date := row.PublishedDate; date != nil && !date.IsZero() &&
+				(r.PublishedDate == nil || date.Before(*r.PublishedDate)) {
+				r.PublishedDate = date
+			}
+			if row.Description != "" && (r.Description == "" || row.Description < r.Description) {
+				r.Description = row.Description
+			}
+			records[id] = r
+		}
+	}
+	for i := range findings {
+		f := &findings[i]
+		row, ok := records[findingCVE(f)]
+		if !ok {
+			continue
+		}
+		if f.Published == nil {
+			f.Published = row.PublishedDate
+		}
+		v := byID[f.ID]
+		if v.Description == "" && row.Description != "" {
+			v.Description = row.Description
+			byID[f.ID] = v
+		}
+	}
+	return nil
+}
+
+// findingCVE returns the CVE of a finding, preferring its ID to its sorted aliases.
+func findingCVE(f *scanner.Finding) string {
+	if id := strings.ToUpper(f.ID); strings.HasPrefix(id, "CVE-") {
+		return id
+	}
+	for _, alias := range f.Aliases {
+		if id := strings.ToUpper(alias); strings.HasPrefix(id, "CVE-") {
+			return id
+		}
+	}
+	return ""
+}
+
+// toFinding maps a Grype match and its vulnerability record to a scanner finding.
 func toFinding(m match.Match) scanner.Finding {
 	finding := scanner.Finding{
 		ID:       m.Vulnerability.ID,
@@ -552,6 +603,10 @@ func toFinding(m match.Match) scanner.Finding {
 	}
 	if len(finding.Fix) == 0 {
 		finding.Fix = nil
+	}
+	record, _ := m.Vulnerability.Reference.Internal.(*v6.VulnerabilityHandle)
+	if record != nil && record.PublishedDate != nil && !record.PublishedDate.IsZero() {
+		finding.Published = record.PublishedDate
 	}
 
 	metadata := m.Vulnerability.Metadata

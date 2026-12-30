@@ -255,9 +255,10 @@ func TestManifests_Overlays(t *testing.T) {
 			g.Expect(manager.VolumeMounts).To(ConsistOf(
 				corev1.VolumeMount{Name: "data", MountPath: "/data", SubPath: "artifacts"},
 				corev1.VolumeMount{Name: "data", MountPath: "/vex", SubPath: "vex"},
+				corev1.VolumeMount{Name: "data", MountPath: "/history", SubPath: "history"},
 				corev1.VolumeMount{Name: "tmp", MountPath: "/tmp"},
 				corev1.VolumeMount{Name: "kube-api-access", MountPath: "/var/run/secrets/kubernetes.io/serviceaccount", ReadOnly: true}))
-			g.Expect(manager.Args).To(ContainElements("--storage-path=/data", "--vex-path=/vex", "--storage-addr=:9091",
+			g.Expect(manager.Args).To(ContainElements("--storage-path=/data", "--vex-path=/vex", "--history-path=/history", "--storage-addr=:9091",
 				"--storage-adv-addr=flux-scanner.$(RUNTIME_NAMESPACE).svc.cluster.local."))
 			sources := []corev1.VolumeProjection{
 				{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token", ExpirationSeconds: new(int64(3607))}},

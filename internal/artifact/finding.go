@@ -5,10 +5,12 @@ package artifact
 
 import (
 	"cmp"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
@@ -28,19 +30,24 @@ const (
 	colRisk
 	colLocation
 	colWorkloads
+	colPublishedDate
+	colFirstSeen
 )
 
 // kevMark is the content of the kev column of a known-exploited finding.
 const kevMark = "kev"
 
 // findingRow is a finding as a line of the file of an image,
-// with what the order of the lines needs.
+// with its sort keys and the timestamps used in the scan status.
 type findingRow struct {
-	// cells holds the 13 cells of the line, in the order of findingHeader.
+	// cells holds the cells of the line in the order of findingHeader.
 	cells []string
 
 	// severity is the rank of the severity, zero for critical.
 	severity int
+
+	published *time.Time
+	firstSeen time.Time
 
 	// hasRisk says that the risk column is not empty.
 	hasRisk bool
@@ -51,19 +58,74 @@ type findingRow struct {
 
 // suppressedRow is a suppressed finding as a line of suppressed.csv.
 type suppressedRow struct {
-	// finding is the line the finding would have in the file of its image.
+	// finding holds the image row through workloads for sorting.
 	finding findingRow
 
-	// cells holds the 18 cells of the line, in the order of suppressedHeader.
+	// cells holds the cells of the line in the order of suppressedHeader.
 	cells []string
+}
+
+// vulnerabilityRows collects the aliases and record of each ID written to the archive.
+type vulnerabilityRows map[string]*vulnerabilityRow
+
+type vulnerabilityRow struct {
+	record  scanner.Vulnerability
+	aliases []string
+}
+
+// addImage takes aliases from the selected rows and keeps the first record in
+// index order with a description, or the first with any text if none has one.
+func (rows vulnerabilityRows) addImage(records []scanner.Vulnerability, findings, suppressed [][]string) {
+	byID := make(map[string]scanner.Vulnerability, len(records))
+	for _, v := range records {
+		id := cleanCell(v.ID)
+		// Two different IDs can become the same cell after cleaning.
+		if old, ok := byID[id]; !ok || v.ID < old.ID {
+			byID[id] = v
+		}
+	}
+	add := func(cells []string) {
+		id := cells[colID]
+		if id == "" || id == scanner.EndOfLifeID {
+			return
+		}
+		row := rows[id]
+		if row == nil {
+			row = &vulnerabilityRow{}
+			rows[id] = row
+		}
+		if v := byID[id]; v.TextRank() > row.record.TextRank() {
+			row.record = v
+		}
+		if aliases := cells[colAliases]; aliases != "" {
+			row.aliases = append(row.aliases, strings.Split(aliases, listSeparator)...)
+		}
+	}
+	for _, cells := range findings {
+		add(cells)
+	}
+	for _, cells := range suppressed {
+		add(cells[2:]) // The VEX status and justification precede the finding.
+	}
+}
+
+// cells returns the vulnerability rows in ID order.
+func (rows vulnerabilityRows) cells() [][]string {
+	cells := make([][]string, 0, len(rows))
+	for _, id := range slices.Sorted(maps.Keys(rows)) {
+		row := rows[id]
+		v := row.record
+		cells = append(cells, []string{id, joinList(row.aliases), cleanCell(v.Title), cleanCell(v.Description), cleanCell(v.URL)})
+	}
+	return cells
 }
 
 // findingRows returns the lines of the file of an image, in their order:
 // the findings of the selected severities only.
 func (o options) findingRows(findings []scanner.Finding, workloads string) []findingRow {
 	rows := make([]findingRow, 0, len(findings))
-	for _, finding := range findings {
-		if row := o.findingRow(finding, workloads); o.selected[row.severity] {
+	for i, finding := range findings {
+		if row := o.findingRow(finding, workloads, i); o.selected[row.severity] {
 			rows = append(rows, row)
 		}
 	}
@@ -74,17 +136,21 @@ func (o options) findingRows(findings []scanner.Finding, workloads string) []fin
 // suppressedRows returns the lines of suppressed.csv for one image, in the
 // order their findings would have in the file of the image. Findings of a
 // severity that is not selected are left out here too.
-func (o options) suppressedRows(suppressed []Suppressed, workloads, file string) [][]string {
+func (o options) suppressedRows(suppressed []Suppressed, workloads, file string, offset int) [][]string {
 	rows := make([]suppressedRow, 0, len(suppressed))
-	for _, s := range suppressed {
-		finding := o.findingRow(s.Finding, workloads)
+	for i, s := range suppressed {
+		finding := o.findingRow(s.Finding, workloads, offset+i)
 		if !o.selected[finding.severity] {
 			continue
 		}
+		// The VEX columns break ties before the dates.
+		dates := finding.cells[colPublishedDate:]
+		finding.cells = finding.cells[:colPublishedDate]
 		cells := make([]string, 0, len(suppressedHeader))
 		cells = append(cells, cleanCell(string(s.Status)), cleanCell(string(s.Justification)))
 		cells = append(cells, finding.cells...)
 		cells = append(cells, file, cleanCell(s.Document), cleanCell(s.ImpactStatement))
+		cells = append(cells, dates...)
 		rows = append(rows, suppressedRow{finding: finding, cells: cells})
 	}
 	slices.SortFunc(rows, func(a, b suppressedRow) int {
@@ -101,7 +167,7 @@ func (o options) suppressedRows(suppressed []Suppressed, workloads, file string)
 // findingRow turns a finding into a line. The severity and the fix state
 // are made one of the values of the format, and the kev column is filled
 // only when the engine has a known-exploited list.
-func (o options) findingRow(f scanner.Finding, workloads string) findingRow {
+func (o options) findingRow(f scanner.Finding, workloads string, index int) findingRow {
 	severity := scanner.ParseSeverity(string(f.Severity))
 
 	state := f.State
@@ -122,7 +188,8 @@ func (o options) findingRow(f scanner.Finding, workloads string) findingRow {
 		kev = kevMark
 	}
 
-	row := findingRow{severity: slices.Index(severities, severity)}
+	row := findingRow{severity: slices.Index(severities, severity), published: f.Published}
+	row.firstSeen = o.firstSeen(o.image, index).UTC()
 	risk := formatNumber(f.Risk)
 	if risk != "" {
 		row.hasRisk = true
@@ -144,6 +211,10 @@ func (o options) findingRow(f scanner.Finding, workloads string) findingRow {
 	row.cells[colRisk] = risk
 	row.cells[colLocation] = cleanCell(f.Location)
 	row.cells[colWorkloads] = workloads
+	if f.Published != nil {
+		row.cells[colPublishedDate] = f.Published.UTC().Format(time.DateOnly)
+	}
+	row.cells[colFirstSeen] = row.firstSeen.Format(time.DateOnly)
 	return row
 }
 

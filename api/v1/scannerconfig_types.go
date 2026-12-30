@@ -335,6 +335,7 @@ type ScannerConfig struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
+	// +kubebuilder:default:={}
 	Spec   ScannerConfigSpec   `json:"spec,omitempty"`
 	Status ScannerConfigStatus `json:"status,omitempty"`
 }

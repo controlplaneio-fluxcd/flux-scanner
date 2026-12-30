@@ -139,7 +139,7 @@ func TestServer(t *testing.T) {
 	g.Expect(status.EngineVersion).To(Equal(grypeVersion()))
 	g.Expect(status.EngineVersion).To(MatchRegexp(`^\d+\.\d+\.\d+$`))
 	g.Expect(status.SBOMRevision).To(Equal(2))
-	g.Expect(status.ScanRevision).To(Equal(2))
+	g.Expect(status.ScanRevision).To(Equal(3))
 	g.Expect(status.KnownExploited).To(BeTrue())
 	g.Expect(status.JavaIndex).To(BeNil())
 	g.Expect(s.update()).To(MatchError(ContainSubstring("404 Not Found")))
@@ -166,6 +166,7 @@ func TestServer(t *testing.T) {
 	g.Expect(result.SBOMRevision).To(Equal(2))
 	g.Expect(result.Database).To(Equal(first))
 	g.Expect(rounded(result.Findings)).To(Equal(testFindings()))
+	g.Expect(result.Vulnerabilities).To(Equal(testVulnerabilities()))
 
 	// Nothing is downloaded while the listing names the same build.
 	g.Expect(s.update()).To(Succeed())
@@ -193,6 +194,7 @@ func TestServer(t *testing.T) {
 	result, err = s.client.Findings(ctx, key)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(rounded(result.Findings)).To(Equal(testFindings()))
+	g.Expect(result.Vulnerabilities).To(Equal(testVulnerabilities()))
 
 	// An SBOM that Grype cannot read is removed.
 	broken := s.upload("sha256:"+strings.Repeat("2", 64), []byte(`{"not": "an SBOM"}`))

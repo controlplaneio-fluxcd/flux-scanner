@@ -14,9 +14,9 @@ const (
 	// the mounted image filesystem.
 	sbomRevision = 2
 
-	// scanRevision is our revision of Grype scans. Revision 2 checks the
-	// major release for end of life when a point release has no record.
-	scanRevision = 2
+	// scanRevision is our revision of Grype scans. Revision 3 includes
+	// publication dates, using the NVD date when the matched record has none.
+	scanRevision = 3
 
 	// grypeModule is the path of the Go module of Grype.
 	grypeModule = "github.com/anchore/grype"

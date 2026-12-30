@@ -254,30 +254,9 @@ func isKernelHeader(pkg *ftypes.Package) bool {
 	return false
 }
 
-// scanSBOM is the scan command: it opens the vulnerability database in
-// databaseDir, in the one handle that trivy-db has for the process, scans
-// the SBOM in sbomPath as the trivy program does, and returns the
-// findings and any unsupported distribution. It needs only the two paths:
-// no cache directory, no temp directory and no network.
-//
-// Two things that the trivy program only warns about are part of what is
-// returned, since a scan that says nothing of them looks like the scan of
-// an image with no findings:
-//
-//   - A distribution that is past its end of life gets no security
-//     updates and no advisories. Trivy says so in its report, from the
-//     end-of-life dates that are compiled into it and the time of ctx,
-//     which is the time of the clock unless the --now flag sets it. The
-//     scan puts scanner.EndOfLifeFinding before its package findings.
-//   - Trivy has no advisories for the packages of a distribution that it
-//     has no detector for, and for the packages of a distribution that it
-//     could not name. It skips them, and the scan names the distribution.
-//     It names it too when Trivy has a detector and the database holds no
-//     advisories for the distribution and its release. For Red Hat, the
-//     detector checks the products of the packages against the build's index.
-//
-// An SBOM with more than one operating system is not scanned: the error
-// wraps errUnreadableSBOM.
+// scanSBOM scans the SBOM against the local Trivy database and returns its
+// findings, vulnerability records and any unsupported distribution. An
+// end-of-life finding precedes the package findings.
 func scanSBOM(ctx context.Context, sbomPath, databaseDir string) (scanner.EngineScan, error) {
 	decoded, err := readSBOM(ctx, sbomPath)
 	if err != nil {
@@ -327,7 +306,7 @@ func scanSBOM(ctx context.Context, sbomPath, databaseDir string) (scanner.Engine
 		return scanner.EngineScan{}, fmt.Errorf("failed to filter the findings: %w", err)
 	}
 
-	scanned := scanner.EngineScan{Findings: mapReport(report)}
+	scanned := mapReport(report)
 	// The fact that the trivy program warns about, and exits on with
 	// --exit-on-eol.
 	if distribution := report.Metadata.OS; distribution != nil && distribution.Eosl {
@@ -352,17 +331,24 @@ func withNow(ctx context.Context, now string) (context.Context, error) {
 	return clock.With(ctx, at), nil
 }
 
-// mapReport turns the report of Trivy into findings.
-func mapReport(report types.Report) []scanner.Finding {
-	findings := []scanner.Finding{}
+// mapReport returns Trivy's package findings and one record for each vulnerability.
+func mapReport(report types.Report) scanner.EngineScan {
+	scanned := scanner.EngineScan{Findings: []scanner.Finding{}}
+	byID := make(map[string]scanner.Vulnerability)
 	for _, res := range report.Results {
 		for _, detected := range res.Vulnerabilities {
-			if finding, ok := mapVulnerability(res, detected); ok {
-				findings = append(findings, finding)
+			finding, ok := mapVulnerability(res, detected)
+			if !ok {
+				continue
 			}
+			scanned.Findings = append(scanned.Findings, finding)
+			scanner.AddVulnerability(byID, scanner.Vulnerability{
+				ID: finding.ID, Title: detected.Title, Description: detected.Description, URL: detected.PrimaryURL,
+			})
 		}
 	}
-	return findings
+	scanned.Vulnerabilities = scanner.VulnerabilityList(byID)
+	return scanned
 }
 
 // mapVulnerability turns one vulnerability of a result of Trivy into a
@@ -388,6 +374,10 @@ func mapVulnerability(res types.Result, detected types.DetectedVulnerability) (s
 		Version:  detected.InstalledVersion,
 		Fix:      splitVersions(detected.FixedVersion),
 		Location: location(res, detected),
+	}
+	// trivy-db's NVD importer stores a zero time when it cannot parse the date.
+	if date := detected.PublishedDate; date != nil && !date.IsZero() {
+		finding.Published = date
 	}
 	if purl := detected.PkgIdentifier.PURL; purl != nil {
 		finding.PURL = purl.String()

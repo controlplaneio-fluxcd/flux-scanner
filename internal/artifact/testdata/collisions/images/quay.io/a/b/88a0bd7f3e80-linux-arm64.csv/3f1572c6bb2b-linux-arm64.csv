@@ -1,2 +1,2 @@
-severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads
-critical,not-fixed,CVE-2026-151129,,perl-base,5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,
+severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,published_date,first_seen
+critical,not-fixed,CVE-2026-151129,,perl-base,5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,,2026-12-14,2026-12-26

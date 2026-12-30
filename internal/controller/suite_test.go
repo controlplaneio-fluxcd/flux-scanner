@@ -203,6 +203,8 @@ func newTestController(t *testing.T, opts ...fake.Option) *testController {
 			APIReader:      testClient,
 			Scheme:         NewTestScheme(),
 			Storage:        testStorage(t),
+			HistoryPath:    t.TempDir(),
+			Now:            clock.Now,
 			VEX:            NewVEXStore(t.TempDir()),
 			StatusManager:  controllerName,
 			EventRecorder:  testEnv.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events

@@ -12,7 +12,7 @@ missing, the VulnerabilityScan reports `Ready=False` with reason `Reconciliation
 and the message `failed to publish the scan result:` followed by the API error.
 
 The status of the VulnerabilityScan holds the totals; the artifact holds the
-findings, image by image.
+findings, image by image, and describes each vulnerability once.
 
 The artifact is a `tar.gz` archive of CSV files. It is meant to be read with
 line-based tools: by people with `grep`, and by agents through the artifact tools
@@ -104,6 +104,7 @@ controller, is left untouched and the VulnerabilityScan's `Ready` condition is `
 index.csv
 scan.csv
 suppressed.csv
+vulnerabilities.csv
 images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv
 images/ghcr.io/nubis-weather/climate/5047a8649f16-linux-arm64.csv
 images/ghcr.io/nubis-weather/forecast/37b3fb835898-linux-arm64.csv
@@ -121,14 +122,15 @@ images/ghcr.io/nubis-weather/station/88a0bd7f3e80-linux-arm64.csv
   unsupported images, with one line per finding.
 - [`suppressed.csv`](#suppressedcsv): One line per finding that a VEX statement
   took out. Present only when a statement matched.
+- [`vulnerabilities.csv`](#vulnerabilitiescsv): One line per vulnerability, with
+  its description. Present only when it has lines.
 
 Rules common to all the files:
 
 - Every file starts with a header line.
-- A cell never holds a line break. In free text, which is the `error` and
-  `impact_statement` columns, a line break becomes a space. So does any other
-  control character, such as a tab, and the spaces around the text of a cell
-  are removed.
+- A cell never holds a line break. In free text, a line break becomes a space.
+  So does any other control character, such as a tab. Spaces around the text
+  of a cell are removed.
 - A cell with a comma or a quote is quoted the CSV way.
 - A list inside a cell is separated by `;`, and its entries are in alphabetical order.
   The one exception is a list of severities, which goes from `critical` down to
@@ -354,12 +356,17 @@ The columns of an image's file, in order:
 - `risk`: Grype's risk score; empty with Trivy.
 - `location`: The file in the image where the package was found.
 - `workloads`: The [workloads](#workloads) that run the image, as in the index.
+- `published_date`: The UTC day the vulnerability was published, or empty when
+  the engine's database has no date. The two engines can give different days
+  for the same vulnerability.
+- `first_seen`: The UTC day the finding was [first found](#when-a-finding-keeps-its-date)
+  in this image repository of the namespace.
 
 ```csv
-severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads
-high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache
-critical,not-fixed,CVE-2026-151129,,perl-base,5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,Deployment/cache
-high,fixed,GO-2026-7052,CVE-2026-97047,stdlib,go1.27.4,1.27.5,golang,1.3,,0.94,/agent-sandbox-controller,Deployment/agent-sandbox-controller
+severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,published_date,first_seen
+high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache,2026-12-08,2026-12-26
+critical,not-fixed,CVE-2026-151129,,perl-base,5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,Deployment/cache,2026-12-14,2026-12-26
+high,fixed,GO-2026-7052,CVE-2026-97047,stdlib,go1.27.4,1.27.5,golang,1.3,,0.94,/agent-sandbox-controller,Deployment/agent-sandbox-controller,2026-12-21,2026-12-26
 ```
 
 The first two lines are from the Valkey image, as its file is without the VEX
@@ -373,11 +380,24 @@ the scanner has no score for the finding, which is not a score of `0`.
 Only findings of the severities selected by `.spec.severities` are in the file,
 and the "negligible" severity of Grype is written as `low`. The file holds exactly
 what the status counts: a search for `^critical,` returns the findings behind
-`.status.summary.critical`.
+`.status.findings.critical.count`.
 
 Both engines leave out the vulnerabilities of the Linux kernel on its header
 packages, such as `linux-libc-dev`, `linux-headers-*`, `linux-kbuild-*` and
 `kernel-headers`, because those packages hold no kernel code that runs.
+
+#### When a finding keeps its date
+
+A finding keeps its `first_seen` date across the tags, digests, platforms and
+workloads of an image repository, and when its package is upgraded. The date
+is recorded also while the finding is suppressed or its severity is not selected.
+
+A new date starts when:
+
+- the image moves to another registry or repository;
+- the finding returns after 90 days of scans that did not find it;
+- the VulnerabilityScan is deleted and created again, or the volume of the
+  controller is lost.
 
 #### End of life
 
@@ -385,9 +405,9 @@ When the scanner reports a distribution release past its end of life, the
 image has one finding with ID `END-OF-LIFE`, severity `critical` and state
 `wont-fix`. The `package` and `version` are the distribution and its release,
 for example `debian` and `10`. There is no fix, advisory alias, package type,
-location or risk data. A VEX statement naming `END-OF-LIFE` with the image
-as its product moves this line to `suppressed.csv`, where it comes first among
-the suppressed findings of that image. A `.spec.severities`
+location, risk data or publication date. A VEX statement naming `END-OF-LIFE`
+with the image as its product moves this line to `suppressed.csv`, where it
+comes first among the suppressed findings of that image. A `.spec.severities`
 that leaves out `critical` excludes it from both files and all counts.
 
 ### suppressed.csv
@@ -398,25 +418,25 @@ namespace. A namespace where no statement matched has no `suppressed.csv`.
 Findings of the severities that `.spec.severities` leaves out are not in this file
 either, so a namespace where the statements matched only such findings has no
 `suppressed.csv`. The number of lines after the header is
-`.status.summary.suppressed`.
+`.status.findings.suppressed`.
 
 The lines follow the order of the index, image by image. The lines of an image
 are in the order they would have in the image's file.
 
-A line is the finding as it would have been in the image's file, with two columns
-in front and three at the end:
+The columns of `suppressed.csv`, in order:
 
 - `vex`: The statement's status: `not_affected` or `fixed`.
 - `justification`: The statement's justification; may be empty.
-- `severity` to `workloads`: The 13 columns of an [image's file](#image-files).
+- `severity` to `workloads`: The first 13 columns of an [image's file](#image-files).
 - `file`: Path of the image's file in the archive.
 - `document`: Path of the OpenVEX document in the artifact of the
   [VEX source](scannerconfig.md#vex); empty for an inline statement.
 - `impact_statement`: The statement's impact statement; may be empty.
+- `published_date` and `first_seen`: The last two columns of an image's file.
 
 ```csv
-vex,justification,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,impact_statement
-not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,,Valkey does not use sqlite
+vex,justification,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,impact_statement,published_date,first_seen
+not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,,Valkey does not use sqlite,2026-12-08,2026-12-26
 ```
 
 - A suppressed line starts with `not_affected,` or `fixed,`, so it cannot match
@@ -425,6 +445,26 @@ not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,
   `suppressed.csv` and says why it was suppressed.
 - The `fixed` in the `vex` column is the status of the VEX statement. It is not
   the `fixed` of the `state` column, which says that a fixed version exists.
+
+### vulnerabilities.csv
+
+This file says what each vulnerability is. It has one line per ID of the image
+files and of `suppressed.csv`, sorted by ID, and none for `END-OF-LIFE`.
+
+- `id`: The ID, as on the finding lines.
+- `aliases`: The other IDs of the vulnerability, as on the finding lines.
+- `title`: A one-line title; empty with Grype.
+- `description`: What the vulnerability is. A text longer than 4,000 characters
+  is cut there and ends with `…`.
+- `url`: A page about the vulnerability.
+
+A cell is empty when the engine's database has no value for it.
+
+```csv
+id,aliases,title,description,url
+CVE-2026-119586,,,An integer overflow in the FTS5 extension of SQLite lets a crafted database read memory out of bounds.,https://nvd.nist.gov/vuln/detail/CVE-2026-119586
+GO-2026-7052,CVE-2026-97047,,Reading a crafted archive with archive/tar can exhaust memory.,https://pkg.go.dev/vuln/GO-2026-7052
+```
 
 ## Workloads
 
@@ -481,6 +521,18 @@ grep -r '^critical,fixed,' images/
 # Which workloads are affected by a CVE? The aliases column makes the search
 # find a finding that the database filed under another ID.
 grep -r 'CVE-2026-97047' images/
+
+# What is a vulnerability about? Search by the ID or an alias of the finding.
+grep -w 'CVE-2026-97047' vulnerabilities.csv
+
+# Which findings have a vulnerability published in December 2026?
+grep -rE ',2026-12-[0-9]{2},[0-9-]+$' images/
+
+# What first appeared on December 26, suppressed findings included?
+grep -r ',2026-12-26$' .
+
+# Which findings have been open since before December 2026?
+find images -name '*.csv' -type f -exec awk -F, 'FNR > 1 && $NF < "2026-12-01"' {} +
 
 # Was a finding suppressed, and why?
 grep 'CVE-2026-119586' suppressed.csv

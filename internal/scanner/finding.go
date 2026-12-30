@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 )
@@ -114,6 +115,9 @@ type Finding struct {
 	// Risk is the risk score of the engine.
 	// It is nil when the engine has no such score.
 	Risk *float64 `json:"risk,omitempty"`
+
+	// Published is the publication time of the engine's vulnerability record, if known.
+	Published *time.Time `json:"published,omitempty"`
 }
 
 // Validate checks that the finding has the fields every finding

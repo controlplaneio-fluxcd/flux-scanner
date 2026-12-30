@@ -732,7 +732,10 @@ func TestServer_UnsupportedOS(t *testing.T) {
 	result, err := s.Client.Findings(ctx, key)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.UnsupportedOS).To(BeEmpty())
-	g.Expect(readFindingsFile(t, s, hexA)).ToNot(ContainSubstring("unsupportedOS"))
+	stored := readFindingsFile(t, s, hexA)
+	g.Expect(stored).ToNot(ContainSubstring(`"vulnerabilities"`))
+	g.Expect(result.Vulnerabilities).To(BeEmpty(), "a stored result without vulnerability records still reads")
+	g.Expect(stored).ToNot(ContainSubstring("unsupportedOS"))
 
 	s.Engine.SetUnsupportedOS("gentoo 2.17")
 	sbom, err := fake.CompressedSBOM(imageA, linuxArm64)

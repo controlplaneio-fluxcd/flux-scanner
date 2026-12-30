@@ -1,2 +1,2 @@
-severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads
-high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/mirror
+severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,published_date,first_seen
+high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/mirror,2026-12-08,2026-12-26
