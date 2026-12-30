@@ -1791,6 +1791,82 @@ func TestScannerConfigReconciler_VEXSkipLogLimit(t *testing.T) {
 	g.Expect(s.VEX.counts.first).To(HaveLen(100))
 }
 
+func TestScannerConfigReconciler_VEXRetryLogs(t *testing.T) {
+	g := NewWithT(t)
+	var log bytes.Buffer
+	ctx := ctrl.LoggerInto(t.Context(), debugLogger(&log))
+	s := newConfigTest(newTestController(t))
+	s.createVEX(t, sourcev1.ExternalArtifactKind)
+	const skippedFiles = maxLoggedSkips + 1
+	files := make([]testserver.File, 1, 1+skippedFiles)
+	files[0] = testserver.File{Name: "vex/large.json", Body: strings.Repeat(" ", maxVEXBytes+1)}
+	for i := range skippedFiles {
+		files = append(files, testserver.File{Name: fmt.Sprintf("vex/%03d.json", i), Body: `{"@context":"https://openvex.dev/ns"}`})
+	}
+	a := s.publishVEX(t, "first", files...)
+	var available atomic.Bool
+	artifacts := http.FileServer(http.Dir(artifactServer.Root()))
+	sourceServer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !available.Load() {
+			http.NotFound(w, req)
+			return
+		}
+		artifacts.ServeHTTP(w, req)
+	}))
+	s.expectFailure(t, t.Context(), "the artifact was not found on the server", "")
+	g.Expect(s.events.Events).To(Receive(HavePrefix("Warning ArtifactFailed ")))
+	available.Store(true)
+
+	check := func(skipLevel, failureLevel string) {
+		t.Helper()
+		s.expectFailure(t, ctx, `no usable OpenVEX document under "vex" (101 skipped)`, "")
+		entries := readLog(t, &log)
+		for _, msg := range []string{"Skipped VEX content", "Further VEX skips omitted", "VEX candidate exceeds the file size limit"} {
+			var skips []map[string]any
+			g.Expect(entries).To(ContainElement(HaveKeyWithValue("msg", msg), &skips))
+			for _, entry := range skips {
+				g.Expect(entry).To(HaveKeyWithValue("level", skipLevel))
+				g.Expect(entry).To(HaveKeyWithValue("digest", a.Digest))
+			}
+		}
+		g.Expect(entries).To(ContainElement(SatisfyAll(HaveKeyWithValue("msg", "Failed to apply VEX source"),
+			HaveKeyWithValue("level", failureLevel), HaveKey("error"))))
+	}
+	check("info", "error")
+	g.Expect(s.events.Events).To(Receive(HavePrefix("Warning ArtifactFailed ")))
+
+	a.Revision = "second"
+	s.replaceSourceArtifact(t, a)
+	check("debug", "debug")
+	g.Expect(s.events.Events).NotTo(Receive())
+
+	// New contents can give the same failure message.
+	files[1].Body += "\n"
+	a = s.publishVEX(t, a.Revision, files...)
+	check("info", "debug")
+	g.Expect(s.events.Events).NotTo(Receive())
+}
+
+func TestScannerConfigReconciler_VEXFailureLogAfterRestart(t *testing.T) {
+	g := NewWithT(t)
+	s := newConfigTest(newTestController(t))
+	s.createVEX(t, sourcev1.ExternalArtifactKind)
+	const failure = "the source was not found"
+	s.expectFailure(t, t.Context(), failure, "")
+	g.Expect(s.events.Events).To(Receive(HavePrefix("Warning ArtifactFailed ")))
+
+	s = s.restart()
+	s.ScannerMonitor.Poll(t.Context())
+	for _, level := range []string{"error", "debug"} {
+		var log bytes.Buffer
+		s.expectFailure(t, ctrl.LoggerInto(t.Context(), debugLogger(&log)), failure, "")
+		var failures []map[string]any
+		g.Expect(readLog(t, &log)).To(ContainElement(HaveKeyWithValue("msg", "Failed to apply VEX source"), &failures))
+		g.Expect(failures).To(ConsistOf(HaveKeyWithValue("level", level)))
+		g.Expect(s.events.Events).NotTo(Receive())
+	}
+}
+
 func TestScannerConfigReconciler_VEXPathFilter(t *testing.T) {
 	for _, tt := range []struct {
 		path string

@@ -63,8 +63,8 @@ func setScannerStatus(obj *fluxcdv1.ScannerConfig, status *scanner.Status) {
 	}
 }
 
-// setVEXStatus reports the set in force and emits one warning when the reported failure changes.
-func (r *ScannerConfigReconciler) setVEXStatus(obj *fluxcdv1.ScannerConfig, source, failure string) {
+// setVEXStatus reports the set in force and returns whether it sent a warning about a changed failure.
+func (r *ScannerConfigReconciler) setVEXStatus(obj *fluxcdv1.ScannerConfig, source, failure string) bool {
 	const ready = fluxcdv1.VEXSourceReadyCondition
 	s := r.VEX
 	status := fluxcdv1.VEXSourceStatus{LastAttemptedRevision: s.attemptedRevision}
@@ -78,7 +78,7 @@ func (r *ScannerConfigReconciler) setVEXStatus(obj *fluxcdv1.ScannerConfig, sour
 	}
 	if failure == "" {
 		conditions.MarkTrue(obj, ready, meta.SucceededReason, "Applied %s", s.counts.summary())
-		return
+		return false
 	}
 	msg := "VEX source " + source + ": " + failure
 	if s.applied == nil {
@@ -92,6 +92,7 @@ func (r *ScannerConfigReconciler) setVEXStatus(obj *fluxcdv1.ScannerConfig, sour
 	if changed {
 		r.Event(obj, corev1.EventTypeWarning, meta.ArtifactFailedReason, msg)
 	}
+	return changed
 }
 
 // fetchFailure fits the scanner's redacted download errors and database names in 256 bytes.

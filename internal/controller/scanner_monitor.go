@@ -188,14 +188,18 @@ func (m *ScannerMonitor) Poll(ctx context.Context) {
 	case err != nil:
 		log.Error(err, "The scanner does not answer")
 	default:
-		log.Info("The state of the scanner changed",
+		log = log.WithValues(
 			"engine", state.engine,
 			"engineVersion", state.version,
-			"sbomRevision", state.revision,
 			"configured", state.configured,
 			"ready", state.ready,
-			"database", state.database,
-			"javaIndex", state.javaIndex)
+			"databaseBuild", state.database,
+			"javaIndexBuild", state.javaIndex)
+		if state.ready {
+			log.Info("Scanner is ready")
+		} else {
+			log.Info("Scanner is not ready", "reason", scannerNotReady(status, nil))
+		}
 	}
 	if !changed {
 		return

@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1069,7 +1070,12 @@ func TestSBOMJobs_Completed(t *testing.T) {
 	unreachable, err := scannerclient.New("http://127.0.0.1:1", nil)
 	g.Expect(err).ToNot(HaveOccurred())
 	jobs.Scanner = unreachable
+	var log bytes.Buffer
+	jobs.log = debugLogger(&log)
 	g.Expect(jobs.Sync(ctx)).To(Succeed())
+	g.Expect(readLog(t, &log)).To(ContainElement(SatisfyAll(
+		HaveKeyWithValue("msg", "Failed to ask the scanner for the SBOM of a completed job"),
+		HaveKeyWithValue("level", "debug"), HaveKey("error"), HaveKeyWithValue("job", sbomJobName(images[2].key)))))
 	g.Expect(jobImages(ctx, g, tc.namespace)).To(ConsistOf(images[0].reference, images[2].reference))
 	g.Expect(request(ctx, g, jobs, images[2])).To(Equal(sbomState{}))
 

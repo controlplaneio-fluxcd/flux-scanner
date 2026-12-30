@@ -175,7 +175,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 		return exitFailure
 	}
 
-	if err := common.Run(ctx, engine, log, "version", VERSION, "trivy", engine.Info().Version); err != nil {
+	if err := common.Run(ctx, engine, log, "version", VERSION, "engineVersion", engine.Info().Version); err != nil {
 		log.Error("scanner failed", "error", err)
 		return exitFailure
 	}

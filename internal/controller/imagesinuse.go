@@ -134,7 +134,7 @@ func (r *VulnerabilityScanReconciler) sendImagesInUse(ctx context.Context) error
 	if err != nil {
 		return fmt.Errorf("failed to send the list of the images in use: %w", err)
 	}
-	log.Info("Sent the list of the images in use to the scanner", "images", len(images), "removedSBOMs", removed)
+	log.V(1).Info("Sent the list of the images in use to the scanner", "images", len(images), "removedSBOMs", removed)
 	return nil
 }
 

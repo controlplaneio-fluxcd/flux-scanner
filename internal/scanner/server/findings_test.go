@@ -6,7 +6,9 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -243,6 +245,41 @@ func TestServer_FindingsFollowTheSBOM(t *testing.T) {
 // which is in use with its findings, and not an SBOM that took its place.
 func TestServer_InvalidSBOM(t *testing.T) {
 	invalid := func(t *testing.T) []byte { return compress(t, []byte("not an SBOM")) }
+
+	t.Run("only the scan that removes the SBOM logs an error", func(t *testing.T) {
+		g := NewWithT(t)
+		var log bytes.Buffer
+		s := fake.Start(t, fake.WithServerOptions(func(o *server.Options) {
+			o.Logger = slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		}))
+		log.Reset()
+		key := fake.Key(imageA, linuxArm64)
+		entered, release := blockScans(t, s)
+		g.Expect(put(s, key, invalid(t))).To(Succeed())
+		<-entered
+		// The queued findings request scans again after the invalid SBOM is gone.
+		_, err := s.Client.Findings(ctx, key)
+		g.Expect(err).To(apiError(http.StatusConflict, scanner.ReasonScanPending))
+		release()
+		s.Wait()
+
+		var entries []map[string]any
+		decoder := json.NewDecoder(&log)
+		for decoder.More() {
+			var entry map[string]any
+			g.Expect(decoder.Decode(&entry)).To(Succeed())
+			g.Expect(entry).To(HaveKeyWithValue("key", key.String()))
+			g.Expect(entry).NotTo(HaveKey("image"))
+			entries = append(entries, entry)
+		}
+		g.Expect(entries).To(HaveExactElements(
+			SatisfyAll(HaveKeyWithValue("msg", "SBOM stored"), HaveKeyWithValue("level", "DEBUG"),
+				HaveKeyWithValue("sbomRevision", float64(1)), Not(HaveKey("revision"))),
+			SatisfyAll(HaveKeyWithValue("msg", "SBOM removed, the engine cannot read it"), HaveKeyWithValue("level", "ERROR"),
+				HaveKeyWithValue("error", ContainSubstring("not an SBOM of the fake engine"))),
+			SatisfyAll(HaveKeyWithValue("msg", "no SBOM to scan"), HaveKeyWithValue("level", "INFO")),
+		))
+	})
 
 	t.Run("the older revision and its findings stay in use", func(t *testing.T) {
 		g := NewWithT(t)

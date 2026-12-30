@@ -260,6 +260,7 @@ func TestServeCommand(t *testing.T) {
 
 	// The address is in the log of the scanner.
 	var address string
+	var starting map[string]any
 	g.Eventually(func() string {
 		for {
 			select {
@@ -268,7 +269,13 @@ func TestServeCommand(t *testing.T) {
 					Msg     string `json:"msg"`
 					Address string `json:"address"`
 				}
-				if json.Unmarshal(line, &record) == nil && record.Msg == "scanner started" {
+				if json.Unmarshal(line, &record) != nil {
+					continue
+				}
+				switch record.Msg {
+				case "starting scanner":
+					g.Expect(json.Unmarshal(line, &starting)).To(Succeed())
+				case "scanner started":
 					address = record.Address
 					return address
 				}
@@ -281,6 +288,8 @@ func TestServeCommand(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	status, err := api.Status(ctx)
 	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(starting).To(HaveKeyWithValue("version", VERSION))
+	g.Expect(starting).To(HaveKeyWithValue("engineVersion", status.EngineVersion))
 	g.Expect(status.Configured).To(BeFalse())
 	g.Expect(status.Ready).To(BeFalse())
 	g.Expect(api.PutConfig(ctx, registryConfig(registry.host))).To(Succeed())

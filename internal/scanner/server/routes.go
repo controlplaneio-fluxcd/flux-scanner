@@ -243,7 +243,7 @@ func (s *Server) putSBOM(w http.ResponseWriter, r *http.Request) {
 	// follows. What the scan of the SBOM before it failed with is void.
 	s.uploaded(key)
 	s.enqueue(key)
-	s.log.Info("SBOM stored", "image", key.String(), "revision", s.info.SBOMRevision)
+	s.log.Debug("SBOM stored", "key", key.String(), "sbomRevision", s.info.SBOMRevision)
 	// The time the upload and the sync took is not taken from the time
 	// the client has to read the answer.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.requestTimeout))
@@ -262,7 +262,7 @@ func (s *Server) getFindings(w http.ResponseWriter, r *http.Request) {
 	// they were made from.
 	revisions, err := s.store.SBOMRevisions(key)
 	if err != nil {
-		s.log.Error("failed to list the SBOMs", "image", key.String(), "error", err)
+		s.log.Error("failed to list the SBOMs", "key", key.String(), "error", err)
 		s.writeError(w, http.StatusInternalServerError, scanner.ReasonInternal, err.Error())
 		return
 	}
@@ -276,7 +276,7 @@ func (s *Server) getFindings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.log.Error("failed to read findings", "image", key.String(), "error", err)
+		s.log.Error("failed to read findings", "key", key.String(), "error", err)
 		s.writeError(w, http.StatusInternalServerError, scanner.ReasonInternal, err.Error())
 		return
 	}
@@ -290,7 +290,7 @@ func (s *Server) getFindings(w http.ResponseWriter, r *http.Request) {
 	if failure := s.failure(key); failure != nil {
 		body := scanner.APIError{Reason: scanner.ReasonScanFailed, Message: failure.message}
 		if root, err := s.store.SBOMRoot(key, revision); err != nil {
-			s.log.Error("failed to read the SBOM root mark", "image", key.String(), "error", err)
+			s.log.Error("failed to read the SBOM root mark", "key", key.String(), "error", err)
 		} else {
 			body.SBOMRoot = &root
 		}

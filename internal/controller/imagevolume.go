@@ -15,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/client-go/discovery"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
@@ -207,7 +206,7 @@ func (s *SBOMJobs) checkCluster(ctx context.Context, discoveryClient discovery.S
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !slices.Equal(s.excludedNodes, excluded) {
-		ctrl.LoggerFrom(ctx).Info("Linux nodes excluded from SBOM Jobs", "nodes", excluded)
+		s.log.Info("Linux nodes excluded from SBOM Jobs", "nodes", excluded)
 		s.excludedNodes = excluded
 	}
 	prev := s.cluster

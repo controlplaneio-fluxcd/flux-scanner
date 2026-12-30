@@ -228,6 +228,8 @@ func TestRun_Serve(t *testing.T) {
 	status, err := api.Status(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(status.Configured).To(BeFalse())
+	g.Expect(started).To(HaveKeyWithValue("engineVersion", status.EngineVersion))
+	g.Expect(started).NotTo(HaveKey("version"))
 	g.Expect(status.Ready).To(BeFalse())
 	config := fake.DefaultConfig()
 	config.Grype = &scanner.GrypeConfig{URL: p.url()}

@@ -15,7 +15,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/version"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -184,9 +183,10 @@ func (v *serverVersion) ServerVersionWithContext(context.Context) (*version.Info
 func TestSBOMJobs_CheckCluster(t *testing.T) {
 	g := NewWithT(t)
 	var log bytes.Buffer
-	ctx := ctrl.LoggerInto(t.Context(), zap.New(zap.WriteTo(&log)))
+	ctx := t.Context()
 	tc := newTestController(t)
 	jobs := tc.Jobs
+	jobs.log = zap.New(zap.WriteTo(&log))
 	g.Expect(jobs.clusterChanges).To(Receive())
 	server := &serverVersion{version: "v1.35.3-gke.100"}
 	check := func() {

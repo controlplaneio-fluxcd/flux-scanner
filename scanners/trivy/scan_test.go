@@ -335,9 +335,7 @@ func TestScan_UnsupportedOS(t *testing.T) {
 // distribution and no package of it.
 const noPackagesWarning = "No OS package is detected. Make sure you haven't deleted any files that contain information about the installed packages."
 
-// What Trivy warns about in the process of a scan is one warning in the
-// log of the scanner, with the image. The warnings of Trivy that say
-// nothing of the image are left out.
+// Scan warnings share one record with the image key. Hints and end-of-life notices are omitted.
 func TestScan_Warnings(t *testing.T) {
 	key := scanner.ImageKey{Digest: "sha256:" + string(bytes.Repeat([]byte("ab"), 32)), Platform: linuxAMD64}
 	tests := []struct {
@@ -375,11 +373,9 @@ func TestScan_Warnings(t *testing.T) {
 			want:  `Unable to get vulnerability details (CVE may be rejected) err="failed to get vulnerability: no vulnerability details"`,
 		},
 		{
-			// Trivy adds that the detection may be insufficient.
 			name:  "a release past its end of life",
 			now:   afterEndOfLife,
 			image: func(t *testing.T) string { return alpineImage(t, "v3.20") },
-			want:  `This OS version is no longer supported by the distribution family="alpine" version="3.20.3"`,
 		},
 		{
 			// Trivy adds where the files of the packages would be,
@@ -421,7 +417,7 @@ func TestScan_Warnings(t *testing.T) {
 			g.Expect(scan).To(Equal([]logRecord{{
 				Level:    "WARN",
 				Msg:      "trivy warned during the scan",
-				Image:    key.String(),
+				Key:      key.String(),
 				Warnings: []string{tt.want},
 			}}))
 		})

@@ -64,6 +64,7 @@ type logRecord struct {
 	Level string `json:"level"`
 	Msg   string `json:"msg"`
 	Image string `json:"image"`
+	Key   string `json:"key"`
 	File  string `json:"file"`
 	Error string `json:"error"`
 	Count int    `json:"count"`
