@@ -6,10 +6,11 @@
 # The UI and MCP server read the archives from the Flux namespace. Add
 # their namespaces to the artifact rule if they run elsewhere.
 #
-# The upload is not authenticated. Flux's allow-egress policy also lets
-# the other pods in flux-system reach the upload port. On a cluster that
-# does not enforce NetworkPolicy, any pod can reach it. The endpoint takes
-# an SBOM only for an image and platform it is waiting for.
+# Without the upload-tls component the upload is not authenticated. Flux's
+# allow-egress policy also lets the other pods in flux-system reach the
+# upload port. On a cluster that does not enforce NetworkPolicy, any pod can
+# reach it. The endpoint takes an SBOM only for an image and platform it is
+# waiting for.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

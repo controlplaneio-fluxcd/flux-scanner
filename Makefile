@@ -243,7 +243,7 @@ define render-install
 endef
 
 .PHONY: build-manifests
-build-manifests: kustomize ## Build the install manifests of both engines in bin/manifests with VERSION=<version>.
+build-manifests: kustomize ## Package both engines' install manifests and components in bin/manifests with VERSION=<version>.
 	@test -n "$$VERSION" || { echo "VERSION is required: make build-manifests VERSION=<version>" >&2; exit 1; }
 	@tmp=$$(mktemp -d /tmp/flux-scanner-manifests.XXXXXX); \
 	trap 'rm -rf "$$tmp"' EXIT; \
@@ -253,6 +253,7 @@ build-manifests: kustomize ## Build the install manifests of both engines in bin
 		mkdir -p "$$tmp/manifests/$$engine"; \
 		$(call render-install,$$tmp/config/install/$$engine,$$image:$$VERSION,$$image-$$engine:$$VERSION) > "$$tmp/manifests/$$engine/install.yaml"; \
 	done; \
+	cp -R "$$tmp/config/components" "$$tmp/manifests/"; \
 	rm -rf "$(LOCALBIN)/manifests"; \
 	mv "$$tmp/manifests" "$(LOCALBIN)/manifests"
 

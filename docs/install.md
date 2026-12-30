@@ -297,6 +297,58 @@ replaces the list:
 kubectl -n flux-system patch serviceaccount flux-scanner-sbom --type=merge -p '{"imagePullSecrets":[{"name":"registry-auth"}]}'
 ```
 
+### TLS on the upload port
+
+By default, SBOM Jobs upload over plain HTTP on port 9292, and only NetworkPolicy
+keeps other pods away. With the `upload-tls` component, Jobs upload over HTTPS and
+the controller accepts an SBOM only from the Job of that image.
+
+The component needs [cert-manager](https://cert-manager.io). It adds a self-signed
+CA and a certificate for the upload port to `flux-system`, and mounts the
+certificate's Secret in the controller.
+
+With Flux, add the component to the Kustomization from the
+[install section](#install):
+
+```yaml
+spec:
+  components:
+    - ../components/upload-tls
+```
+
+Without Flux reconciling the install, pull the artifact as
+[above](#install-without-flux-reconciling-it). Save this as
+`./flux-scanner/kustomization.yaml` and run `kubectl apply -k ./flux-scanner`:
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - grype/install.yaml # Use trivy/install.yaml for Trivy.
+components:
+  - components/upload-tls
+```
+
+To use your own Issuer, patch `spec.issuerRef` on the `flux-scanner-upload`
+Certificate. Its Secret must include `ca.crt`, and the certificate must cover
+`flux-scanner.flux-system.svc`.
+
+Turning TLS on or off restarts the controller. When TLS is turned on, the pod
+starts once cert-manager has written the `flux-scanner-upload-tls` Secret. SBOM
+Jobs running during the change fail, and new Jobs read their images again. The
+controller serves a renewed certificate without a restart.
+
+To turn TLS off, remove the component. Flux prunes its Certificates and Issuers.
+Without Flux, delete them after applying the install without the component:
+
+```shell
+kubectl -n flux-system delete certificate flux-scanner-upload flux-scanner-ca
+kubectl -n flux-system delete issuer flux-scanner-ca flux-scanner-selfsigned
+```
+
+cert-manager keeps the Secrets `flux-scanner-upload-tls` and `flux-scanner-ca`.
+Delete them too.
+
 ### VEX documents
 
 To suppress findings in every namespace with OpenVEX documents, point the
@@ -353,9 +405,10 @@ Then remove the `flux-scanner` Kustomization and OCIRepository from the manifest
 Flux reconciles. With `prune: true`, Flux deletes the installed resources,
 including the PersistentVolumeClaim unless you excluded it from pruning.
 
-For an install without Flux, run
-`kubectl delete -f ./flux-scanner/grype/install.yaml` (use `trivy` for Trivy);
-this also deletes the claim. The `flux-system` namespace remains.
+For an install without Flux, run `kubectl delete -f ./flux-scanner/grype/install.yaml`
+(use `trivy` for Trivy), or `kubectl delete -k ./flux-scanner` if you installed
+with `kubectl apply -k`. This also deletes the claim. The `flux-system` namespace
+remains.
 
 ## Known limits
 
@@ -369,8 +422,8 @@ this also deletes the claim. The `flux-system` namespace remains.
   [`spec.sbom.job.runAsRoot`](#reading-images-as-root).
 - Grype matches a RapidFort image marked only by its `maintainer` label
   against the plain distribution.
-- SBOM uploads are unauthenticated. Flux's default policies let other pods in
-  `flux-system` reach the upload port; the
+- Without [upload TLS](#tls-on-the-upload-port), SBOM uploads are unauthenticated.
+  Flux's default policies let other pods in `flux-system` reach the upload port; the
   [endpoint](api/v1/vulnerabilityscan.md#images-whose-scan-failed)
   accepts uploads only for the digest and platform of an active Job.
 - There is no Helm chart.

@@ -78,7 +78,13 @@ func kustomizeBuild(t *testing.T, g *WithT, dir string) []byte {
 		t.Skip("KUSTOMIZE is not set: run the test with 'make test'")
 	}
 	trackManifestInputs(g, "config")
-	cmd := exec.Command(kustomize, "build", filepath.Join("..", "..", "config", dir))
+	return buildKustomization(g, kustomize, filepath.Join("..", "..", "config", dir))
+}
+
+// buildKustomization renders the resources in dir with the given kustomize binary.
+func buildKustomization(g *WithT, kustomize, dir string) []byte {
+	cmd := exec.Command(kustomize, "build", ".")
+	cmd.Dir = dir
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -392,8 +398,8 @@ func TestManifests_Overlays(t *testing.T) {
 	}
 }
 
-// The release artifact has an install for each engine. Both containers in
-// each install use the release registry and version, with no :devel tag left.
+// The release artifact has versioned images for both engines and an upload TLS
+// component that mounts the serving certificate only in the manager.
 func TestManifests_Release(t *testing.T) {
 	kustomize := os.Getenv("KUSTOMIZE")
 	if kustomize == "" {
@@ -408,16 +414,45 @@ func TestManifests_Release(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	g.Expect(err).ToNot(HaveOccurred(), string(out))
 
+	manifests := filepath.Join(bin, "manifests")
+	g.Expect(filepath.Join(manifests, "components", "upload-tls")).To(BeADirectory())
 	for _, engine := range []string{"grype", "trivy"} {
-		data, err := os.ReadFile(filepath.Join(bin, "manifests", engine, "install.yaml"))
-		g.Expect(err).ToNot(HaveOccurred())
-		g.Expect(string(data)).ToNot(ContainSubstring(":devel"))
-		deployment := findManifest[appsv1.Deployment](g, readManifests(g, data), "Deployment", "flux-scanner")
-		containers := deployment.Spec.Template.Spec.Containers
-		g.Expect(containers).To(HaveLen(2))
-		const image = "ghcr.io/controlplaneio-fluxcd/flux-scanner"
-		g.Expect(containers[0].Image).To(Equal(image + ":" + version))
-		g.Expect(containers[1].Image).To(Equal(image + "-" + engine + ":" + version))
+		t.Run(engine, func(t *testing.T) {
+			g := NewWithT(t)
+			dir := filepath.Join(manifests, engine)
+			data, err := os.ReadFile(filepath.Join(dir, "install.yaml"))
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(string(data)).ToNot(ContainSubstring(":devel"))
+			deployment := findManifest[appsv1.Deployment](g, readManifests(g, data), "Deployment", "flux-scanner")
+			containers := deployment.Spec.Template.Spec.Containers
+			g.Expect(containers).To(HaveLen(2))
+			const image = "ghcr.io/controlplaneio-fluxcd/flux-scanner"
+			g.Expect(containers[0].Name).To(Equal("manager"))
+			g.Expect(containers[0].Image).To(Equal(image + ":" + version))
+			g.Expect(containers[1].Name).To(Equal(ScannerContainerName))
+			g.Expect(containers[1].Image).To(Equal(image + "-" + engine + ":" + version))
+
+			const overlay = `apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [install.yaml]
+components: [../components/upload-tls]
+`
+			g.Expect(os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(overlay), 0o600)).To(Succeed())
+			objects := readManifests(g, buildKustomization(g, kustomize, dir))
+			pod := findManifest[appsv1.Deployment](g, objects, "Deployment", "flux-scanner").Spec.Template.Spec
+			g.Expect(pod.Containers).To(HaveLen(2))
+			manager := pod.Containers[0]
+			const tlsDir = "/etc/flux-scanner/upload-tls"
+			g.Expect(manager.Name).To(Equal("manager"))
+			g.Expect(manager.Args).To(Equal(append(containers[0].Args, "--upload-tls-dir="+tlsDir)))
+			g.Expect(manager.VolumeMounts).To(ContainElement(corev1.VolumeMount{Name: "upload-tls", MountPath: tlsDir, ReadOnly: true}))
+			g.Expect(pod.Volumes).To(ContainElement(corev1.Volume{Name: "upload-tls",
+				Secret: &corev1.SecretVolumeSource{SecretName: "flux-scanner-upload-tls"}}))
+			sidecar := pod.Containers[1]
+			g.Expect(sidecar.Name).To(Equal(ScannerContainerName))
+			g.Expect(sidecar.Args).NotTo(ContainElement(HavePrefix("--upload-tls-dir")))
+			g.Expect(sidecar.VolumeMounts).NotTo(ContainElement(HaveField("Name", "upload-tls")))
+		})
 	}
 }
 
