@@ -117,6 +117,10 @@ type ScanResult struct {
 	// and the VEX statements of any namespace.
 	Findings []Finding `json:"findings"`
 
+	// Vulnerabilities describes each package vulnerability ID once.
+	// The end-of-life finding has no record.
+	Vulnerabilities []Vulnerability `json:"vulnerabilities,omitempty"`
+
 	// UnsupportedOS names the distribution of the image, as its family
 	// and its release, when the image has packages of a distribution
 	// that the engine has no advisories for. Those packages can still
@@ -124,6 +128,14 @@ type ScanResult struct {
 	// It is left out when the engine has distribution coverage or the
 	// image has no distribution packages.
 	UnsupportedOS string `json:"unsupportedOS,omitempty"`
+}
+
+// Vulnerability describes a vulnerability independently of the packages it affects.
+type Vulnerability struct {
+	ID          string `json:"id"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	URL         string `json:"url,omitempty"`
 }
 
 // ImagesInUse is the full list of the images that pods run, which the

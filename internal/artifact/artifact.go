@@ -3,7 +3,7 @@
 
 // Package artifact writes the files of the archive that a VulnerabilityScan
 // publishes as an ExternalArtifact: scan.csv, index.csv, one file per scanned
-// image and suppressed.csv. The format is documented in docs/api/v1/artifact.md.
+// image, suppressed.csv and vulnerabilities.csv. See docs/api/v1/artifact.md.
 //
 // The package fills a directory and counts what it wrote. It does not make
 // the archive, name it or serve it.
@@ -35,6 +35,9 @@ const (
 	// that VEX statements took out.
 	SuppressedFile = "suppressed.csv"
 
+	// VulnerabilitiesFile describes the vulnerabilities in the finding files.
+	VulnerabilitiesFile = "vulnerabilities.csv"
+
 	// ImagesDir is the name of the directory with the files of the images.
 	ImagesDir = "images"
 
@@ -59,6 +62,8 @@ var severities = []fluxcdv1.Severity{
 
 var (
 	scanHeader = []string{"scanner", "version", "severities"}
+
+	vulnerabilityHeader = []string{"id", "aliases", "title", "description", "url"}
 
 	indexHeader = []string{
 		"file", "image", "platform", "workloads", "critical", "high", "medium", "low", "unknown",
@@ -140,6 +145,9 @@ type Image struct {
 
 	// Suppressed holds the findings that VEX statements took out.
 	Suppressed []Suppressed
+
+	// Vulnerabilities describes the IDs in Findings and Suppressed.
+	Vulnerabilities []scanner.Vulnerability
 }
 
 // Suppressed is a finding that a VEX statement took out,
@@ -237,6 +245,7 @@ func Write(dir string, scan Scan, firstSeen func(image, finding int) time.Time) 
 		total      counts
 	)
 	taken := newFileSet()
+	vulnerabilities := make(vulnerabilityRows)
 	for _, e := range entries {
 		workloads := joinList(e.image.Workloads)
 		platform := ""
@@ -269,7 +278,9 @@ func Write(dir string, scan Scan, firstSeen func(image, finding int) time.Time) 
 
 		index = append(index, opts.indexRow(file, e.name.String(), platform, workloads, e.image.UnsupportedOS, c))
 		suppressed = append(suppressed, suppressedRows...)
-		tables = append(tables, table{name: file, header: findingHeader, rows: cellsOf(findings)})
+		cells := cellsOf(findings)
+		tables = append(tables, table{name: file, header: findingHeader, rows: cells})
+		vulnerabilities.addImage(e.image.Vulnerabilities, cells, suppressedRows)
 	}
 
 	tables = append(tables,
@@ -278,6 +289,9 @@ func Write(dir string, scan Scan, firstSeen func(image, finding int) time.Time) 
 	)
 	if len(suppressed) > 0 {
 		tables = append(tables, table{name: SuppressedFile, header: suppressedHeader, rows: suppressed})
+	}
+	if len(vulnerabilities) > 0 {
+		tables = append(tables, table{name: VulnerabilitiesFile, header: vulnerabilityHeader, rows: vulnerabilities.cells()})
 	}
 
 	if err := writeTables(dir, tables); err != nil {

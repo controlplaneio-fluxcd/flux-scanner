@@ -166,6 +166,7 @@ func TestServer(t *testing.T) {
 	g.Expect(result.SBOMRevision).To(Equal(2))
 	g.Expect(result.Database).To(Equal(first))
 	g.Expect(rounded(result.Findings)).To(Equal(testFindings()))
+	g.Expect(result.Vulnerabilities).To(Equal(testVulnerabilities()))
 
 	// Nothing is downloaded while the listing names the same build.
 	g.Expect(s.update()).To(Succeed())
@@ -193,6 +194,7 @@ func TestServer(t *testing.T) {
 	result, err = s.client.Findings(ctx, key)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(rounded(result.Findings)).To(Equal(testFindings()))
+	g.Expect(result.Vulnerabilities).To(Equal(testVulnerabilities()))
 
 	// An SBOM that Grype cannot read is removed.
 	broken := s.upload("sha256:"+strings.Repeat("2", 64), []byte(`{"not": "an SBOM"}`))

@@ -174,8 +174,9 @@ mkdir -p scan-result
 curl -fsS "http://127.0.0.1:8080/$archive_path" -o scan-result.tar.gz && tar -xzf scan-result.tar.gz -C scan-result
 ```
 
-Start with `scan-result/index.csv` to see the images, workloads and counts. The
-[artifact reference](api/v1/artifact.md) describes the files and columns.
+Start with `scan-result/index.csv` to see the images, workloads and counts. Look
+up a finding's ID or alias in `scan-result/vulnerabilities.csv` for its description.
+The [artifact reference](api/v1/artifact.md) describes the files and columns.
 
 ## Configure
 

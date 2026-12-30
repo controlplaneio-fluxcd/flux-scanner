@@ -188,11 +188,19 @@ func TestScan(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(again).To(Equal(findings))
 
-	// What the scanner gets: the findings, and no name of a distribution
-	// without advisories.
 	scanned, err := engine.Scan(ctx, sbomPath, dir)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(scanned).To(Equal(scanner.EngineScan{Findings: findings}))
+	g.Expect(scanned).To(Equal(scanner.EngineScan{Findings: findings, Vulnerabilities: testVulnerabilities()}))
+}
+
+func testVulnerabilities() []scanner.Vulnerability {
+	return []scanner.Vulnerability{
+		{ID: "CVE-2099-0001", Description: "NVD description for 1", URL: "https://example.org/debian/1"},
+		{ID: "CVE-2099-0002", Description: "test record"},
+		{ID: "CVE-2099-0006", Description: "test record"},
+		{ID: "CVE-2099-0007", Description: "test record"},
+		{ID: "GHSA-mini-0003-aaaa", Description: "GitHub advisory summary", URL: "https://example.org/github/3"},
+	}
 }
 
 // scan returns just the findings for tests of the package matchers.
@@ -794,9 +802,9 @@ func TestScan_ContextEndsWhileMatching(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 
 	provider := build.providers.Get().(*skippedLookups)
-	findings, err := provider.findMatches(ctx, packages, pkgContext)
+	scanned, err := provider.findMatches(ctx, packages, pkgContext)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(rounded(findings)).To(Equal(testFindings()))
+	g.Expect(rounded(scanned.Findings)).To(Equal(testFindings()))
 
 	// A context that ends at the first lookup. Grype stops there and
 	// returns what it has until then, as if it were all, with no error.
@@ -808,9 +816,9 @@ func TestScan_ContextEndsWhileMatching(t *testing.T) {
 		cancel()
 		return nil
 	}}
-	findings, err = provider.findMatches(scanCtx, packages, pkgContext)
+	scanned, err = provider.findMatches(scanCtx, packages, pkgContext)
 	g.Expect(err).To(MatchError(context.Canceled))
-	g.Expect(findings).To(BeNil())
+	g.Expect(scanned).To(Equal(scanner.EngineScan{}))
 	g.Expect(lookups).To(BeNumerically(">", 0))
 }
 
@@ -1141,7 +1149,38 @@ func TestScan_PackageSkipped(t *testing.T) {
 	g.Expect(warning).To(HaveKeyWithValue("package", ContainSubstring(skipped.Name)))
 }
 
-func TestFillNVDPublishedDates(t *testing.T) {
+func TestAddMatchRecord(t *testing.T) {
+	const id = "CVE-2099-0001"
+	for _, tt := range []struct {
+		name        string
+		want, other vulnerability.Metadata
+	}{
+		{"link over empty", vulnerability.Metadata{DataSource: "b"}, vulnerability.Metadata{}},
+		{"description over link", vulnerability.Metadata{DataSource: "b", Description: "text"}, vulnerability.Metadata{DataSource: "a"}},
+		{"smaller link", vulnerability.Metadata{DataSource: "a", Description: "z"}, vulnerability.Metadata{DataSource: "b", Description: "a"}},
+		{"smaller description", vulnerability.Metadata{DataSource: "b", Description: "a"}, vulnerability.Metadata{DataSource: "b", Description: "z"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			matches := []match.Match{
+				{Vulnerability: vulnerability.Vulnerability{Reference: vulnerability.Reference{ID: id, Namespace: "one"}, Metadata: &tt.want}},
+				{Vulnerability: vulnerability.Vulnerability{Reference: vulnerability.Reference{ID: id, Namespace: "two"}, Metadata: &tt.other}},
+			}
+			for range 2 {
+				byID := make(map[string]scanner.Vulnerability)
+				for _, m := range matches {
+					addMatchRecord(byID, m)
+				}
+				g.Expect(scanner.VulnerabilityList(byID)).To(Equal([]scanner.Vulnerability{{
+					ID: id, Description: tt.want.Description, URL: tt.want.DataSource,
+				}}))
+				slices.Reverse(matches)
+			}
+		})
+	}
+}
+
+func TestFillFromNVD(t *testing.T) {
 	g := NewWithT(t)
 	p := newPublisher(t)
 	p.publish(built)
@@ -1153,23 +1192,60 @@ func TestFillNVDPublishedDates(t *testing.T) {
 	g.Expect(db.Callback().Query().After("gorm:query").Register("test:count", func(*gorm.DB) { queries++ })).To(Succeed())
 
 	findings := []scanner.Finding{{ID: "GHSA-no-cve"}, {ID: "GO-2099-0001", Aliases: []string{"GHSA-no-cve"}}}
-	g.Expect(fillNVDPublishedDates(ctx, db, findings)).To(Succeed())
+	byID := make(map[string]scanner.Vulnerability)
+	g.Expect(fillFromNVD(ctx, db, findings, byID)).To(Succeed())
 	g.Expect(queries).To(BeZero())
 	g.Expect(findings[0].Published).To(BeNil())
 	g.Expect(findings[1].Published).To(BeNil())
 
+	const cveCount = 901
 	findings = []scanner.Finding{{ID: "GHSA-mini-0003-aaaa", Aliases: []string{"cve-2099-0003"}}}
-	for i := range 901 {
+	findings = slices.Grow(findings, 2*cveCount)
+	for i := range cveCount {
 		finding := scanner.Finding{ID: fmt.Sprintf("CVE-2099-%04d", i)}
 		findings = append(findings, finding, finding)
 	}
-	g.Expect(fillNVDPublishedDates(ctx, db, findings)).To(Succeed())
+	for _, f := range findings {
+		byID[f.ID] = scanner.Vulnerability{ID: f.ID}
+	}
+	g.Expect(fillFromNVD(ctx, db, findings, byID)).To(Succeed())
 	g.Expect(queries).To(Equal(2))
 	want := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	for _, f := range findings {
 		if f.ID == "GHSA-mini-0003-aaaa" || f.ID == "CVE-2099-0003" {
 			g.Expect(f.Published).To(HaveValue(Equal(want)))
+			g.Expect(byID[f.ID].Description).To(Equal("NVD description for 3"))
 		}
+	}
+}
+
+func TestFillFromNVDDuplicateHandles(t *testing.T) {
+	const id = "CVE-2099-0001"
+	early := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	late := early.Add(time.Hour)
+	for _, order := range []string{"early first", "late first"} {
+		t.Run(order, func(t *testing.T) {
+			g := NewWithT(t)
+			w, err := v6.NewWriter(v6.Config{DBDirPath: t.TempDir(), CacheSizeKiB: 4096})
+			g.Expect(err).NotTo(HaveOccurred())
+			t.Cleanup(func() { g.Expect(w.Close()).To(Succeed()) })
+
+			nvd := &v6.Provider{ID: "nvd"}
+			handles := []*v6.VulnerabilityHandle{
+				{Name: id, Provider: nvd, PublishedDate: &early, BlobValue: &v6.VulnerabilityBlob{ID: id, Description: "Zulu"}},
+				{Name: id, Provider: nvd, PublishedDate: &late, BlobValue: &v6.VulnerabilityBlob{ID: id, Description: "Alpha"}},
+			}
+			if order == "late first" {
+				slices.Reverse(handles)
+			}
+			g.Expect(w.AddVulnerabilities(handles...)).To(Succeed())
+
+			findings := []scanner.Finding{{ID: id}}
+			byID := map[string]scanner.Vulnerability{id: {ID: id}}
+			g.Expect(fillFromNVD(ctx, w.(databaseReader).GetDB(), findings, byID)).To(Succeed())
+			g.Expect(findings[0].Published).To(HaveValue(Equal(early)))
+			g.Expect(byID[id].Description).To(Equal("Alpha"))
+		})
 	}
 }
 

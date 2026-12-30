@@ -20,8 +20,8 @@ and patch the affected workloads.
   filtering findings by severity.
 - Scan running pods as workloads change and rescan stored SBOMs when
   vulnerability databases update.
-- Read totals from the `VulnerabilityScan` status and per-image CSV findings
-  from its Flux artifact.
+- Read totals from the `VulnerabilityScan` status, and per-image CSV findings
+  with a description of each vulnerability from its Flux artifact.
 - See when each finding first appeared in a namespace, across image and
   package updates.
 - Let AI agents read the status and search the artifact through the

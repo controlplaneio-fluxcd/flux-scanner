@@ -296,9 +296,13 @@ func writeTestDatabase(t *testing.T, dir string, built time.Time, opts databaseO
 
 	debian, github, nvd := provider("debian"), provider("github"), provider("nvd")
 	v1 := record(debian, "CVE-2099-0001", "high")
+	v1.BlobValue.Description = ""
+	v1.BlobValue.References = []v6.Reference{{URL: "https://example.org/debian/1"}, {URL: "https://example.org/second"}}
 	v1.PublishedDate = new(time.Date(2026, 12, 20, 14, 5, 0, 0, time.UTC))
 	v2 := record(debian, "CVE-2099-0002", "low")
 	v3 := record(github, "GHSA-mini-0003-aaaa", "medium", "CVE-2099-0003")
+	v3.BlobValue.Description = "GitHub advisory summary"
+	v3.BlobValue.References = []v6.Reference{{URL: "https://example.org/github/3"}}
 	v3.PublishedDate = new(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
 	v4 := record(github, "GHSA-mini-0004-bbbb", "critical")
 	v5 := record(debian, "CVE-2099-0005", "high")
@@ -306,10 +310,13 @@ func writeTestDatabase(t *testing.T, dir string, built time.Time, opts databaseO
 	v6a.PublishedDate = new(time.Time)
 	v7 := record(debian, "CVE-2099-0007", "")
 	v1nvd := record(nvd, v1.Name, "medium")
+	v1nvd.BlobValue.Description = "NVD description for 1"
 	v1nvd.PublishedDate = new(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
 	v2nvd := record(nvd, v2.Name, "medium")
+	v2nvd.BlobValue.Description = "NVD description for 2"
 	v2nvd.PublishedDate = new(time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC))
 	v3nvd := record(nvd, "CVE-2099-0003", "")
+	v3nvd.BlobValue.Description = "NVD description for 3"
 	v3nvd.PublishedDate = new(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
 	v3nvd.BlobValue.Severities = []v6.Severity{{
 		Scheme: v6.SeveritySchemeCVSS,

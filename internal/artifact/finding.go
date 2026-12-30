@@ -5,6 +5,7 @@ package artifact
 
 import (
 	"cmp"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -62,6 +63,61 @@ type suppressedRow struct {
 
 	// cells holds the cells of the line in the order of suppressedHeader.
 	cells []string
+}
+
+// vulnerabilityRows collects the aliases and record of each ID written to the archive.
+type vulnerabilityRows map[string]*vulnerabilityRow
+
+type vulnerabilityRow struct {
+	record  scanner.Vulnerability
+	aliases []string
+}
+
+// addImage takes aliases from the selected rows and keeps the first record in
+// index order with a description, or the first with any text if none has one.
+func (rows vulnerabilityRows) addImage(records []scanner.Vulnerability, findings, suppressed [][]string) {
+	byID := make(map[string]scanner.Vulnerability, len(records))
+	for _, v := range records {
+		id := cleanCell(v.ID)
+		// Two different IDs can become the same cell after cleaning.
+		if old, ok := byID[id]; !ok || v.ID < old.ID {
+			byID[id] = v
+		}
+	}
+	add := func(cells []string) {
+		id := cells[colID]
+		if id == "" || id == scanner.EndOfLifeID {
+			return
+		}
+		row := rows[id]
+		if row == nil {
+			row = &vulnerabilityRow{}
+			rows[id] = row
+		}
+		if v := byID[id]; v.TextRank() > row.record.TextRank() {
+			row.record = v
+		}
+		if aliases := cells[colAliases]; aliases != "" {
+			row.aliases = append(row.aliases, strings.Split(aliases, listSeparator)...)
+		}
+	}
+	for _, cells := range findings {
+		add(cells)
+	}
+	for _, cells := range suppressed {
+		add(cells[2:]) // The VEX status and justification precede the finding.
+	}
+}
+
+// cells returns the vulnerability rows in ID order.
+func (rows vulnerabilityRows) cells() [][]string {
+	cells := make([][]string, 0, len(rows))
+	for _, id := range slices.Sorted(maps.Keys(rows)) {
+		row := rows[id]
+		v := row.record
+		cells = append(cells, []string{id, joinList(row.aliases), cleanCell(v.Title), cleanCell(v.Description), cleanCell(v.URL)})
+	}
+	return cells
 }
 
 // findingRows returns the lines of the file of an image, in their order:

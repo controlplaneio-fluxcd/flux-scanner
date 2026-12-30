@@ -12,7 +12,7 @@ missing, the VulnerabilityScan reports `Ready=False` with reason `Reconciliation
 and the message `failed to publish the scan result:` followed by the API error.
 
 The status of the VulnerabilityScan holds the totals; the artifact holds the
-findings, image by image.
+findings, image by image, and describes each vulnerability once.
 
 The artifact is a `tar.gz` archive of CSV files. It is meant to be read with
 line-based tools: by people with `grep`, and by agents through the artifact tools
@@ -104,6 +104,7 @@ controller, is left untouched and the VulnerabilityScan's `Ready` condition is `
 index.csv
 scan.csv
 suppressed.csv
+vulnerabilities.csv
 images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv
 images/ghcr.io/nubis-weather/climate/5047a8649f16-linux-arm64.csv
 images/ghcr.io/nubis-weather/forecast/37b3fb835898-linux-arm64.csv
@@ -121,14 +122,15 @@ images/ghcr.io/nubis-weather/station/88a0bd7f3e80-linux-arm64.csv
   unsupported images, with one line per finding.
 - [`suppressed.csv`](#suppressedcsv): One line per finding that a VEX statement
   took out. Present only when a statement matched.
+- [`vulnerabilities.csv`](#vulnerabilitiescsv): One line per vulnerability, with
+  its description. Present only when it has lines.
 
 Rules common to all the files:
 
 - Every file starts with a header line.
-- A cell never holds a line break. In free text, which is the `error` and
-  `impact_statement` columns, a line break becomes a space. So does any other
-  control character, such as a tab, and the spaces around the text of a cell
-  are removed.
+- A cell never holds a line break. In free text, a line break becomes a space.
+  So does any other control character, such as a tab. Spaces around the text
+  of a cell are removed.
 - A cell with a comma or a quote is quoted the CSV way.
 - A list inside a cell is separated by `;`, and its entries are in alphabetical order.
   The one exception is a list of severities, which goes from `critical` down to
@@ -444,6 +446,26 @@ not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,
 - The `fixed` in the `vex` column is the status of the VEX statement. It is not
   the `fixed` of the `state` column, which says that a fixed version exists.
 
+### vulnerabilities.csv
+
+This file says what each vulnerability is. It has one line per ID of the image
+files and of `suppressed.csv`, sorted by ID, and none for `END-OF-LIFE`.
+
+- `id`: The ID, as on the finding lines.
+- `aliases`: The other IDs of the vulnerability, as on the finding lines.
+- `title`: A one-line title; empty with Grype.
+- `description`: What the vulnerability is. A text longer than 4,000 characters
+  is cut there and ends with `…`.
+- `url`: A page about the vulnerability.
+
+A cell is empty when the engine's database has no value for it.
+
+```csv
+id,aliases,title,description,url
+CVE-2026-119586,,,An integer overflow in the FTS5 extension of SQLite lets a crafted database read memory out of bounds.,https://nvd.nist.gov/vuln/detail/CVE-2026-119586
+GO-2026-7052,CVE-2026-97047,,Reading a crafted archive with archive/tar can exhaust memory.,https://pkg.go.dev/vuln/GO-2026-7052
+```
+
 ## Workloads
 
 The `workloads` column names the workloads that run an image. A workload is always
@@ -500,7 +522,10 @@ grep -r '^critical,fixed,' images/
 # find a finding that the database filed under another ID.
 grep -r 'CVE-2026-97047' images/
 
-# Which findings have records published in December 2026?
+# What is a vulnerability about? Search by the ID or an alias of the finding.
+grep -w 'CVE-2026-97047' vulnerabilities.csv
+
+# Which findings have a vulnerability published in December 2026?
 grep -rE ',2026-12-[0-9]{2},[0-9-]+$' images/
 
 # What first appeared on December 26, suppressed findings included?

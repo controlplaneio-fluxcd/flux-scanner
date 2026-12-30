@@ -501,6 +501,7 @@ func writeDatabase(t *testing.T, dir string, built time.Time) {
 		details := map[string]dbtypes.Vulnerability{
 			"CVE-2099-0001": {
 				Title:         "zlib: test overflow",
+				Description:   "The test decoder overflows.",
 				Severity:      "HIGH",
 				PublishedDate: new(time.Date(2026, 12, 21, 17, 30, 0, 0, time.UTC)),
 				VendorSeverity: dbtypes.VendorSeverity{

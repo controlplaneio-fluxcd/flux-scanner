@@ -323,7 +323,7 @@ func TestWrite_SpecExample(t *testing.T) {
 			}
 
 			g.Expect(fileNames(tree)).To(Equal([]string{
-				valkeyFile, nubisFile, IndexFile, ScanFile, SuppressedFile,
+				valkeyFile, nubisFile, IndexFile, ScanFile, SuppressedFile, VulnerabilitiesFile,
 			}))
 			for name, count := range tt.wantLines {
 				g.Expect(records(g, tree[name], findingHeader)).To(HaveLen(count), name)
@@ -377,6 +377,93 @@ func TestWrite_LatestPublished(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWrite_Vulnerabilities(t *testing.T) {
+	g := NewWithT(t)
+	shared := stdlibFinding()
+	alsoSuppressed := shared
+	alsoSuppressed.Aliases = []string{"GO-ALIAS", shared.ID, shared.Aliases[0], "ALIAS-1"}
+	shared.Aliases = append(shared.Aliases, "ALIAS-2")
+	low := perlFinding()
+	low.Severity = fluxcdv1.SeverityLow
+	scan := Scan{Scanner: "trivy", Version: "0.77.0", Severities: []fluxcdv1.Severity{"critical", "high"}, Images: []Image{
+		{Reference: nubisImage, OS: "linux", Arch: "arm64", Suppressed: []Suppressed{
+			{Finding: alsoSuppressed, Status: fluxcdv1.VEXStatusFixed},
+			sqliteSuppressed(),
+		}, Vulnerabilities: []scanner.Vulnerability{
+			{ID: shared.ID, Title: "Other title", Description: "Other text", URL: "https://example.org/other"},
+			{ID: sqliteFinding().ID, Description: "Only suppressed"},
+		}},
+		{Reference: valkeyImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{
+			scanner.EndOfLifeFinding("debian", "10"), shared, low,
+		}, Vulnerabilities: []scanner.Vulnerability{
+			{ID: shared.ID, Title: "First title", Description: "First text", URL: "https://example.org/first"},
+			{ID: low.ID, Description: "Unselected"},
+		}},
+	}}
+	want := [][]string{
+		{sqliteFinding().ID, "", "", "Only suppressed", ""},
+		{shared.ID, "ALIAS-1;ALIAS-2;CVE-2026-97047;GO-ALIAS", "First title", "First text", "https://example.org/first"},
+	}
+	var previous map[string]string
+	for range 2 {
+		dir := t.TempDir()
+		_, err := Write(dir, scan, firstSeen)
+		g.Expect(err).NotTo(HaveOccurred())
+		tree := readTree(t, dir)
+		g.Expect(records(g, tree[VulnerabilitiesFile], vulnerabilityHeader)).To(Equal(want))
+		if previous != nil {
+			expectTree(g, tree, previous)
+		}
+		previous = tree
+		for _, image := range scan.Images {
+			slices.Reverse(image.Vulnerabilities)
+			slices.Reverse(image.Suppressed)
+			slices.Reverse(image.Findings)
+		}
+		slices.Reverse(scan.Images)
+	}
+}
+
+func TestWrite_VulnerabilityTextInIndexOrder(t *testing.T) {
+	f := sqliteFinding()
+	for _, tt := range []struct {
+		name          string
+		first, second scanner.Vulnerability
+		want          []string
+	}{
+		{"empty then described", scanner.Vulnerability{}, scanner.Vulnerability{Description: "later"}, []string{"", "later", ""}},
+		{"link then described", scanner.Vulnerability{URL: "first"}, scanner.Vulnerability{Description: "later"}, []string{"", "later", ""}},
+		{"empty then title", scanner.Vulnerability{}, scanner.Vulnerability{Title: "later"}, []string{"later", "", ""}},
+		{"link then title", scanner.Vulnerability{URL: "first"}, scanner.Vulnerability{Title: "later"}, []string{"", "", "first"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			tt.first.ID, tt.second.ID = f.ID, f.ID
+			scan := Scan{Scanner: "trivy", Version: "0.77.0", Images: []Image{
+				{Reference: valkeyImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{f}, Vulnerabilities: []scanner.Vulnerability{tt.first}},
+				{Reference: nubisImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{f}, Vulnerabilities: []scanner.Vulnerability{tt.second}},
+			}}
+			dir := t.TempDir()
+			_, err := Write(dir, scan, firstSeen)
+			g.Expect(err).NotTo(HaveOccurred())
+			rows := records(g, readTree(t, dir)[VulnerabilitiesFile], vulnerabilityHeader)
+			g.Expect(rows).To(Equal([][]string{append([]string{f.ID, ""}, tt.want...)}))
+		})
+	}
+}
+
+func TestWrite_EndOfLifeOnly(t *testing.T) {
+	g := NewWithT(t)
+	dir := t.TempDir()
+	_, err := Write(dir, Scan{Scanner: "grype", Version: "0.124.0", Images: []Image{{
+		Reference: valkeyImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{scanner.EndOfLifeFinding("debian", "10")},
+	}}}, firstSeen)
+	g.Expect(err).NotTo(HaveOccurred())
+	tree := readTree(t, dir)
+	g.Expect(tree[valkeyFile]).To(ContainSubstring(scanner.EndOfLifeID))
+	g.Expect(tree).NotTo(HaveKey(VulnerabilitiesFile))
 }
 
 func TestWrite_LatestFirstSeen(t *testing.T) {
@@ -697,6 +784,9 @@ func TestWrite_Files(t *testing.T) {
 								Risk:     new(3.0),
 							},
 						},
+						Vulnerabilities: []scanner.Vulnerability{{
+							ID: "CVE-2026-40001", Description: "First line,\r\nsecond \"line\".", URL: "https://example.org/advisory",
+						}},
 						Suppressed: []Suppressed{{
 							Finding: scanner.Finding{
 								ID:       "CVE-2026-40003",
@@ -1775,7 +1865,7 @@ func TestWrite_Registries(t *testing.T) {
 
 	file := "images/" + registry + "/team/app/5047a8649f16-linux-amd64.csv"
 	tree := readTree(t, dir)
-	g.Expect(fileNames(tree)).To(ConsistOf(file, IndexFile, ScanFile))
+	g.Expect(fileNames(tree)).To(ConsistOf(file, IndexFile, ScanFile, VulnerabilitiesFile))
 	g.Expect(lines(tree[IndexFile])).To(Equal([]string{
 		file + "," + registry + "/team/app@" + digest("5047a8649f16") + ",linux/amd64,Deployment/app,1,0,0,0,0,0,,1,0,,",
 	}))
@@ -1877,7 +1967,7 @@ func TestWrite_Directory(t *testing.T) {
 			Findings:  []scanner.Finding{perlFinding()},
 		}},
 	}
-	wantFiles := []string{valkeyFile, IndexFile, ScanFile}
+	wantFiles := []string{valkeyFile, IndexFile, ScanFile, VulnerabilitiesFile}
 
 	tests := []struct {
 		name string
