@@ -38,7 +38,8 @@ Update in the same pull request:
 ## Upgrading an engine
 
 - Compare the findings with the CLI of the same version, and Trivy's SBOMs
-  with the CLI run on the same directory.
+  with the CLI run on the same directory. The `trivy` CLI reports the
+  findings on kernel-header packages, which the Trivy scanner leaves out.
 - Compare the code we copied from the engine with the new version.
 - Raise `sbomRevision` when the SBOMs change, and `scanRevision` when the
   findings change for the same SBOM and database.

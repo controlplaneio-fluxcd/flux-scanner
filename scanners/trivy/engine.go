@@ -33,9 +33,9 @@ const (
 	// the mounted filesystem and combines the surviving Red Hat build information.
 	sbomRevision = 3
 
-	// scanRevision is our revision of Trivy scans. Revision 2 reports
-	// Red Hat releases without advisories as unsupported.
-	scanRevision = 2
+	// scanRevision is our revision of Trivy scans. Revision 3 leaves out
+	// findings on Debian and RPM kernel-header packages.
+	scanRevision = 3
 
 	// trivyModule is the path of the Go module of Trivy.
 	trivyModule = "github.com/aquasecurity/trivy"

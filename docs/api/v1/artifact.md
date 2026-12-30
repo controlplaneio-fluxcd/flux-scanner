@@ -375,6 +375,10 @@ and the "negligible" severity of Grype is written as `low`. The file holds exact
 what the status counts: a search for `^critical,` returns the findings behind
 `.status.summary.critical`.
 
+Both engines leave out the vulnerabilities of the Linux kernel on its header
+packages, such as `linux-libc-dev`, `linux-headers-*`, `linux-kbuild-*` and
+`kernel-headers`, because those packages hold no kernel code that runs.
+
 #### End of life
 
 When the scanner reports a distribution release past its end of life, the

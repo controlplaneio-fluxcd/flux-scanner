@@ -16,6 +16,8 @@ import (
 	trivydb "github.com/aquasecurity/trivy-db/pkg/db"
 	"github.com/aquasecurity/trivy-db/pkg/metadata"
 	dbtypes "github.com/aquasecurity/trivy-db/pkg/types"
+	"github.com/aquasecurity/trivy-db/pkg/vulnsrc/bucket"
+	oval "github.com/aquasecurity/trivy-db/pkg/vulnsrc/redhat-oval"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/types"
 	. "github.com/onsi/gomega"
@@ -157,6 +159,128 @@ func TestScan(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestScan_KernelHeaders(t *testing.T) {
+	const id = "CVE-2099-0001"
+	pkg := func(name, source, version string) ftypes.Package {
+		return ftypes.Package{Name: name, SrcName: source, Version: version, SrcVersion: version}
+	}
+	tests := []struct {
+		system   ftypes.OS
+		bucket   string
+		packages []ftypes.Package
+		want     []string
+	}{
+		{
+			system: ftypes.OS{Family: ftypes.Debian, Name: "13.1"},
+			bucket: debianBucket,
+			packages: []ftypes.Package{
+				pkg("linux-libc-dev", "linux", "1"),
+				pkg("linux-libc-dev", "linux-tools", "2"),
+				pkg("linux-headers-amd64", "linux", "1"),
+				pkg("linux-cloud-headers-amd64", "linux-cloud", "1"),
+				pkg("linux-kbuild-6.1", "linux-stable", "1"),
+				pkg("linux-firmware", "linux", "1"),
+				pkg("kernel-headers", "kernel", "1"),
+				pkg("my-linux-headers-amd64", "linux", "1"),
+				pkg("linux-kbuild-6.2", "my-linux", "1"),
+			},
+			want: []string{"linux-libc-dev@2", "linux-firmware@1", "kernel-headers@1",
+				"my-linux-headers-amd64@1", "linux-kbuild-6.2@1"},
+		},
+		{
+			system: ftypes.OS{Family: ftypes.Ubuntu, Name: "22.04"},
+			bucket: "ubuntu 22.04",
+			packages: []ftypes.Package{
+				pkg("linux-hwe-6.8-headers-6.8.0-40", "linux-hwe-6.8", "1"),
+				pkg("linux-modules-6.8.0-40-generic", "linux-hwe-6.8", "1"),
+			},
+			want: []string{"linux-modules-6.8.0-40-generic@1"},
+		},
+		{
+			system: ftypes.OS{Family: ftypes.Azure, Name: "3.0"},
+			bucket: "Azure Linux 3.0",
+			packages: []ftypes.Package{
+				pkg("kernel-headers", "kernel", "1"),
+				pkg("kernel-headers", "kernel-tools", "2"),
+				pkg("linux-libc-dev", "linux", "1"),
+				pkg("kernel", "kernel", "1"),
+			},
+			want: []string{"kernel-headers@2", "linux-libc-dev@1", "kernel@1"},
+		},
+		{
+			system: ftypes.OS{Family: ftypes.RedHat, Name: "9.4"},
+			bucket: bucket.NewRedHat("").Name(),
+			packages: []ftypes.Package{
+				pkg("kernel-headers", "kernel", "1"),
+				pkg("kernel-headers", "kernel-tools", "2"),
+				pkg("kernel-core", "kernel", "1"),
+			},
+			want: []string{"kernel-headers@2", "kernel-core@1"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.system.Family), func(t *testing.T) {
+			g := NewWithT(t)
+			logger, records := newLog(t)
+			engine := newEngine(t, Options{Logger: logger, Now: at(beforeEndOfLife)})
+			database := newDatabase(t)
+			if tt.system.Family == ftypes.RedHat {
+				putRedHatMappings(t, database, map[string][]int{"rhel-9-for-x86_64-baseos-rpms": {9}}, nil)
+				advisory := &oval.Advisory{Entries: []oval.Entry{{
+					AffectedCPEIndices: []int{9}, FixedVersion: "3", Cves: []oval.CveEntry{{Severity: dbtypes.SeverityHigh}},
+				}}}
+				for _, name := range []string{"kernel-headers", "kernel-core"} {
+					putAdvisory(t, database, tt.bucket, name, id, advisory)
+				}
+				_, err := engine.Database().Check(ctx, database)
+				g.Expect(err).ToNot(HaveOccurred())
+			} else {
+				for _, p := range tt.packages {
+					putAdvisory(t, database, tt.bucket, p.SrcName, id, &dbtypes.Advisory{FixedVersion: "3"})
+				}
+			}
+			if tt.system.Family == ftypes.Debian {
+				// A missing detail would log a warning if Trivy looked it up for the headers.
+				putAdvisory(t, database, tt.bucket, "linux-cloud", "CVE-2099-0004", &dbtypes.Advisory{FixedVersion: "3"})
+			}
+			sbom := newSBOMDocument(t, tt.system, tt.packages...).write(t)
+
+			scanned, err := engine.Scan(ctx, sbom, database)
+
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(scanned.UnsupportedOS).To(BeEmpty())
+			var got []string
+			for _, f := range scanned.Findings {
+				g.Expect(f.ID).To(Equal(id))
+				got = append(got, f.Package+"@"+f.Version)
+			}
+			g.Expect(got).To(ConsistOf(tt.want))
+			g.Expect(records()).To(BeEmpty())
+		})
+	}
+}
+
+func TestScan_KernelHeadersFromDpkg(t *testing.T) {
+	g := NewWithT(t)
+	engine := newEngine(t, Options{Now: at(beforeEndOfLife)})
+	status := debianPackage("linux-libc-dev", "linux", "1", "amd64") +
+		debianPackage("linux-image-6.12-amd64", "linux", "1", "amd64")
+	sbom := sbomOf(t, engine, imageRoot(t,
+		file{"etc/debian_version", []byte("13.1\n")},
+		file{"var/lib/dpkg/status", []byte(status)}))
+	decoded, err := readSBOM(ctx, sbom)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(decoded.Packages).To(HaveLen(1))
+	g.Expect(decoded.Packages[0].Packages).To(ContainElement(And(
+		HaveField("Name", "linux-libc-dev"), HaveField("SrcName", "linux"))))
+
+	database := newDatabase(t)
+	putAdvisory(t, database, debianBucket, "linux", "CVE-2099-0001", &dbtypes.Advisory{FixedVersion: "3"})
+	scanned, err := engine.Scan(ctx, sbom, database)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(scanned.Findings).To(ConsistOf(HaveField("Package", "linux-image-6.12-amd64")))
 }
 
 // A distribution that is past its end of life is one finding, the first.

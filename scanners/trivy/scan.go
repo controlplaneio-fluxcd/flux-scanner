@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +35,7 @@ import (
 	"github.com/aquasecurity/trivy/pkg/scan/ospkg"
 	"github.com/aquasecurity/trivy/pkg/types"
 	"github.com/aquasecurity/trivy/pkg/vulnerability"
+	"github.com/package-url/packageurl-go"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
@@ -186,23 +189,15 @@ type osPackageScanner struct {
 	unsupported string
 }
 
-// Scan scans the packages of the distribution of the target, and
-// remembers a distribution without advisories when the image has
-// packages of it: an image without any is not unsupported, whatever its
-// distribution. There are two such distributions.
-//
-// Trivy has no detector for the first: for a family that it does not
-// know, and for the packages of a distribution that it could not name.
-// The latter are not in the target, since they have no package URL in the
-// SBOM and Trivy's decoder leaves them out, so the packages that the SBOM
-// lists are counted.
-//
-// The second has a detector, and the database has no advisories for it:
-// see withoutAdvisories.
+// Scan scans the OS packages, leaves out kernel-header findings and
+// remembers distributions whose packages have no advisories. An image
+// with no OS packages is never marked unsupported.
 func (s *osPackageScanner) Scan(ctx context.Context, target types.ScanTarget, options types.ScanOptions) (types.Result, bool, error) {
 	found, endOfLife, err := s.Scanner.Scan(ctx, target, options)
 	switch {
 	case errors.Is(err, ospkgdetector.ErrUnsupportedOS):
+		// Trivy's SBOM decoder skips packages without a package URL when
+		// their distribution is unknown, so the target can be empty.
 		if len(target.Packages) > 0 || s.listed > 0 {
 			s.unsupported = distributionName(target.OS.Family, target.OS.Name)
 		}
@@ -212,8 +207,51 @@ func (s *osPackageScanner) Scan(ctx context.Context, target types.ScanTarget, op
 			return found, endOfLife, readErr
 		}
 		s.unsupported = name
+		// Trivy's next step looks up advisory details and can log a
+		// warning for each vulnerability whose details are missing.
+		dropKernelHeaderFindings(&found)
 	}
 	return found, endOfLife, err
+}
+
+// dropKernelHeaderFindings removes detections for packages that hold no running kernel code.
+func dropKernelHeaderFindings(found *types.Result) {
+	headers := map[string]bool{}
+	for i := range found.Packages {
+		pkg := &found.Packages[i]
+		if isKernelHeader(pkg) {
+			headers[pkg.Identifier.UID] = true
+		}
+	}
+	if len(headers) > 0 {
+		found.Vulnerabilities = slices.DeleteFunc(found.Vulnerabilities, func(v types.DetectedVulnerability) bool {
+			return headers[v.PkgIdentifier.UID]
+		})
+	}
+}
+
+var (
+	debianKernelHeaders = regexp.MustCompile(`^(linux(-.*)?-headers-.*|linux-kbuild-.*)$`)
+	linuxSource         = regexp.MustCompile(`^linux.*$`)
+)
+
+// isKernelHeader identifies kernel headers by package type, name and source.
+// Grype also requires a match through the source package (ExactIndirectMatch);
+// this filter does not check how Trivy matched the advisory.
+func isKernelHeader(pkg *ftypes.Package) bool {
+	if pkg.Identifier.PURL == nil {
+		return false
+	}
+	switch pkg.Identifier.PURL.Type {
+	case packageurl.TypeRPM:
+		return pkg.Name == "kernel-headers" && pkg.SrcName == "kernel"
+	case packageurl.TypeDebian:
+		if pkg.Name == "linux-libc-dev" {
+			return pkg.SrcName == "linux"
+		}
+		return linuxSource.MatchString(pkg.SrcName) && debianKernelHeaders.MatchString(pkg.Name)
+	}
+	return false
 }
 
 // scanSBOM is the scan command: it opens the vulnerability database in
