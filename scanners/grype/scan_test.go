@@ -1181,7 +1181,7 @@ func TestAliases(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			g.Expect(aliases(vulnerability.Vulnerability{
-				Reference:              vulnerability.Reference{ID: tt.id},
+				ID:                     tt.id,
 				RelatedVulnerabilities: tt.related,
 			})).To(Equal(tt.want))
 		})

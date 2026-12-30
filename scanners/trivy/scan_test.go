@@ -637,8 +637,8 @@ func TestMapVulnerability(t *testing.T) {
 			InstalledVersion: "1.3.1-1",
 			FixedVersion:     "1.3.1-2, 1.3.2-1",
 			Status:           status,
-		}
-		vulnerability.Severity = "HIGH" //nolint:staticcheck // the field that Trivy fills in
+
+			Severity: "HIGH"} //nolint:staticcheck // the field that Trivy fills in
 		return vulnerability
 	}
 	finding := func(state scanner.FixState) scanner.Finding {

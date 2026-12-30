@@ -134,7 +134,7 @@ func newImagesInUseTest(ctx context.Context, t *testing.T, g *WithT) *imagesInUs
 	}
 	s.want = []scanner.ImageKey{
 		s.images[0].key,
-		{Digest: s.images[1].key.Digest, Platform: scanner.Platform{OS: "linux", Arch: "amd64"}},
+		{Digest: s.images[1].key.Digest, OS: "linux", Arch: "amd64"},
 		s.images[2].key,
 		s.images[4].key,
 	}

@@ -34,8 +34,7 @@ func failf(code scanner.ExitCode, format string, args ...any) error {
 // exitCode returns the exit code of an error. An error that has none is
 // a failure of the command itself.
 func exitCode(err error) scanner.ExitCode {
-	var f *failure
-	if errors.As(err, &f) {
+	if f, ok := errors.AsType[*failure](err); ok {
 		return f.code
 	}
 	return scanner.ExitInternal

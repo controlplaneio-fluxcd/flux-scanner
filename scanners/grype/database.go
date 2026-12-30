@@ -474,8 +474,7 @@ func (e *sizeError) Error() string {
 // overRoom adds what the limit was to the error of an archive that is
 // over a size limit, and returns any other error as it is.
 func overRoom(err error, limit string) error {
-	var tooLarge *sizeError
-	if errors.As(err, &tooLarge) {
+	if _, ok := errors.AsType[*sizeError](err); ok {
 		return fmt.Errorf("%w, %s", err, limit)
 	}
 	return err
@@ -569,8 +568,7 @@ func (s *databaseSource) get(ctx context.Context, u *url.URL) (*http.Response, e
 	resp, err := s.client.Do(req)
 	if err != nil {
 		// A redirected request can have a token in its URL.
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
 			if resp != nil {
 				// Only our CheckRedirect returns both a response and an error.
 				return nil, fmt.Errorf("GET %s: %w", redacted(resp.Request.URL), urlErr.Err)

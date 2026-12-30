@@ -83,14 +83,12 @@ func keepJobPodStatus(trimmed, pod *corev1.Pod) {
 // field has to be added here first, or in keepJobPodStatus for Job pods.
 func trimPod(pod *corev1.Pod) *corev1.Pod {
 	trimmed := &corev1.Pod{
-		TypeMeta: pod.TypeMeta,
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       pod.Namespace,
-			Name:            pod.Name,
-			UID:             pod.UID,
-			ResourceVersion: pod.ResourceVersion,
-			Labels:          pod.Labels,
-		},
+		TypeMeta:        pod.TypeMeta,
+		Namespace:       pod.Namespace,
+		Name:            pod.Name,
+		UID:             pod.UID,
+		ResourceVersion: pod.ResourceVersion,
+		Labels:          pod.Labels,
 		Spec: corev1.PodSpec{
 			NodeName: pod.Spec.NodeName,
 		},
@@ -155,12 +153,10 @@ func TransformNode(obj any) (any, error) {
 	}
 
 	return &corev1.Node{
-		TypeMeta: node.TypeMeta,
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            node.Name,
-			UID:             node.UID,
-			ResourceVersion: node.ResourceVersion,
-		},
+		TypeMeta:        node.TypeMeta,
+		Name:            node.Name,
+		UID:             node.UID,
+		ResourceVersion: node.ResourceVersion,
 		Status: corev1.NodeStatus{
 			NodeInfo: corev1.NodeSystemInfo{
 				OperatingSystem:         node.Status.NodeInfo.OperatingSystem,

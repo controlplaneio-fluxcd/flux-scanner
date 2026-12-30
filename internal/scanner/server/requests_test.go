@@ -439,7 +439,7 @@ func TestServer_Serve_RequestsEndWithTheServer(t *testing.T) {
 	dir := t.TempDir()
 	fakeEngine := publishedEngine(t, dir)
 	g.Expect(fakeEngine.PublishJavaIndex("java-1", time.Now(), nil)).To(Succeed())
-	engine := hangingIndexer{JavaEngine: fake.JavaEngine{Engine: fakeEngine}, entered: make(chan struct{}, 1)}
+	engine := hangingIndexer{Engine: fakeEngine, entered: make(chan struct{}, 1)}
 	srv, _ := newServer(t, dir, server.Options{Engine: engine})
 	// Without its context the lookup would run for these minutes.
 	srv.SetTimeouts(5*time.Minute, 5*time.Minute)

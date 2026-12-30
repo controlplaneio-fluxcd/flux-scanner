@@ -63,8 +63,7 @@ func (e *Error) Error() string {
 // one of the reasons of the scanner package. It returns an empty text for
 // any other error, such as a connection that was refused.
 func Reason(err error) string {
-	var apiErr *Error
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*Error](err); ok {
 		return apiErr.Reason
 	}
 	return ""

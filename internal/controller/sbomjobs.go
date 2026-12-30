@@ -732,9 +732,8 @@ func (s *SBOMJobs) observe(ctx context.Context) (observed, error) {
 		_, found := uids[job.uid]
 		if job.deletePending && !found {
 			// The timer can find the Job before its creation reaches the cache.
-			seen.recorded = append(seen.recorded, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
-				Namespace: s.options.Namespace, Name: name, UID: job.uid,
-			}})
+			seen.recorded = append(seen.recorded, &batchv1.Job{
+				Namespace: s.options.Namespace, Name: name, UID: job.uid})
 		}
 		if _, ok := listed[name]; !ok && !job.creating && !job.ended {
 			seen.missing = append(seen.missing, missingJob{name: name, job: job, seen: job.seen})
@@ -1094,7 +1093,7 @@ func (s *SBOMJobs) release(ctx context.Context) error {
 // After an early failure, a pod holds it until gone or past its deletion grace.
 func (s *SBOMJobs) podHoldsSlot(ctx context.Context, name string, job *sbomJob) (bool, error) {
 	if job.endedEarly {
-		owner := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: s.options.Namespace, Name: name, UID: job.uid}}
+		owner := &batchv1.Job{Namespace: s.options.Namespace, Name: name, UID: job.uid}
 		pod, err := readJobPod(ctx, s.APIReader, owner)
 		return pod != nil && !podDeletionOverdue(pod, s.clock()), err
 	}

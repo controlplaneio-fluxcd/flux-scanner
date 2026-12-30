@@ -148,10 +148,8 @@ func testJobOptions(namespace string) SBOMJobOptions {
 		Namespace:    namespace,
 		ScannerImage: "ghcr.io/controlplaneio-fluxcd/flux-scanner-fake:v1.0.0",
 		UploadURL:    "http://flux-scanner." + namespace + ".svc:9292",
-		sbomJobSettings: sbomJobSettings{
-			MemoryLimit: resource.MustParse("2Gi"), TempLimit: resource.MustParse("1Gi"),
-			Deadline: 15 * time.Minute, MaxJobs: 4,
-		},
+		MemoryLimit:  resource.MustParse("2Gi"), TempLimit: resource.MustParse("1Gi"),
+		Deadline: 15 * time.Minute, MaxJobs: 4,
 	}
 }
 
@@ -185,7 +183,7 @@ func newTestController(t *testing.T, opts ...fake.Option) *testController {
 	ns, err := testEnv.CreateNamespace(ctx, "flux-scanner")
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(testClient.Create(ctx, &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: SBOMJobName},
+		Namespace: ns.Name, Name: SBOMJobName,
 	})).To(Succeed())
 
 	sc := fake.Start(t, opts...)

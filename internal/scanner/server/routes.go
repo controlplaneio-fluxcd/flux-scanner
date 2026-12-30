@@ -91,8 +91,8 @@ func (s *Server) writeStorageError(w http.ResponseWriter, err error) {
 // request and checks them.
 func keyFromPath(r *http.Request) (scanner.ImageKey, error) {
 	key := scanner.ImageKey{
-		Digest:   r.PathValue("digest"),
-		Platform: scanner.Platform{OS: r.PathValue("os"), Arch: r.PathValue("arch")},
+		Digest: r.PathValue("digest"),
+		OS:     r.PathValue("os"), Arch: r.PathValue("arch"),
 	}
 	return key, key.Validate()
 }

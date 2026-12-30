@@ -34,7 +34,7 @@ jobs:
           if [[ -n "$(git status --porcelain)" ]]; then
             git status --porcelain
             git --no-pager diff
-            echo 'run make test and commit changes'
+            echo 'run make test lint and commit changes'
             exit 1
           fi
   scanner-grype:
@@ -63,7 +63,7 @@ jobs:
           if [[ -n "$(git status --porcelain)" ]]; then
             git status --porcelain
             git --no-pager diff
-            echo 'run make grype-test and commit changes'
+            echo 'run make grype-test grype-lint and commit changes'
             exit 1
           fi
   scanner-trivy:
@@ -92,6 +92,6 @@ jobs:
           if [[ -n "$(git status --porcelain)" ]]; then
             git status --porcelain
             git --no-pager diff
-            echo 'run make trivy-test and commit changes'
+            echo 'run make trivy-test trivy-lint and commit changes'
             exit 1
           fi

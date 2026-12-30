@@ -6,6 +6,7 @@ package vex
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -179,9 +180,7 @@ func TestParseDocument_StatementRules(t *testing.T) {
 					"status":        status,
 					"products":      []any{newProduct("pkg:oci/app")},
 				}
-				for k, v := range tt.changes {
-					st[k] = v
-				}
+				maps.Copy(st, tt.changes)
 				raw := tt.raw
 				if raw == nil {
 					raw = st

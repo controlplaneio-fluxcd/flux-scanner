@@ -75,7 +75,7 @@ func TestScannerConfig_NameValidation(t *testing.T) {
 		{"flux-scanner-2", errConfigName},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			obj := &fluxcdv1.ScannerConfig{ObjectMeta: metav1.ObjectMeta{Name: tt.name, Namespace: ns.Name}}
+			obj := &fluxcdv1.ScannerConfig{Name: tt.name, Namespace: ns.Name}
 			expectValidation(NewWithT(t), testClient.Create(ctx, obj, client.DryRunAll), tt.wantErr)
 		})
 	}
@@ -271,7 +271,7 @@ func TestScannerConfig_StatusValidation(t *testing.T) {
 	ctx := t.Context()
 	ns, err := testEnv.CreateNamespace(ctx, "test")
 	g.Expect(err).NotTo(HaveOccurred())
-	obj := &fluxcdv1.ScannerConfig{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: fluxcdv1.ScannerConfigName}}
+	obj := &fluxcdv1.ScannerConfig{Namespace: ns.Name, Name: fluxcdv1.ScannerConfigName}
 	g.Expect(testClient.Create(ctx, obj)).To(Succeed())
 
 	now := metav1.Now().Rfc3339Copy()
@@ -291,8 +291,8 @@ func TestScannerConfig_StatusValidation(t *testing.T) {
 			LastAppliedDigest:     testDigest("abcd"),
 			LastAttemptedRevision: "v1.1.0",
 		},
-	}
-	want.LastHandledReconcileAt = "2026-12-29T08:00:05Z"
+
+		LastHandledReconcileAt: "2026-12-29T08:00:05Z"}
 	obj.SetConditions(want.Conditions)
 	obj.SetLastHandledReconcileAt(want.LastHandledReconcileAt)
 	obj.Status.Engine, obj.Status.Database = want.Engine, want.Database

@@ -33,7 +33,7 @@ var testScannerImage = SBOMJobTemplate{
 
 // testImageKey returns the key of an image of the tests on linux/arm64.
 func testImageKey(digest string) scanner.ImageKey {
-	return scanner.ImageKey{Digest: digest, Platform: scanner.Platform{OS: "linux", Arch: "arm64"}}
+	return scanner.ImageKey{Digest: digest, OS: "linux", Arch: "arm64"}
 }
 
 func Test_newSBOMJob(t *testing.T) {
@@ -100,9 +100,8 @@ func Test_newSBOMJob_Settings(t *testing.T) {
 	g.Expect(pod.Containers[0].ImagePullPolicy).To(BeEmpty())
 	g.Expect(pod.Volumes).To(HaveLen(2))
 	g.Expect(pod.Volumes[0].EmptyDir.SizeLimit.String()).To(Equal("3Gi"))
-	g.Expect(pod.Volumes[1]).To(Equal(corev1.Volume{Name: "image", VolumeSource: corev1.VolumeSource{
-		Image: &corev1.ImageVolumeSource{Reference: reference, PullPolicy: corev1.PullIfNotPresent},
-	}}))
+	g.Expect(pod.Volumes[1]).To(Equal(corev1.Volume{Name: "image",
+		Image: &corev1.ImageVolumeSource{Reference: reference, PullPolicy: corev1.PullIfNotPresent}}))
 	g.Expect(pod.SecurityContext.RunAsGroup).To(BeNil())
 	g.Expect(*pod.ActiveDeadlineSeconds).To(BeEquivalentTo(300))
 	g.Expect(*job.Spec.ActiveDeadlineSeconds).To(BeEquivalentTo(600))
@@ -193,10 +192,10 @@ func Test_sbomJobName(t *testing.T) {
 	g := NewWithT(t)
 
 	arm64 := testImageKey(valkeyDigest)
-	amd64 := scanner.ImageKey{Digest: valkeyDigest, Platform: scanner.Platform{OS: "linux", Arch: "amd64"}}
+	amd64 := scanner.ImageKey{Digest: valkeyDigest, OS: "linux", Arch: "amd64"}
 	long := scanner.ImageKey{
-		Digest:   "sha512:" + strings.Repeat("ab", 64),
-		Platform: scanner.Platform{OS: strings.Repeat("o", 32), Arch: strings.Repeat("a", 32)},
+		Digest: "sha512:" + strings.Repeat("ab", 64),
+		OS:     strings.Repeat("o", 32), Arch: strings.Repeat("a", 32),
 	}
 
 	g.Expect(long.Validate()).To(Succeed())
@@ -423,7 +422,7 @@ func TestScannerImage(t *testing.T) {
 	}
 	controllerPod := func(name, image string, policy corev1.PullPolicy, status *corev1.ContainerStatus) string {
 		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+			Namespace: ns.Name, Name: name,
 			Spec: corev1.PodSpec{
 				NodeSelector: nodeSelector,
 				Tolerations:  tolerations,
@@ -452,7 +451,7 @@ func TestScannerImage(t *testing.T) {
 	pending := controllerPod("flux-scanner-new", tagged, corev1.PullIfNotPresent, nil)
 
 	other := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "source-controller-5c8d7f6b9-k2x7p"},
+		Namespace: ns.Name, Name: "source-controller-5c8d7f6b9-k2x7p",
 		Spec: corev1.PodSpec{Containers: []corev1.Container{
 			{Name: "manager", Image: "ghcr.io/fluxcd/source-controller:v1.9.0"},
 		}},

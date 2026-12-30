@@ -63,19 +63,17 @@ const fixtureNamespace = "flux-system"
 // pod is nil when the fixture has none.
 func (f jobFixture) objects() (*batchv1.Job, *corev1.Pod) {
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: "flux-scanner-sbom-1789cb9924bd", UID: "job-1"},
-		Status:     f.Job,
+		Namespace: fixtureNamespace, Name: "flux-scanner-sbom-1789cb9924bd", UID: "job-1",
+		Status: f.Job,
 	}
 	if f.Pod == nil {
 		return job, nil
 	}
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: fixtureNamespace,
-			Name:      job.Name + "-x7k2p",
-			Labels:    sbomJobLabels(),
-		},
-		Status: *f.Pod,
+		Namespace: fixtureNamespace,
+		Name:      job.Name + "-x7k2p",
+		Labels:    sbomJobLabels(),
+		Status:    *f.Pod,
 	}
 	if f.PodDeleting {
 		pod.DeletionTimestamp = new(metav1.Now())

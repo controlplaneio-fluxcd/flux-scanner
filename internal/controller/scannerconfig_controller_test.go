@@ -1563,9 +1563,8 @@ func TestScannerConfigReconciler_VEXDigestAndRevision(t *testing.T) {
 	g.Expect(s.VEX.changes).NotTo(Receive())
 
 	srv.Close()
-	g.Expect(testClient.Delete(ctx, &sourcev1.ExternalArtifact{ObjectMeta: metav1.ObjectMeta{
-		Namespace: s.Namespace, Name: s.obj.Spec.VEX.SourceRef.Name,
-	}})).To(Succeed())
+	g.Expect(testClient.Delete(ctx, &sourcev1.ExternalArtifact{
+		Namespace: s.Namespace, Name: s.obj.Spec.VEX.SourceRef.Name})).To(Succeed())
 	s = s.restart()
 	s.ScannerMonitor.Poll(ctx)
 	s.expectFailure(t, ctx, "the source was not found", a.Revision)

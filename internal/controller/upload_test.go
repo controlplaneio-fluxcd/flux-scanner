@@ -125,8 +125,7 @@ func statusOf(err error) int {
 	if err == nil {
 		return http.StatusOK
 	}
-	var apiErr *scannerclient.Error
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*scannerclient.Error](err); ok {
 		return apiErr.StatusCode
 	}
 	return 0

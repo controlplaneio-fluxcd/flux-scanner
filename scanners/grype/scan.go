@@ -115,12 +115,10 @@ func defaultMatchers() []match.Matcher {
 // distribution of the image is read with the default fix channels.
 func providerConfig() grypepkg.ProviderConfig {
 	return grypepkg.ProviderConfig{
-		SynthesisConfig: grypepkg.SynthesisConfig{
-			GenerateMissingCPEs: false,
-			Distro: grypepkg.DistroConfig{
-				FixChannels: distro.DefaultFixChannels(),
-				Identifiers: distro.DefaultIdentifiers(),
-			},
+		GenerateMissingCPEs: false,
+		Distro: grypepkg.DistroConfig{
+			FixChannels: distro.DefaultFixChannels(),
+			Identifiers: distro.DefaultIdentifiers(),
 		},
 	}
 }
