@@ -3,6 +3,9 @@ version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
+    labels:
+      - "dependencies"
+      - "area/ci"
     groups:
       actions:
         patterns:
@@ -10,26 +13,46 @@ updates:
     schedule:
       interval: "weekly"
   - package-ecosystem: "docker"
+    directories:
+      - "/"
+      - "/scanners/grype"
+      - "/scanners/trivy"
+    labels:
+      - "dependencies"
+    groups:
+      images:
+        patterns:
+          - "*"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "gomod"
     directory: "/"
-    groups:
-      images:
-        patterns:
-          - "*"
+    labels:
+      - "dependencies"
+    allow:
+      - dependency-name: "github.com/fluxcd/pkg/runtime"
     schedule:
       interval: "weekly"
-  - package-ecosystem: "docker"
+  - package-ecosystem: "gomod"
     directory: "/scanners/grype"
+    labels:
+      - "dependencies"
+      - "area/scanner"
+    allow:
+      - dependency-name: "github.com/anchore/grype"
+      - dependency-name: "github.com/anchore/syft"
     groups:
-      images:
+      grype:
         patterns:
           - "*"
     schedule:
       interval: "weekly"
-  - package-ecosystem: "docker"
+  - package-ecosystem: "gomod"
     directory: "/scanners/trivy"
-    groups:
-      images:
-        patterns:
-          - "*"
+    labels:
+      - "dependencies"
+      - "area/scanner"
+    allow:
+      - dependency-name: "github.com/aquasecurity/trivy"
     schedule:
       interval: "weekly"
