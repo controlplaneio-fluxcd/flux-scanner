@@ -231,9 +231,11 @@ A missing or unusable database Secret or an unreachable scanner sets
 (`ProgressingWithRetry`). The controller retries with backoff.
 
 At startup the scanner waits for a valid ScannerConfig. While it waits, no
-database is fetched and no SBOM Job starts. On a supported cluster,
-VulnerabilityScans report `Ready=False` with reason `ScannerNotReady`. To
-request the defaults, create the object with an empty spec.
+database is fetched and no SBOM Job starts. On a supported cluster, a
+VulnerabilityScan reports the wait in `Reconciling`. If scanning is still
+unavailable 150 seconds after startup, including time spent waiting for the
+databases, the scan reports `Ready=False` with reason `ScannerNotReady`.
+To request the defaults, create the object with an empty spec.
 
 After a valid spec has been applied, an invalid edit or deletion of the
 ScannerConfig leaves the last applied settings in use. Deleting the ScannerConfig

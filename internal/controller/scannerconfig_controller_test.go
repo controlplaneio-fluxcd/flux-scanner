@@ -58,7 +58,7 @@ type configTest struct {
 }
 
 func newConfigTest(tc *testController) *configTest {
-	tc.Jobs.options.sbomJobSettings = sbomJobSettings{}
+	tc.Jobs.setJobSettings(sbomJobSettings{})
 	events := record.NewFakeRecorder(20)
 	return &configTest{
 		ScannerConfigReconciler: &ScannerConfigReconciler{
@@ -225,9 +225,9 @@ func TestScannerConfigReconciler_StartupAndRequests(t *testing.T) {
 	image := newTestImages(1)[0]
 	scan.run(ctx, g, scan.obj, "app", image)
 	scan.reconcile(ctx, g, scan.obj)
-	g.Expect(conditions.IsFalse(scan.obj, meta.ReadyCondition)).To(BeTrue())
-	g.Expect(conditions.GetReason(scan.obj, meta.ReadyCondition)).To(Equal(fluxcdv1.ScannerNotReadyReason))
-	g.Expect(conditions.GetMessage(scan.obj, meta.ReadyCondition)).To(Equal("Scanning cannot run: the scanner is not configured"))
+	g.Expect(conditions.IsUnknown(scan.obj, meta.ReadyCondition)).To(BeTrue())
+	g.Expect(conditions.GetMessage(scan.obj, meta.ReconcilingCondition)).To(Equal("Scanning cannot run: the scanner is not configured"))
+	g.Expect(scan.sent()).To(BeEmpty())
 	g.Expect(jobImages(ctx, g, scan.namespace)).To(BeEmpty())
 	g.Expect(puts).NotTo(Receive())
 	g.Expect(sc.Status(ctx)).To(HaveField("Configured", false))
@@ -294,6 +294,11 @@ func TestScannerConfigReconciler_ControllerRestart(t *testing.T) {
 	ctx, g := t.Context(), NewWithT(t)
 	scan := newScanTest(ctx, t, g)
 	s := newConfigTest(scan.testController)
+	g.Expect(scan.reconcile(ctx, g, scan.obj).RequeueAfter).To(Equal(scannerStartupPeriod))
+	g.Expect(conditions.IsUnknown(scan.obj, meta.ReadyCondition)).To(BeTrue())
+	g.Expect(conditions.GetMessage(scan.obj, meta.ReconcilingCondition)).To(Equal("Scanning cannot run: the scanner is not configured"))
+	g.Expect(scan.sent()).To(BeEmpty())
+	scan.clock.Advance(scannerStartupPeriod)
 	scan.reconcile(ctx, g, scan.obj)
 	g.Expect(conditions.GetMessage(scan.obj, meta.ReadyCondition)).To(Equal("Scanning cannot run: the scanner is not configured"))
 	g.Expect(testClient.Create(ctx, s.obj)).To(Succeed())

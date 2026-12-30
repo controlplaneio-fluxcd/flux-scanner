@@ -68,13 +68,16 @@ const (
 	// being deleted, or one that something else made.
 	ReasonJobExists = "JobExists"
 
+	// ReasonJobRefused means the API server rejected creation of the SBOM Job.
+	ReasonJobRefused = "JobRefused"
+
 	// ReasonUnknown says that the SBOM Job failed
 	// in a way that the controller cannot name.
 	ReasonUnknown = "Unknown"
 )
 
 // failureMessages holds the sentences used in status, events and artifacts.
-// What the Job, kubelet or scanner said goes only to the log, in imageFailure.Detail.
+// Diagnostics from the API server, Job, kubelet or scanner go only to the log.
 var failureMessages = map[string]string{
 	ReasonPlatformNotSupported: "this cluster cannot run an SBOM job for the image's operating system and architecture",
 	ReasonImagePullFailed:      "node could not pull the image",
@@ -86,6 +89,7 @@ var failureMessages = map[string]string{
 	ReasonInterrupted:          "SBOM job was interrupted",
 	ReasonSBOMNotUploaded:      "SBOM job completed and the scanner has no SBOM of the image",
 	ReasonJobExists:            "SBOM job could not be created because a job of its name exists",
+	ReasonJobRefused:           "API server refused to create the SBOM job",
 	ReasonUnknown:              "SBOM job failed in a way that the controller cannot tell",
 
 	scanner.ExitUsage.Reason():            "SBOM job was started with a setting that its command does not accept",
@@ -133,7 +137,7 @@ type imageFailure struct {
 	// of the image. It is what a tenant reads.
 	Message string
 
-	// Detail is what the Job, the kubelet or the scanner said about the
+	// Detail is what the API server, Job, kubelet or scanner said about the
 	// failure, or what the controller saw, as one line of text. It is
 	// written to the log of the controller and nowhere else.
 	Detail string

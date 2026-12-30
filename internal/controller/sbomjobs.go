@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -101,8 +102,7 @@ type SBOMJobs struct {
 	// whose pod has not.
 	jobs map[string]*sbomJob
 
-	// queue holds the images that wait for a Job, in the order they
-	// asked for one.
+	// queue holds the images that wait for a Job, in dispatch order.
 	queue []scanner.ImageKey
 
 	// recorded keeps ended Jobs from being adopted again while the cache
@@ -135,6 +135,9 @@ type sbomImage struct {
 
 	// queued says that the image waits in the queue.
 	queued bool
+
+	// createErrorCode is the last HTTP status logged for this queued Job, or -1 for no response.
+	createErrorCode int32
 
 	// rootOnly is set when the queue entry is only to replace a non-root SBOM.
 	rootOnly bool
@@ -438,6 +441,7 @@ func (s *SBOMJobs) setJobSettings(settings sbomJobSettings) {
 	defer s.mu.Unlock()
 	old := s.options.sbomJobSettings
 	s.options.sbomJobSettings = settings
+	s.Monitor.setControllerReady(settings.MaxJobs > 0 && s.cluster != nil)
 	if old.RunAsRoot != settings.RunAsRoot {
 		// Even scans with current findings may need new SBOMs.
 		select {
@@ -587,6 +591,7 @@ func (s *SBOMJobs) request(key scanner.ImageKey, reference string, rootOnly bool
 
 	img.queued = true
 	img.rootOnly = rootOnly
+	img.createErrorCode = 0
 	s.queue = append(s.queue, key)
 	return sbomState{}, true
 }
@@ -785,6 +790,7 @@ func (s *SBOMJobs) track(entry *sbomJob, job *batchv1.Job) {
 		return
 	}
 	entry.uid = job.UID
+	s.image(entry.key).createErrorCode = 0
 	if finished, _ := sbomJobFinished(job); finished || !job.DeletionTimestamp.IsZero() {
 		return
 	}
@@ -1166,7 +1172,7 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 		if opts.UploadCAPath != "" {
 			template.uploadCA, err = ReadUploadCA(opts.UploadCAPath)
 			if err != nil {
-				s.unreserve(start)
+				s.unreserve(start, nil)
 				return err
 			}
 		}
@@ -1184,7 +1190,7 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 			existing, getErr := readSBOMJob(ctx, s.APIReader, opts.Namespace, job.Name, &start.key)
 			switch {
 			case getErr != nil:
-				s.unreserve(start)
+				s.unreserve(start, nil)
 				return getErr
 			case existing != nil:
 				// The Job is the one of the image, which the cache does
@@ -1199,18 +1205,52 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 			default:
 				// The Job of that name is not the one of the image: it
 				// is being deleted, or something else made it.
-				s.mu.Lock()
-				s.record(job.Name, start, start.key, start.reference,
-					newImageFailure(ReasonJobExists, "%s", err.Error()))
-				s.mu.Unlock()
-				s.free(job.Name, start)
+				s.recordCreateFailure(job.Name, start, ReasonJobExists, err)
 			}
+		case jobRefused(err):
+			s.recordCreateFailure(job.Name, start, ReasonJobRefused, err)
 		default:
-			s.unreserve(start)
-			return fmt.Errorf("failed to create the SBOM job of %s: %w", start.reference, err)
+			s.unreserve(start, err)
+			return nil
 		}
 	}
 	return nil
+}
+
+// jobRefused distinguishes refusals to create the Job from errors that call for another try.
+func jobRefused(err error) bool {
+	switch code := createErrorCode(err); code {
+	case http.StatusRequestTimeout, http.StatusConflict, http.StatusTooManyRequests:
+		return false
+	default:
+		return code >= 400 && code < 500
+	}
+}
+
+func createErrorCode(err error) int32 {
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		return cmp.Or(status.Status().Code, -1)
+	}
+	return -1
+}
+
+// recordCreateFailure releases the reservation and wakes the scans that need the failed image.
+func (s *SBOMJobs) recordCreateFailure(name string, start *sbomJob, reason string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.jobs[name] != start {
+		return
+	}
+	if start.seen {
+		start.creating = false
+		return
+	}
+	s.record(name, start, start.key, start.reference, newImageFailure(reason, "%s", err))
+	delete(s.jobs, name)
+	// No Job was created, so there will be no Job event for these scans.
+	s.addObjects(s.changedScans, start.key)
+	s.wakeChangedScans()
 }
 
 // readSBOMJob reads a named SBOM Job, excluding deleting Jobs and checking
@@ -1281,8 +1321,8 @@ func (s *SBOMJobs) reserve(nodes imageVolumeNodes) (*sbomJob, SBOMJobOptions) {
 	return start, s.options
 }
 
-// unreserve puts the image of a Job that could not be created back at the head of the queue.
-func (s *SBOMJobs) unreserve(start *sbomJob) {
+// unreserve returns the image to the queue. A transient create error gives other images the next turn.
+func (s *SBOMJobs) unreserve(start *sbomJob, createErr error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1290,15 +1330,25 @@ func (s *SBOMJobs) unreserve(start *sbomJob) {
 	if s.jobs[name] != start {
 		return
 	}
+	img := s.image(start.key)
+	if createErr != nil {
+		if code := createErrorCode(createErr); code != img.createErrorCode {
+			s.log.Error(createErr, "Failed to create the SBOM job", "job", name, "image", start.reference, "key", start.key.String())
+			img.createErrorCode = code
+		}
+	}
 	if start.seen {
 		start.creating = false
 		return
 	}
 	delete(s.jobs, name)
-	img := s.image(start.key)
 	img.job = ""
 	img.queued = true
-	s.queue = append([]scanner.ImageKey{start.key}, s.queue...)
+	if createErr != nil {
+		s.queue = append(s.queue, start.key)
+	} else {
+		s.queue = append([]scanner.ImageKey{start.key}, s.queue...)
+	}
 }
 
 // jobPod reads the pod of a finished or deleting Job, checking the API server

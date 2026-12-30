@@ -223,10 +223,8 @@ func TestScannerMonitor_StartupLogs(t *testing.T) {
 			var log bytes.Buffer
 			ctx := ctrl.LoggerInto(t.Context(), zap.New(zap.WriteTo(&log)))
 			unreachable := unreachableScanner(g)
-			monitor := NewScannerMonitor(unreachable, 0)
 			clock := fake.NewClock()
-			monitor.now = clock.Now
-			monitor.startupDeadline = clock.Now().Add(scannerStartupPeriod)
+			monitor := newScannerMonitor(unreachable, 0, clock.Now)
 			expectFailureLog := func(level string) {
 				t.Helper()
 				_, err := monitor.Status()

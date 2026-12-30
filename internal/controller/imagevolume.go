@@ -211,6 +211,7 @@ func (s *SBOMJobs) checkCluster(ctx context.Context, discoveryClient discovery.S
 	}
 	prev := s.cluster
 	s.cluster = next
+	s.Monitor.setControllerReady(s.options.MaxJobs > 0)
 	if prev == nil || prev.problem != next.problem || !prev.architectures.Equal(next.architectures) {
 		select {
 		case s.clusterChanges <- event.TypedGenericEvent[struct{}]{}:

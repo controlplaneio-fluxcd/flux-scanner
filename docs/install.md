@@ -81,9 +81,11 @@ spec:
 
 Run `kubectl -n flux-system get deploy flux-scanner` and look for `1/1` ready.
 
-The Deployment can be ready during the first database download. Until the
-databases are ready, a VulnerabilityScan shows `Ready=False` with reason
-`ScannerNotReady`. It starts scanning automatically afterwards.
+The Deployment can be ready during the first database download. For the first
+150 seconds after controller startup, a new VulnerabilityScan waiting for the
+databases shows `Ready=Unknown`. If it is still waiting at that point, it shows
+`Ready=False` with reason `ScannerNotReady`. Scanning starts automatically
+when the databases are ready.
 
 ### Install without Flux reconciling it
 
