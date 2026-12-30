@@ -6,11 +6,13 @@ package main
 import (
 	"cmp"
 	"crypto/fips140"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"time"
 
 	artifactconfig "github.com/fluxcd/pkg/artifact/config"
@@ -32,6 +34,7 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcfg "sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -67,6 +70,7 @@ func main() {
 		scannerImage  string
 		uploadAddr    string
 		uploadAdvAddr string
+		uploadTLSDir  string
 		vexPath       string
 	)
 
@@ -107,7 +111,9 @@ func main() {
 		"The path to the directory where artifacts will be stored.")
 	flag.StringVar(&vexPath, "vex-path", "/vex", "The directory where the controller stores OpenVEX documents.")
 	flag.StringVar(&uploadAddr, "upload-addr", ":9292",
-		"The address the unauthenticated SBOM upload endpoint binds to.")
+		"The address the SBOM upload endpoint binds to.")
+	flag.StringVar(&uploadTLSDir, "upload-tls-dir", "",
+		"The directory containing tls.crt, tls.key and ca.crt for authenticated HTTPS uploads.")
 	flag.StringVar(&uploadAdvAddr, "upload-adv-addr", "",
 		"The address of the upload endpoint as the SBOM Jobs reach it. "+
 			"When not set, it is the flux-scanner service of the namespace of the controller, on the port of --upload-addr.")
@@ -166,7 +172,11 @@ func main() {
 		}
 		uploadAdvAddr = net.JoinHostPort(fmt.Sprintf("%s.%s.svc", controllerName, runtimeNamespace), port)
 	}
-	jobOptions.UploadURL = "http://" + uploadAdvAddr
+	watcher, err := configureUpload(&jobOptions, uploadAdvAddr, uploadTLSDir)
+	if err != nil {
+		setupLog.Error(err, "unable to configure upload TLS")
+		os.Exit(1)
+	}
 
 	ctx := ctrl.SetupSignalHandler()
 
@@ -271,11 +281,18 @@ func main() {
 
 	// The SBOM Jobs upload to the controller, which passes the uploads
 	// to the scanner.
+	if watcher != nil {
+		if err := mgr.Add(watcher); err != nil {
+			setupLog.Error(err, "unable to add the upload certificate watcher")
+			os.Exit(1)
+		}
+	}
 	if err = mgr.Add(&controller.UploadServer{
-		Addr:       uploadAddr,
-		ScannerURL: scannerAddr,
-		Jobs:       jobs,
-		Elected:    mgr.Elected(),
+		Addr:        uploadAddr,
+		CertWatcher: watcher,
+		ScannerURL:  scannerAddr,
+		Jobs:        jobs,
+		Elected:     mgr.Elected(),
 	}); err != nil {
 		setupLog.Error(err, "unable to add the upload endpoint")
 		os.Exit(1)
@@ -297,4 +314,50 @@ func main() {
 		setupLog.Error(err, "unable to start manager")
 		os.Exit(1)
 	}
+}
+
+// configureUpload sets the Jobs' upload address and validates the mounted TLS files when enabled.
+func configureUpload(opts *controller.SBOMJobOptions, advAddr, dir string) (*certwatcher.CertWatcher, error) {
+	if dir == "" {
+		opts.UploadURL = "http://" + advAddr
+		return nil, nil
+	}
+	opts.UploadURL = "https://" + advAddr
+	opts.UploadCAPath = filepath.Join(dir, "ca.crt")
+	ca, err := controller.ReadUploadCA(opts.UploadCAPath)
+	if err != nil {
+		return nil, err
+	}
+	addr, err := url.Parse(opts.UploadURL)
+	if err != nil || addr.Hostname() == "" || addr.Host != advAddr {
+		return nil, fmt.Errorf("invalid advertised upload address %q", advAddr)
+	}
+	certPath, keyPath := filepath.Join(dir, corev1.TLSCertKey), filepath.Join(dir, corev1.TLSPrivateKeyKey)
+	watcher, err := certwatcher.New(certPath, keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("loading %s and %s: %w", certPath, keyPath, err)
+	}
+	pair, err := watcher.GetCertificate(nil)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", certPath, err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM([]byte(ca))
+	intermediates := x509.NewCertPool()
+	for _, der := range pair.Certificate[1:] {
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, fmt.Errorf("%s is not valid for %s: %w", certPath, addr.Hostname(), err)
+		}
+		intermediates.AddCert(cert)
+	}
+	if _, err := pair.Leaf.Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+		DNSName:       addr.Hostname(),
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}); err != nil {
+		return nil, fmt.Errorf("%s is not valid for %s: %w", certPath, addr.Hostname(), err)
+	}
+	return watcher, nil
 }

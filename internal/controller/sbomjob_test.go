@@ -40,9 +40,11 @@ func Test_newSBOMJob(t *testing.T) {
 	for _, tt := range []struct {
 		file string
 		root bool
+		tls  bool
 	}{
-		{"sbomjob.golden.yaml", false},
-		{"sbomjob-root.golden.yaml", true},
+		{file: "sbomjob.golden.yaml"},
+		{file: "sbomjob-root.golden.yaml", root: true},
+		{file: "sbomjob-tls.golden.yaml", tls: true},
 	} {
 		t.Run(tt.file, func(t *testing.T) {
 			g := NewWithT(t)
@@ -51,8 +53,15 @@ func Test_newSBOMJob(t *testing.T) {
 
 			opts := testJobOptions("flux-system")
 			opts.RunAsRoot = tt.root
+			template := testScannerImage
+			if tt.tls {
+				opts.UploadURL = "https://flux-scanner.flux-system.svc:9292"
+				ca, err := ReadUploadCA(filepath.Join("testdata", "upload-ca.crt"))
+				g.Expect(err).NotTo(HaveOccurred())
+				template.uploadCA = ca
+			}
 			key := testImageKey(valkeyDigest)
-			job := newSBOMJob(opts, key, valkeyName+"@"+valkeyDigest, testScannerImage)
+			job := newSBOMJob(opts, key, valkeyName+"@"+valkeyDigest, template)
 
 			// The API version and the kind are those the API server gives.
 			job.TypeMeta = metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"}
@@ -151,6 +160,29 @@ func TestSameJobTolerations(t *testing.T) {
 	g.Expect(settings.sameJob(other)).To(BeFalse())
 	other.Tolerations = []corev1.Toleration{wildcard, timed}
 	g.Expect(settings.sameJob(other)).To(BeFalse())
+}
+
+func TestSBOMJobs_RenewedUploadCA(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	tc := newTestController(t)
+	opts := &tc.Jobs.options
+	opts.UploadURL = "https://flux-scanner." + tc.namespace + ".svc:9292"
+	opts.UploadCAPath = filepath.Join(t.TempDir(), "ca.crt")
+	images := newTestImages(2)
+	_, err := tc.Jobs.Request(ctx, images[0].key, images[0].reference)
+	g.Expect(err).To(MatchError(ContainSubstring("ca.crt")))
+	g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
+	first, err := os.ReadFile(filepath.Join("testdata", "upload-ca.crt"))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(os.WriteFile(opts.UploadCAPath, first, 0o600)).To(Succeed())
+	g.Expect(tc.Jobs.dispatch(ctx)).To(Succeed())
+	second := writeUploadPair(t, t.TempDir())
+	g.Expect(os.WriteFile(opts.UploadCAPath, second, 0o600)).To(Succeed())
+	request(ctx, g, tc.Jobs, images[1])
+	for i, ca := range [][]byte{first, second} {
+		job := getSBOMJob(ctx, g, tc.namespace, images[i].key)
+		g.Expect(job.Spec.Template.Spec.Containers[0].Env).To(ContainElement(corev1.EnvVar{Name: scanner.SBOMUploadCAEnv, Value: string(ca)}))
+	}
 }
 
 func TestSBOMJobOptions_ValidateTolerations(t *testing.T) {

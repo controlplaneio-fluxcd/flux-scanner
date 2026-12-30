@@ -56,8 +56,10 @@ Accepted by design. Do not report these or add guards for them:
 
 - NetworkPolicy is what keeps other pods away from our ports. A cluster
   that does not enforce it is not supported as a secure setup.
-- The upload port (9292) has no authentication and no TLS. It takes an
-  SBOM only for an image that an active Job is working on.
+- Without `--upload-tls-dir`, the upload port (9292) has no authentication
+  and no TLS. It takes an SBOM only for an image that an active Job is
+  working on. With it, the port has TLS and takes an SBOM only with the
+  token of a pod of that Job.
 - The artifact port (9091) has no authentication and no TLS, as in
   source-controller. The metrics port is open, as in Flux.
 - The scanner API has no authentication. It listens on loopback only

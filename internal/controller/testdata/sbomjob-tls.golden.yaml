@@ -1,0 +1,107 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  annotations:
+    fluxcd.controlplane.io/image: docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000
+    fluxcd.controlplane.io/image-key: sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000/linux/arm64
+  labels:
+    app.kubernetes.io/managed-by: flux-scanner
+    app.kubernetes.io/name: flux-scanner-sbom
+  name: flux-scanner-sbom-e889da6e05dd6999c81bf5c3
+  namespace: flux-system
+spec:
+  activeDeadlineSeconds: 1800
+  backoffLimit: 0
+  template:
+    metadata:
+      annotations:
+        fluxcd.controlplane.io/image: docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000
+        fluxcd.controlplane.io/image-key: sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000/linux/arm64
+      labels:
+        app.kubernetes.io/managed-by: flux-scanner
+        app.kubernetes.io/name: flux-scanner-sbom
+    spec:
+      activeDeadlineSeconds: 900
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - sbom
+        - --image=docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000
+        - --image-dir=/image
+        - --platform=linux/arm64
+        - --upload-url=https://flux-scanner.flux-system.svc:9292
+        - --temp-dir=/tmp
+        - --deadline=14m0s
+        - --upload-token-file=/var/run/flux-scanner/token
+        env:
+        - name: SBOM_MEMORY_LIMIT
+          valueFrom:
+            resourceFieldRef:
+              containerName: sbom
+              divisor: "1"
+              resource: limits.memory
+        - name: SBOM_UPLOAD_CA
+          value: |
+            -----BEGIN CERTIFICATE-----
+            MIIBZzCCAQygAwIBAgIUP0KPsfMDA26ST234vZuOdpzd2FwwCgYIKoZIzj0EAwIw
+            GTEXMBUGA1UEAwwOVGVzdCB1cGxvYWQgQ0EwHhcNMjYxMjMwMDAyMzA1WhcNMzYx
+            MjI3MDAyMzA1WjAZMRcwFQYDVQQDDA5UZXN0IHVwbG9hZCBDQTBZMBMGByqGSM49
+            AgEGCCqGSM49AwEHA0IABCeN/tCpSOHa5XFtg0UJ6lgQirA1PwIUoVakVTTzSClh
+            HLS5VF1Gb0q7PSBjXrrF0R+ynTEcYQU6YB68G+gWFZejMjAwMB0GA1UdDgQWBBQG
+            1zWypQFnC1ybM4yfSbtXgvYsvjAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMC
+            A0kAMEYCIQCBiUsHGKwZF9/wG9LSeE7HZtNbiVxbtkXfL8S7fjCwYwIhAKzltrLj
+            XSdbE08nbYxGjY+jcRoUsSWzjMVtwqBAkWDk
+            -----END CERTIFICATE-----
+        image: ghcr.io/controlplaneio-fluxcd/flux-scanner-fake@sha256:5ca9000000000000000000000000000000000000000000000000000000000000
+        imagePullPolicy: IfNotPresent
+        name: sbom
+        resources:
+          limits:
+            memory: 2Gi
+          requests:
+            cpu: 200m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsGroup: 0
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - mountPath: /tmp
+          name: temp
+        - mountPath: /image
+          name: image
+          readOnly: true
+        - mountPath: /var/run/flux-scanner
+          name: upload-token
+          readOnly: true
+      nodeSelector:
+        kubernetes.io/arch: arm64
+        kubernetes.io/os: linux
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: flux-scanner-sbom
+      volumes:
+      - emptyDir:
+          sizeLimit: 1Gi
+        name: temp
+      - image:
+          pullPolicy: IfNotPresent
+          reference: docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000
+        name: image
+      - name: upload-token
+        projected:
+          sources:
+          - serviceAccountToken:
+              audience: flux-scanner-upload
+              path: token
+  ttlSecondsAfterFinished: 3600
+status: {}

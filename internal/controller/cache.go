@@ -66,21 +66,8 @@ func keepJobPodStatus(trimmed, pod *corev1.Pod) {
 	}
 }
 
-// trimPod trims a pod to what the controller reads, before the pod is
-// committed to the cache. The pods of the whole cluster are cached, so what
-// is kept decides the memory the controller needs.
-//
-// It keeps the namespace, the name, the labels, the owner reference of the
-// controller of the pod, the name of the node, the name and the image of
-// every container of the spec, and the name and the image ID of every
-// container status. Of the state of a container it keeps one fact, whether
-// the container waits for its image. Everything else is dropped: the managed
-// fields, the other owner references and the image of a container status,
-// which is not a name the image can be told by. The UID and the resource
-// version are kept for the cache itself.
-//
-// Code that reads another field of a pod from the cache gets it empty: the
-// field has to be added here first, or in keepJobPodStatus for Job pods.
+// trimPod keeps the pod fields needed for image discovery and caching.
+// The upload check reads the pod UID and its controlling owner.
 func trimPod(pod *corev1.Pod) *corev1.Pod {
 	trimmed := &corev1.Pod{
 		TypeMeta:        pod.TypeMeta,

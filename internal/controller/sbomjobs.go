@@ -1160,6 +1160,13 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 		if start == nil {
 			return nil
 		}
+		if opts.UploadCAPath != "" {
+			template.uploadCA, err = ReadUploadCA(opts.UploadCAPath)
+			if err != nil {
+				s.unreserve(start)
+				return err
+			}
+		}
 		job := newSBOMJob(opts, start.key, start.reference, template)
 		job.Spec.Template.Spec.Affinity = nodes.affinity(start.key.Arch, start.reference, imageNodes[start.reference])
 		err = s.Create(ctx, job)
@@ -1171,7 +1178,7 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 			s.mu.Unlock()
 			log.Info("SBOM job started", "job", job.Name, "image", start.reference, "key", start.key.String())
 		case apierrors.IsAlreadyExists(err):
-			existing, getErr := readSBOMJob(ctx, s.APIReader, opts.Namespace, start.key)
+			existing, getErr := readSBOMJob(ctx, s.APIReader, opts.Namespace, job.Name, &start.key)
 			switch {
 			case getErr != nil:
 				s.unreserve(start)
@@ -1203,11 +1210,9 @@ func (s *SBOMJobs) dispatch(ctx context.Context) error {
 	return nil
 }
 
-// readSBOMJob returns the Job for key unless it is missing, belongs to
-// another image or controller, or is being deleted. Admission reads from
-// the cache; adoption after AlreadyExists reads from the API server.
-func readSBOMJob(ctx context.Context, reader client.Reader, namespace string, key scanner.ImageKey) (*batchv1.Job, error) {
-	name := sbomJobName(key)
+// readSBOMJob reads a named SBOM Job, excluding deleting Jobs and checking
+// its image against key when the caller expects a particular image.
+func readSBOMJob(ctx context.Context, reader client.Reader, namespace, name string, key *scanner.ImageKey) (*batchv1.Job, error) {
 	job := &batchv1.Job{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, job); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -1218,7 +1223,7 @@ func readSBOMJob(ctx context.Context, reader client.Reader, namespace string, ke
 	if !job.DeletionTimestamp.IsZero() || !SBOMJobSelector().Matches(labels.Set(job.Labels)) {
 		return nil, nil
 	}
-	if jobKey, err := sbomJobImageKey(job); err != nil || jobKey != key {
+	if jobKey, err := sbomJobImageKey(job); err != nil || sbomJobName(jobKey) != name || (key != nil && jobKey != *key) {
 		return nil, nil
 	}
 	return job, nil

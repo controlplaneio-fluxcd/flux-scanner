@@ -6,7 +6,9 @@ package sbomcmd
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +26,7 @@ import (
 	"time"
 
 	. "github.com/onsi/gomega"
+	"k8s.io/client-go/util/cert"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
@@ -262,6 +265,7 @@ func TestRun_Usage(t *testing.T) {
 		{name: "no platform", args: []string{"--platform", ""}, wantText: `--platform: platform "" is not written as os/arch`},
 		{name: "a platform with a variant", args: []string{"--platform", "linux/arm/v7"}, wantText: "--platform: architecture"},
 		{name: "no upload URL", args: []string{"--upload-url", ""}, wantText: "--upload-url: scanner URL"},
+		{name: "invalid upload CA", args: []string{"--upload-ca", "not a certificate"}, wantText: "--upload-ca"},
 		{name: "an upload URL without a scheme", args: []string{"--upload-url", "flux-scanner:9292"}, wantText: "--upload-url"},
 		{name: "a temp directory that is not there", args: []string{"--temp-dir", file + "-missing"}, wantText: "is not a directory"},
 		{name: "a temp directory that is a file", args: []string{"--temp-dir", file}, wantText: "is not a directory"},
@@ -293,6 +297,88 @@ func TestRun_Usage(t *testing.T) {
 			g.Expect(j.requests).To(BeEmpty())
 		})
 	}
+}
+
+func TestRun_UploadCertificate(t *testing.T) {
+	g := NewWithT(t)
+	chain, key, err := cert.GenerateSelfSignedCertKey("127.0.0.1", nil, nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	pair, err := tls.X509KeyPair(chain, key)
+	g.Expect(err).NotTo(HaveOccurred())
+	_, ca := pem.Decode(chain)
+	other, _, err := cert.GenerateSelfSignedCertKey("127.0.0.1", nil, nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	_, otherCA := pem.Decode(other)
+	controller := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("upload reached a server with an untrusted certificate")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	controller.TLS = &tls.Config{Certificates: []tls.Certificate{pair}}
+	controller.StartTLS()
+	t.Cleanup(controller.Close)
+	for _, tt := range []struct{ name, url, ca, want string }{
+		{"another CA", controller.URL, string(otherCA), "unknown authority"},
+		{"another name", strings.Replace(controller.URL, "127.0.0.1", "localhost", 1), string(ca), "localhost"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			j := newJob(t)
+			j.uploadURL = tt.url
+			j.onWait = func(context.Context, int) { j.expire() }
+			code, message := j.run("--upload-ca", tt.ca)
+			g.Expect(code).To(Equal(scanner.ExitUploadFailed))
+			g.Expect(message.Message).To(ContainSubstring("tls: failed to verify certificate"))
+			g.Expect(message.Message).To(ContainSubstring(tt.want))
+		})
+	}
+}
+
+func TestRun_UploadTokenRenewal(t *testing.T) {
+	g := NewWithT(t)
+	j := javaJob(t)
+	path := filepath.Join(t.TempDir(), "token")
+	var requests []string
+	controller := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.Header.Get("Authorization"))
+		if r.ProtoMajor != 2 {
+			t.Error("upload client did not negotiate HTTP/2")
+		}
+		var next string
+		switch len(requests) {
+		case 1:
+			next = "upload"
+		case 2:
+			next = "retry"
+		}
+		if next != "" {
+			if err := os.WriteFile(path, []byte(next), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+		if len(requests) == 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		j.scanner.Server().Handler().ServeHTTP(w, r)
+	}))
+	controller.EnableHTTP2 = true
+	controller.StartTLS()
+	t.Cleanup(controller.Close)
+	j.uploadURL = controller.URL
+	j.env["SBOM_UPLOAD_CA"] = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: controller.Certificate().Raw}))
+	j.env["SBOM_UPLOAD_TOKEN_FILE"] = path
+	j.onWait = func(context.Context, int) {
+		if len(j.waits) == 1 {
+			g.Expect(os.WriteFile(path, []byte("lookup\n"), 0o600)).To(Succeed())
+		}
+		if len(j.waits) > 2 {
+			j.expire()
+		}
+	}
+	code, message := j.run()
+	g.Expect(code).To(Equal(scanner.ExitOK), message.Message)
+	g.Expect(j.waits).To(Equal([]int{1, 1}))
+	g.Expect(requests).To(Equal([]string{"POST Bearer lookup", "PUT Bearer upload", "PUT Bearer retry"}))
 }
 
 func TestRun_SBOMFails(t *testing.T) {
@@ -863,6 +949,9 @@ func TestRetryable(t *testing.T) {
 	g.Expect(retryable(fmt.Errorf("open: %w", os.ErrNotExist))).To(BeFalse())
 	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests} {
 		g.Expect(retryable(&client.Error{StatusCode: status})).To(BeTrue(), "HTTP %d", status)
+	}
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		g.Expect(retryable(&client.Error{StatusCode: status})).To(BeFalse())
 	}
 }
 

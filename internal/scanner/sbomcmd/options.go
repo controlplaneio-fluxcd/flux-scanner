@@ -4,6 +4,8 @@
 package sbomcmd
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -50,9 +52,9 @@ type options struct {
 
 // parse reads the settings from the flags and their environment variables.
 // It returns the termination message path even when a setting is invalid.
-func (c *command) parse(args []string, controller *http.Client) (options, error) {
+func (c *command) parse(args []string, direct *http.Transport) (options, error) {
 	opts := options{messagePath: defaultMessagePath}
-	var platform, uploadURL, memoryLimit string
+	var platform, uploadURL, uploadCA, tokenFile, memoryLimit string
 
 	flags := pflag.NewFlagSet("sbom", pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -60,6 +62,8 @@ func (c *command) parse(args []string, controller *http.Client) (options, error)
 	flags.StringVar(&opts.imageDir, scanner.FlagImageDir, "", "the directory where the image is mounted read-only")
 	flags.StringVar(&platform, scanner.FlagPlatform, "", "the platform, as os/arch")
 	flags.StringVar(&uploadURL, scanner.FlagUploadURL, "", "the URL of the controller's upload port")
+	flags.StringVar(&uploadCA, scanner.FlagUploadCA, "", "the PEM certificates trusted for the upload URL")
+	flags.StringVar(&tokenFile, scanner.FlagUploadTokenFile, "", "the file containing the pod's upload token")
 	flags.StringVar(&opts.tempDir, scanner.FlagTempDir, os.TempDir(), "the directory to work in")
 	flags.StringVar(&memoryLimit, scanner.FlagMemoryLimit, "0", "the memory limit of the container")
 	flags.DurationVar(&opts.deadline, scanner.FlagDeadline, defaultDeadline, "the time the command has")
@@ -104,6 +108,17 @@ func (c *command) parse(args []string, controller *http.Client) (options, error)
 	if opts.platform, err = scanner.ParsePlatform(platform); err != nil {
 		return opts, fmt.Errorf("--platform: %w", err)
 	}
+	if uploadCA != "" {
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM([]byte(uploadCA)) {
+			return opts, errors.New("--upload-ca contains no PEM certificate")
+		}
+		direct.TLSClientConfig = &tls.Config{RootCAs: roots}
+	}
+	controller := &http.Client{Transport: direct}
+	if tokenFile != "" {
+		controller.Transport = &uploadTokenTransport{transport: direct, path: tokenFile}
+	}
 	if opts.api, err = client.New(uploadURL, controller); err != nil {
 		return opts, fmt.Errorf("--upload-url: %w", err)
 	}
@@ -117,6 +132,25 @@ func (c *command) parse(args []string, controller *http.Client) (options, error)
 		return opts, fmt.Errorf("--deadline %s is not a time to work in", opts.deadline)
 	}
 	return opts, nil
+}
+
+// uploadTokenTransport reads the kubelet's current token for each request.
+type uploadTokenTransport struct {
+	transport *http.Transport
+	path      string
+}
+
+func (t *uploadTokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	token, err := os.ReadFile(t.path)
+	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	req = req.Clone(req.Context())
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	return t.transport.RoundTrip(req)
 }
 
 // flagEnv returns the environment variable of an sbom flag. The memory

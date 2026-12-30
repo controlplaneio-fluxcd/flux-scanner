@@ -97,6 +97,9 @@
 // uploads at once is not limited: the scanner trusts its one client on
 // loopback. The controller's upload endpoint takes an SBOM only for an
 // image and platform with an active SBOM Job and limits concurrent requests.
+// With --upload-tls-dir the controller serves HTTPS and reviews a pod-bound
+// token for each request. Only the Job's pod can upload its SBOM; a pod of
+// any active SBOM Job can request Java lookups. The scanner receives no token.
 //
 // # GET /v1/findings/{digest}/{os}/{arch}
 //
