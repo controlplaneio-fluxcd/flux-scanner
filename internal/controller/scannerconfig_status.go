@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -13,6 +14,8 @@ import (
 	"github.com/fluxcd/pkg/runtime/conditions"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
@@ -61,6 +64,95 @@ func setScannerStatus(obj *fluxcdv1.ScannerConfig, status *scanner.Status) {
 	} else {
 		conditions.Delete(obj, fluxcdv1.DiskPressureCondition)
 	}
+}
+
+// configReport remembers which generations and problems were reported for this object.
+type configReport struct {
+	uid                 types.UID
+	appliedGeneration   int64
+	refusedGeneration   int64
+	settingsFailure     string
+	databaseFetchFailed bool
+	diskPressure        bool
+}
+
+// reportFromStatus recovers the report before the first poll can replace the stored conditions.
+func reportFromStatus(obj *fluxcdv1.ScannerConfig) configReport {
+	report := configReport{
+		uid:                 obj.UID,
+		databaseFetchFailed: conditions.Has(obj, fluxcdv1.DatabaseFetchFailedCondition),
+		diskPressure:        conditions.Has(obj, fluxcdv1.DiskPressureCondition),
+	}
+	if ready := conditions.Get(obj, meta.ReadyCondition); ready != nil {
+		switch {
+		case ready.Status == metav1.ConditionTrue && ready.Reason == meta.ReconciliationSucceededReason:
+			report.appliedGeneration = ready.ObservedGeneration
+		case ready.Status == metav1.ConditionFalse && ready.Reason == fluxcdv1.InvalidSpecReason:
+			report.refusedGeneration = ready.ObservedGeneration
+			report.settingsFailure = fluxcdv1.InvalidSpecReason
+		case ready.Status == metav1.ConditionFalse && ready.Reason == meta.ReconciliationFailedReason && ready.Message != scannerDoesNotAnswer:
+			// The previous process reported a settings failure, but its cause is unknown.
+			report.settingsFailure = ready.Reason
+		}
+	}
+	return report
+}
+
+// configEvents reports settings and health transitions after their status patch succeeds.
+func (r *ScannerConfigReconciler) configEvents(ctx context.Context, obj *fluxcdv1.ScannerConfig, status *scanner.Status, settingsErr error) {
+	if status == nil {
+		return
+	}
+	report := &r.report
+	ready := conditions.Get(obj, meta.ReadyCondition)
+	switch ready.Reason {
+	case fluxcdv1.InvalidSpecReason:
+		if report.refusedGeneration != obj.Generation {
+			r.Event(obj, corev1.EventTypeWarning, ready.Reason, ready.Message)
+			ctrl.LoggerFrom(ctx).Info("ScannerConfig refused", "generation", obj.Generation, "error", ready.Message)
+			report.refusedGeneration = obj.Generation
+			report.settingsFailure = ready.Reason
+		} else if report.settingsFailure != "" {
+			report.settingsFailure = ready.Reason
+		}
+	case meta.ReconciliationFailedReason:
+		message := ready.Message
+		if settingsErr != nil {
+			message = settingsErr.Error()
+		}
+		if message != report.settingsFailure {
+			r.Event(obj, corev1.EventTypeWarning, ready.Reason, message)
+			report.settingsFailure = message
+		}
+	case fluxcdv1.ClusterNotSupportedReason:
+		if report.settingsFailure != "" {
+			report.settingsFailure = ready.Reason
+		}
+	case meta.ReconciliationSucceededReason:
+		if report.settingsFailure != "" {
+			r.Event(obj, corev1.EventTypeNormal, ready.Reason, ready.Message)
+			report.settingsFailure = ""
+		}
+	}
+
+	// Only a configured scanner can confirm that a reported problem has cleared.
+	if !status.Configured {
+		return
+	}
+	healthEvent := func(condition string, reported *bool, recovery string) {
+		failure := conditions.Get(obj, condition)
+		switch {
+		case failure != nil && !*reported:
+			r.Event(obj, corev1.EventTypeWarning, failure.Reason, failure.Message)
+		case failure == nil && *reported:
+			r.Event(obj, corev1.EventTypeNormal, meta.SucceededReason, recovery)
+		}
+		*reported = failure != nil
+	}
+	healthEvent(fluxcdv1.DatabaseFetchFailedCondition, &report.databaseFetchFailed,
+		"The scanner no longer reports a database download error")
+	healthEvent(fluxcdv1.DiskPressureCondition, &report.diskPressure,
+		"The scanner volume is no longer full")
 }
 
 // setVEXStatus reports the set in force and returns whether it sent a warning about a changed failure.

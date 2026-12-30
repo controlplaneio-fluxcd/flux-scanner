@@ -183,14 +183,23 @@ func TestScannerConfigReconciler_DispatchGate(t *testing.T) {
 			if state == "unknown" {
 				g.Expect(err).To(MatchError(ContainSubstring(server.err.Error())))
 				g.Expect(s.Jobs.clusterSupport()).To(BeNil())
+				g.Expect(s.events.Events).To(Receive(Equal("Warning ReconciliationFailed Could not check support for image volumes")))
+				server.err = errors.New("discovery timed out")
+				_, err = s.reconcile(ctx)
+				g.Expect(err).To(MatchError(ContainSubstring(server.err.Error())))
 			} else {
 				g.Expect(err).NotTo(HaveOccurred())
 			}
+			g.Expect(s.events.Events).NotTo(Receive())
 			g.Expect(s.Jobs.currentOptions().MaxJobs).To(Equal(6))
 			g.Expect(jobImages(ctx, g, tc.namespace)).To(BeEmpty())
 			s.Discovery = testDiscovery
 			g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
 			g.Expect(jobImages(ctx, g, tc.namespace)).To(ConsistOf(image.reference))
+			if state == "unknown" {
+				g.Expect(s.events.Events).To(Receive(Equal("Normal ReconciliationSucceeded Configuration applied")))
+			}
+			g.Expect(s.events.Events).NotTo(Receive())
 		})
 	}
 }
@@ -231,6 +240,7 @@ func TestScannerConfigReconciler_StartupAndRequests(t *testing.T) {
 	g.Expect(jobImages(ctx, g, scan.namespace)).To(BeEmpty())
 	g.Expect(puts).NotTo(Receive())
 	g.Expect(sc.Status(ctx)).To(HaveField("Configured", false))
+	g.Expect(log.String()).NotTo(ContainSubstring("ScannerConfig applied"))
 
 	g.Expect(testClient.Create(ctx, s.obj)).To(Succeed())
 	g.Expect(s.reconcile(ctx)).To(Equal(ctrl.Result{RequeueAfter: 10 * time.Minute}))
@@ -248,6 +258,8 @@ func TestScannerConfigReconciler_StartupAndRequests(t *testing.T) {
 	g.Expect(s.Jobs.options).To(Equal(testJobOptions(s.Namespace)))
 	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", 10*time.Minute))
 	g.Expect(puts).NotTo(Receive(), "the previous PUT was accepted after the last poll")
+	g.Expect(strings.Count(log.String(), "ScannerConfig applied")).To(Equal(1))
+	g.Expect(s.events.Events).NotTo(Receive())
 
 	// A restart before the monitor sees the first PUT still needs an event.
 	g.Expect(s.ScannerMonitor.ConfigChanges()).To(Receive())
@@ -288,6 +300,23 @@ func TestScannerConfigReconciler_StartupAndRequests(t *testing.T) {
 	g.Expect(puts).To(Receive(Equal(want)))
 	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", 10*time.Minute))
 	g.Expect(puts).NotTo(Receive())
+	g.Expect(strings.Count(log.String(), "ScannerConfig applied")).To(Equal(1))
+	g.Expect(strings.Count(log.String(), "Scanner settings sent")).To(Equal(2), "restart and explicit reconcile")
+
+	s.obj.Spec.SBOM = &fluxcdv1.SBOMConfig{Concurrency: new(int32(2))}
+	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
+	log.Reset()
+	patchErr := errors.New("status writer unavailable")
+	s.Client = &failingWriter{Client: testClient, err: patchErr}
+	_, err = s.reconcile(ctx)
+	g.Expect(err).To(MatchError(patchErr))
+	g.Expect(s.Jobs.currentOptions().MaxJobs).To(Equal(2))
+	g.Expect(log.String()).To(ContainSubstring(`"msg":"ScannerConfig applied","generation":2`))
+	s.Client = testClient
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	g.Expect(puts).NotTo(Receive())
+	g.Expect(strings.Count(log.String(), "ScannerConfig applied")).To(Equal(1))
+	g.Expect(log.String()).NotTo(ContainSubstring("Scanner settings sent"))
 }
 
 func TestScannerConfigReconciler_ControllerRestart(t *testing.T) {
@@ -314,13 +343,16 @@ func TestScannerConfigReconciler_ControllerRestart(t *testing.T) {
 	g.Expect(s.obj.Status.Engine).NotTo(BeNil())
 	g.Expect(s.obj.Status.Database).NotTo(BeNil())
 	version := s.obj.ResourceVersion
-	s.ScannerMonitor = NewScannerMonitor(scan.scanner.Client, 0)
+	s = s.restart()
+	var log bytes.Buffer
+	ctx = ctrl.LoggerInto(ctx, zap.New(zap.WriteTo(&log)))
 	g.Expect(s.reconcile(ctx)).To(Equal(ctrl.Result{}))
 	s.refresh(ctx, g)
 	g.Expect(s.obj.ResourceVersion).To(Equal(version))
 	s.ScannerMonitor.Poll(ctx)
 	g.Expect(s.ScannerMonitor.ConfigChanges()).To(Receive())
 	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", 10*time.Minute))
+	g.Expect(log.String()).NotTo(ContainSubstring("ScannerConfig applied"))
 }
 
 func TestScannerConfigReconciler_InvalidAndRestart(t *testing.T) {
@@ -357,12 +389,24 @@ func TestScannerConfigReconciler_InvalidAndRestart(t *testing.T) {
 	expectInvalid()
 	g.Expect(s.Jobs.clusterSupport().supported()).To(BeFalse())
 	g.Expect(s.events.Events).To(Receive(HavePrefix("Warning InvalidSpec ")))
+	g.Expect(log.String()).To(ContainSubstring(conditions.GetMessage(s.obj, meta.StalledCondition)))
 	server.version = "v1.35"
 	expectInvalid()
 	g.Expect(s.Jobs.clusterSupport().supported()).To(BeTrue())
+	s.ScannerMonitor.Scanner = unreachableScanner(g)
+	s.ScannerMonitor.Poll(ctx)
+	_, err := s.reconcile(ctx)
+	g.Expect(err).To(MatchError("the scanner does not answer"))
+	g.Expect(s.events.Events).NotTo(Receive())
 	tc.scanner.Restart()
+	s.ScannerMonitor.Scanner = tc.scanner.Client
 	s.ScannerMonitor.Poll(ctx)
 	expectInvalid()
+	g.Expect(s.events.Events).NotTo(Receive())
+	g.Expect(strings.Count(log.String(), "ScannerConfig refused")).To(Equal(1))
+	g.Expect(log.String()).To(ContainSubstring(`"msg":"ScannerConfig refused","generation":2`))
+	g.Expect(log.String()).To(ContainSubstring(`"msg":"Scanner settings sent","restored":true,"generation":1`))
+	g.Expect(strings.Count(log.String(), "ScannerConfig applied")).To(Equal(1))
 
 	s.obj.Spec.Database = nil
 	s.obj.Spec.Scan.Concurrency = new(int32(3))
@@ -372,6 +416,7 @@ func TestScannerConfigReconciler_InvalidAndRestart(t *testing.T) {
 	expectInvalid()
 	g.Expect(conditions.GetMessage(s.obj, meta.ReadyCondition)).To(Equal("the scanner refused the configuration"))
 	g.Expect(s.events.Events).To(Receive(Equal("Warning InvalidSpec the scanner refused the configuration")))
+	g.Expect(strings.Count(log.String(), "ScannerConfig refused")).To(Equal(2))
 	tc.scanner.Engine.FailConfigure(nil)
 
 	// The last poll succeeded, but the scanner can disappear before the PUT.
@@ -387,6 +432,10 @@ func TestScannerConfigReconciler_InvalidAndRestart(t *testing.T) {
 	g.Expect(s.obj.Status.LastHandledReconcileAt).To(Equal("accepted"))
 	g.Expect(s.Jobs.currentOptions()).To(Equal(testJobOptions(s.Namespace)))
 	g.Expect(s.last.Digest).To(Equal(accepted))
+	g.Expect(s.events.Events).To(Receive(Equal("Warning ReconciliationFailed could not send settings to the scanner (/v1/config)")))
+	_, err = s.reconcile(ctx)
+	g.Expect(err).To(MatchError("could not send settings to the scanner (/v1/config)"))
+	g.Expect(s.events.Events).NotTo(Receive())
 	s.ScannerMonitor.Scanner = tc.scanner.Client
 
 	g.Expect(testClient.Delete(ctx, s.obj)).To(Succeed())
@@ -438,9 +487,11 @@ func TestScannerConfigReconciler_DatabaseSecrets(t *testing.T) {
 	}
 	g.Expect(apierrors.IsNotFound(expectRetry())).To(BeTrue())
 	g.Expect(conditions.GetMessage(s.obj, meta.ReadyCondition)).To(ContainSubstring(`secrets "mirror" not found`))
+	g.Expect(s.events.Events).To(Receive(Equal(`Warning ReconciliationFailed cannot read database Secret "mirror": not found`)))
 	cert := &corev1.Secret{Name: "mirror", Namespace: s.Namespace, Data: map[string][]byte{"ca.crt": []byte(sensitive)}}
 	g.Expect(testClient.Create(ctx, cert)).To(Succeed())
 	_ = expectRetry()
+	g.Expect(s.events.Events).To(Receive(Equal(`Warning ReconciliationFailed database certificate Secret "mirror" has invalid certificate data`)))
 	issuer := httptest.NewTLSServer(http.NotFoundHandler())
 	t.Cleanup(issuer.Close)
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuer.Certificate().Raw})
@@ -455,6 +506,8 @@ func TestScannerConfigReconciler_DatabaseSecrets(t *testing.T) {
 		g.Expect(testClient.Update(ctx, cert)).To(Succeed())
 		g.Expect(expectRetry()).To(MatchError(ContainSubstring("use ca.crt, tls.crt and tls.key")))
 	}
+	g.Expect(s.events.Events).To(Receive(Equal(`Warning ReconciliationFailed database certificate Secret "mirror" contains legacy keys; use ca.crt, tls.crt and tls.key`)))
+	g.Expect(s.events.Events).NotTo(Receive())
 	cert.Data = map[string][]byte{"ca.crt": ca, "tls.crt": ca, "tls.key": key}
 	g.Expect(testClient.Update(ctx, cert)).To(Succeed())
 	proxy := &corev1.Secret{Name: "proxy", Namespace: s.Namespace, Data: map[string][]byte{
@@ -462,11 +515,14 @@ func TestScannerConfigReconciler_DatabaseSecrets(t *testing.T) {
 	}}
 	g.Expect(testClient.Create(ctx, proxy)).To(Succeed())
 	_ = expectRetry()
+	g.Expect(s.events.Events).To(Receive(Equal(`Warning ReconciliationFailed database proxy Secret "proxy" has no usable proxy address`)))
 	proxy.Data["address"] = []byte("http://proxy.example:3128")
 	proxy.Data["noProxy"] = []byte("https://" + sensitive)
 	g.Expect(testClient.Update(ctx, proxy)).To(Succeed())
 	_ = expectRetry()
 	g.Expect(tc.scanner.Client.Status(ctx)).To(HaveField("Configured", false))
+	g.Expect(s.events.Events).To(Receive(Equal(`Warning ReconciliationFailed database proxy Secret "proxy" has an invalid address or noProxy list`)))
+	g.Expect(s.events.Events).NotTo(Receive())
 
 	proxy.Data["noProxy"] = []byte(".svc")
 	g.Expect(testClient.Update(ctx, proxy)).To(Succeed())
@@ -474,6 +530,7 @@ func TestScannerConfigReconciler_DatabaseSecrets(t *testing.T) {
 	s.refresh(ctx, g)
 	g.Expect(conditions.IsReady(s.obj)).To(BeTrue())
 	g.Expect(s.obj.Status.LastHandledReconcileAt).To(Equal("check-mirror"))
+	g.Expect(s.events.Events).To(Receive(Equal("Normal ReconciliationSucceeded Configuration applied")))
 	material := tc.scanner.Engine.Config()
 	g.Expect(material.TLS).To(Equal(&scanner.TLSConfig{CA: string(ca), Cert: string(ca), Key: string(key)}))
 	g.Expect(material.Proxy).To(Equal(&scanner.ProxyConfig{
@@ -487,6 +544,7 @@ func TestScannerConfigReconciler_DatabaseSecrets(t *testing.T) {
 	g.Expect(s.last.Digest).NotTo(Equal(digest))
 	g.Expect(tc.scanner.Engine.Config().Proxy.Password).To(Equal(sensitive + "-rotated"))
 	g.Expect(tc.scanner.Client.Status(ctx)).To(HaveField("ConfigDigest", s.last.Digest))
+	g.Expect(s.events.Events).NotTo(Receive())
 
 	tc.scanner.Engine.FakeDatabase().FailLatest(errors.New("proxy.example: 407 refused " + tc.scanner.Engine.Config().Proxy.Password))
 	g.Expect(tc.scanner.Server().UpdateDatabases(ctx)).NotTo(Succeed())
@@ -495,6 +553,7 @@ func TestScannerConfigReconciler_DatabaseSecrets(t *testing.T) {
 	s.refresh(ctx, g)
 	g.Expect(conditions.GetMessage(s.obj, fluxcdv1.DatabaseFetchFailedCondition)).To(ContainSubstring("proxy.example: 407 refused"))
 	g.Expect(conditions.GetMessage(s.obj, fluxcdv1.DatabaseFetchFailedCondition)).NotTo(ContainSubstring(sensitive))
+	g.Expect(s.events.Events).To(Receive(Equal("Warning DownloadFailed " + conditions.GetMessage(s.obj, fluxcdv1.DatabaseFetchFailedCondition))))
 	tc.scanner.Engine.FakeDatabase().FailLatest(nil)
 
 	s.obj.Annotations[meta.ReconcileRequestAnnotation] = "retry-mirror"
@@ -504,7 +563,131 @@ func TestScannerConfigReconciler_DatabaseSecrets(t *testing.T) {
 	s.ScannerMonitor.Poll(ctx)
 	_ = expectRetry()
 	g.Expect(tc.scanner.Client.Status(ctx)).To(HaveField("ConfigDigest", s.last.Digest))
+	g.Expect(s.events.Events).To(Receive(Equal(`Warning ReconciliationFailed cannot read database Secret "proxy": not found`)))
+	g.Expect(s.events.Events).NotTo(Receive(), "an unconfigured scanner cannot confirm download recovery")
+	tc.scanner.Update()
+	s.ScannerMonitor.Poll(ctx)
+	_ = expectRetry()
+	g.Expect(s.events.Events).To(Receive(Equal("Normal Succeeded The scanner no longer reports a database download error")))
+	g.Expect(s.events.Events).NotTo(Receive())
 	g.Expect(log.String()).NotTo(ContainSubstring(sensitive))
+}
+
+func TestScannerConfigReconciler_MissingSecretAfterOutage(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	tc := newTestController(t, fake.WithoutConfig())
+	s := newConfigTest(tc)
+	s.obj.Spec.Database = &fluxcdv1.DatabaseConfig{ProxySecretRef: &meta.LocalObjectReference{Name: "NOT-DNS"}}
+	g.Expect(testClient.Create(ctx, s.obj)).To(Succeed())
+	outage := func() {
+		t.Helper()
+		s.ScannerMonitor.Scanner = unreachableScanner(g)
+		s.ScannerMonitor.Poll(ctx)
+		_, err := s.reconcile(ctx)
+		g.Expect(err).To(MatchError("the scanner does not answer"))
+		g.Expect(s.events.Events).NotTo(Receive())
+		s.ScannerMonitor.Scanner = tc.scanner.Client
+		s.ScannerMonitor.Poll(ctx)
+	}
+	expectMissing := func(name string) {
+		t.Helper()
+		_, err := s.reconcile(ctx)
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		g.Expect(s.events.Events).To(Receive(Equal(fmt.Sprintf("Warning ReconciliationFailed cannot read database Secret %q: not found", name))))
+		s.refresh(ctx, g)
+	}
+	outage()
+	expectMissing("NOT-DNS")
+	s.obj.Spec.Database.ProxySecretRef.Name = "two"
+	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
+	expectMissing("two")
+
+	s = s.restart()
+	outage()
+	expectMissing("two")
+	_, err := s.reconcile(ctx)
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	g.Expect(s.events.Events).NotTo(Receive())
+
+	s = s.restart()
+	proxy := &corev1.Secret{Name: "two", Namespace: s.Namespace, Data: map[string][]byte{"address": []byte("http://proxy.example:3128")}}
+	g.Expect(testClient.Create(ctx, proxy)).To(Succeed())
+	outage()
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	g.Expect(s.events.Events).To(Receive(Equal("Normal ReconciliationSucceeded Configuration applied")))
+	outage()
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	g.Expect(s.events.Events).NotTo(Receive())
+}
+
+func TestScannerConfigReconciler_PreviouslyRefusedGeneration(t *testing.T) {
+	g := NewWithT(t)
+	var log bytes.Buffer
+	ctx := ctrl.LoggerInto(t.Context(), zap.New(zap.WriteTo(&log)))
+	tc := newTestController(t)
+	s := newConfigTest(tc)
+	s.obj.Spec.Database = &fluxcdv1.DatabaseConfig{Grype: &fluxcdv1.GrypeDatabaseConfig{}}
+	g.Expect(testClient.Create(ctx, s.obj)).To(Succeed())
+	const msg = "spec.database.grype requires the Grype engine"
+	conditions.MarkFalse(s.obj, meta.ReadyCondition, fluxcdv1.InvalidSpecReason, msg)
+	conditions.MarkStalled(s.obj, fluxcdv1.InvalidSpecReason, msg)
+	g.Expect(testClient.Status().Update(ctx, s.obj)).To(Succeed())
+
+	s = s.restart()
+	s.ScannerMonitor.Scanner = unreachableScanner(g)
+	s.ScannerMonitor.Poll(ctx)
+	_, err := s.reconcile(ctx)
+	g.Expect(err).To(MatchError("the scanner does not answer"))
+	g.Expect(s.events.Events).NotTo(Receive())
+	s.ScannerMonitor.Scanner = tc.scanner.Client
+	s.ScannerMonitor.Poll(ctx)
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	s.refresh(ctx, g)
+	g.Expect(conditions.GetReason(s.obj, meta.ReadyCondition)).To(Equal(fluxcdv1.InvalidSpecReason))
+	g.Expect(s.events.Events).NotTo(Receive())
+	g.Expect(log.String()).NotTo(ContainSubstring("ScannerConfig refused"))
+
+	s.obj.Spec.Database = nil
+	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	g.Expect(s.events.Events).To(Receive(Equal("Normal ReconciliationSucceeded Configuration applied")))
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	g.Expect(s.events.Events).NotTo(Receive())
+}
+
+func TestScannerConfigReconciler_PreviouslyReportedDatabaseFailure(t *testing.T) {
+	ctx, g := t.Context(), NewWithT(t)
+	tc := newTestController(t)
+	s := newConfigTest(tc)
+	g.Expect(testClient.Create(ctx, s.obj)).To(Succeed())
+	tc.scanner.Engine.FakeDatabase().FailLatest(errors.New("mirror unavailable"))
+	g.Expect(tc.scanner.Server().UpdateDatabases(ctx)).NotTo(Succeed())
+	s.ScannerMonitor.Poll(ctx)
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	s.refresh(ctx, g)
+	g.Expect(conditions.Has(s.obj, fluxcdv1.DatabaseFetchFailedCondition)).To(BeTrue())
+	g.Expect(s.events.Events).To(Receive(HavePrefix("Warning DownloadFailed ")))
+
+	s = s.restart()
+	s.ScannerMonitor.Scanner = unreachableScanner(g)
+	s.ScannerMonitor.Poll(ctx)
+	_, err := s.reconcile(ctx)
+	g.Expect(err).To(MatchError("the scanner does not answer"))
+	g.Expect(s.events.Events).NotTo(Receive())
+	s.ScannerMonitor.Scanner = tc.scanner.Client
+	s.ScannerMonitor.Poll(ctx)
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	s.refresh(ctx, g)
+	g.Expect(conditions.Has(s.obj, fluxcdv1.DatabaseFetchFailedCondition)).To(BeTrue())
+	g.Expect(s.events.Events).NotTo(Receive())
+
+	tc.scanner.Engine.FakeDatabase().FailLatest(nil)
+	tc.scanner.Update()
+	s.ScannerMonitor.Poll(ctx)
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	g.Expect(s.events.Events).To(Receive(Equal("Normal Succeeded The scanner no longer reports a database download error")))
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	g.Expect(s.events.Events).NotTo(Receive())
 }
 
 func TestScannerConfigReconciler_LiveJobs(t *testing.T) {
@@ -580,11 +763,15 @@ func TestScannerConfigReconciler_LiveJobs(t *testing.T) {
 	g.Expect(conditions.IsFalse(s.obj, meta.ReadyCondition)).To(BeTrue())
 	g.Expect(conditions.GetReason(s.obj, meta.ReadyCondition)).To(Equal(fluxcdv1.InvalidSpecReason))
 	g.Expect(request(ctx, g, s.Jobs, images[2]).RetryAfter).To(Equal(time.Hour))
+	g.Expect(s.events.Events).To(Receive(HavePrefix("Warning InvalidSpec ")))
 
 	s.obj.Spec.SBOM.Job.Tolerations[0].Value = ""
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
 	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
 	g.Expect(request(ctx, g, s.Jobs, images[2]).RetryAfter).To(Equal(minRetryDelay))
+	g.Expect(s.events.Events).To(Receive(Equal("Normal ReconciliationSucceeded Configuration applied")))
+	g.Expect(s.reconcile(ctx)).To(HaveField("RequeueAfter", scannerConfigInterval))
+	g.Expect(s.events.Events).NotTo(Receive())
 }
 
 func TestScannerConfigReconciler_ScannerConditions(t *testing.T) {
@@ -607,6 +794,7 @@ func TestScannerConfigReconciler_ScannerConditions(t *testing.T) {
 	}
 	check("DatabaseMissing", true)
 	g.Expect(conditions.GetMessage(s.obj, fluxcdv1.DatabaseReadyCondition)).To(ContainSubstring("vulnerability database"))
+	g.Expect(s.events.Events).NotTo(Receive())
 	built := tc.scanner.Clock.Now()
 	g.Expect(tc.scanner.Engine.PublishDatabase("db-1", built)).To(Succeed())
 	tc.scanner.Engine.FakeJavaIndex().FailLatest(errors.New(strings.Repeat("分", 300)))
@@ -618,29 +806,69 @@ func TestScannerConfigReconciler_ScannerConditions(t *testing.T) {
 	g.Expect(len(msg)).To(BeNumerically("<=", 256))
 	g.Expect(utf8.ValidString(msg)).To(BeTrue())
 	g.Expect(conditions.GetReason(s.obj, fluxcdv1.DatabaseFetchFailedCondition)).To(Equal("DownloadFailed"))
+	g.Expect(s.events.Events).To(Receive(Equal("Warning DownloadFailed " + msg)))
+	tc.scanner.Engine.FakeJavaIndex().FailLatest(errors.New("connection closed with 100 bytes left"))
+	g.Expect(tc.scanner.Server().UpdateDatabases(ctx)).NotTo(Succeed())
+	check("DatabaseMissing", true)
+	g.Expect(conditions.GetMessage(s.obj, fluxcdv1.DatabaseFetchFailedCondition)).To(ContainSubstring("100 bytes left"))
+	g.Expect(s.events.Events).NotTo(Receive())
 	tc.scanner.Engine.FakeJavaIndex().FailLatest(nil)
 	g.Expect(tc.scanner.Engine.PublishJavaIndex("java-1", built, nil)).To(Succeed())
 	tc.scanner.Update()
 	check("Succeeded", true)
 	g.Expect(conditions.Has(s.obj, fluxcdv1.DatabaseFetchFailedCondition)).To(BeFalse())
+	g.Expect(s.events.Events).To(Receive(Equal("Normal Succeeded The scanner no longer reports a database download error")))
 
 	tc.scanner.Engine.FakeDatabase().FailLatest(errors.New("mirror unavailable"))
 	g.Expect(tc.scanner.Server().UpdateDatabases(ctx)).NotTo(Succeed())
 	available.Store(0)
+	s.ScannerMonitor.Poll(ctx)
+	patchErr := errors.New("status writer unavailable")
+	s.Client = &failingWriter{Client: testClient, err: patchErr}
+	_, err := s.reconcile(ctx)
+	g.Expect(err).To(MatchError(patchErr))
+	g.Expect(s.events.Events).NotTo(Receive())
+	s.Client = testClient
 	check("Succeeded", true)
 	g.Expect(conditions.GetMessage(s.obj, fluxcdv1.DatabaseFetchFailedCondition)).To(HavePrefix("vulnerability database: "))
 	g.Expect(conditions.GetReason(s.obj, fluxcdv1.DiskPressureCondition)).To(Equal("VolumeFull"))
+	g.Expect(s.events.Events).To(Receive(Equal("Warning DownloadFailed " + conditions.GetMessage(s.obj, fluxcdv1.DatabaseFetchFailedCondition))))
+	g.Expect(s.events.Events).To(Receive(Equal("Warning VolumeFull The scanner volume is full")))
 	tc.scanner.Clock.Advance(fluxcdv1.DefaultDatabaseMaxAge + time.Minute)
 	check("DatabaseTooOld", true)
 	g.Expect(conditions.GetMessage(s.obj, fluxcdv1.DatabaseReadyCondition)).To(ContainSubstring(built.UTC().Format(time.RFC3339)))
+	g.Expect(s.events.Events).NotTo(Receive())
+	outage := func() {
+		t.Helper()
+		s.ScannerMonitor.Scanner = unreachableScanner(g)
+		check(fluxcdv1.ScannerNotReadyReason, false)
+		g.Expect(conditions.IsUnknown(s.obj, fluxcdv1.DatabaseReadyCondition)).To(BeTrue())
+		g.Expect(conditions.Has(s.obj, fluxcdv1.DatabaseFetchFailedCondition)).To(BeFalse())
+		g.Expect(conditions.Has(s.obj, fluxcdv1.DiskPressureCondition)).To(BeFalse())
+		g.Expect(conditions.GetReason(s.obj, meta.ReconcilingCondition)).To(Equal(meta.ProgressingWithRetryReason))
+		g.Expect(s.events.Events).NotTo(Receive())
+		s.ScannerMonitor.Scanner = tc.scanner.Client
+	}
+	outage()
+	s = s.restart()
+	check("DatabaseTooOld", true)
+	g.Expect(conditions.Has(s.obj, fluxcdv1.DatabaseFetchFailedCondition)).To(BeTrue())
+	g.Expect(conditions.Has(s.obj, fluxcdv1.DiskPressureCondition)).To(BeTrue())
+	g.Expect(s.events.Events).To(Receive(HavePrefix("Warning DownloadFailed ")))
+	g.Expect(s.events.Events).To(Receive(Equal("Warning VolumeFull The scanner volume is full")))
+	g.Expect(s.events.Events).NotTo(Receive())
+	s = s.restart()
+	outage()
+	tc.scanner.Engine.FakeDatabase().FailLatest(nil)
+	tc.scanner.Update()
 	available.Store(20 << 30)
 	check("DatabaseTooOld", true)
-	g.Expect(conditions.Has(s.obj, fluxcdv1.DiskPressureCondition)).To(BeFalse())
-	s.ScannerMonitor.Scanner = unreachableScanner(g)
-	check(fluxcdv1.ScannerNotReadyReason, false)
-	g.Expect(conditions.IsUnknown(s.obj, fluxcdv1.DatabaseReadyCondition)).To(BeTrue())
 	g.Expect(conditions.Has(s.obj, fluxcdv1.DatabaseFetchFailedCondition)).To(BeFalse())
-	g.Expect(conditions.GetReason(s.obj, meta.ReconcilingCondition)).To(Equal(meta.ProgressingWithRetryReason))
+	g.Expect(conditions.Has(s.obj, fluxcdv1.DiskPressureCondition)).To(BeFalse())
+	g.Expect(s.events.Events).To(Receive(Equal("Normal Succeeded The scanner no longer reports a database download error")))
+	g.Expect(s.events.Events).To(Receive(Equal("Normal Succeeded The scanner volume is no longer full")))
+	check("DatabaseTooOld", true)
+	g.Expect(s.events.Events).NotTo(Receive())
 }
 
 const (
@@ -1162,7 +1390,7 @@ func TestScannerConfigReconciler_VEXClusterCheckFailure(t *testing.T) {
 	s.obj.Spec.Database = &fluxcdv1.DatabaseConfig{CertSecretRef: &meta.LocalObjectReference{Name: "missing-ca"}}
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
 	result, err = s.reconcile(ctx)
-	g.Expect(err).To(MatchError(`cannot read database Secret "missing-ca": secrets "missing-ca" not found`))
+	g.Expect(err).To(MatchError(`cannot read database Secret "missing-ca": not found`))
 	g.Expect(result.IsZero()).To(BeTrue())
 
 	s.Discovery = testDiscovery

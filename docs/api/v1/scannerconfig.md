@@ -305,6 +305,36 @@ the counts, such as `Applied 7 documents, 31 statements; skipped 1 document,
 2 statements, 1 product`. A `VEXSkipped` warning event names the first five
 skips and the log of the controller the first 100.
 
+## ScannerConfig Events
+
+The controller emits the following Kubernetes events for the ScannerConfig.
+An event is sent when the state changes, not at every retry:
+
+- `Warning` `InvalidSpec`: The controller refuses the spec. The message says
+  which setting it cannot apply. Sent once for a generation.
+- `Warning` `ReconciliationFailed`: The settings cannot be applied, or support
+  for image volumes cannot be checked, and the controller retries. The message
+  says why, such as which database Secret it cannot read. Sent again when the
+  cause changes.
+- `Normal` `ReconciliationSucceeded`: `Ready` is `True` again after one of the
+  two warnings above.
+- `Warning` `DownloadFailed`: A database check or download failed. The message
+  names the database and gives the error.
+- `Normal` `Succeeded`: The download error is gone. The database can still be
+  too old to scan with, which `DatabaseReady` says.
+- `Warning` `VolumeFull`: The scanner refuses SBOMs because its volume is low
+  on space.
+- `Normal` `Succeeded`: The volume has room again.
+- `Warning` `ArtifactFailed`: The VEX source cannot be applied. Sent again when
+  the message changes.
+- `Warning` `VEXSkipped`: A VEX artifact was applied and part of it was
+  skipped. The message has the counts and the first five skips.
+- `Normal` `ReconciliationSucceeded`: A VEX artifact was applied with nothing
+  skipped. The message names the source and the revision.
+
+A scanner that does not answer sends no event here. The VulnerabilityScans
+report it with `ScannerNotReady` after 150 seconds.
+
 ## Examples
 
 ### Grype with a database mirror

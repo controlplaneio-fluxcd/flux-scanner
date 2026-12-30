@@ -10,7 +10,6 @@ import (
 
 	"github.com/fluxcd/pkg/apis/meta"
 	"github.com/fluxcd/pkg/runtime/conditions"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/discovery"
@@ -38,8 +37,15 @@ type ScannerConfigReconciler struct {
 	downloadTimeout time.Duration
 	sourceLimiter   workqueue.TypedRateLimiter[reconcile.Request]
 
-	// Only the singleton's reconciliation accesses the last accepted settings.
-	last *scanner.Config
+	// Only the singleton's reconciliation accesses the accepted settings and report.
+	last   *appliedConfig
+	report configReport
+}
+
+// appliedConfig identifies the settings in use even before their status patch succeeds.
+type appliedConfig struct {
+	scanner.Config
+	generation int64
 }
 
 // +kubebuilder:rbac:groups=fluxcd.controlplane.io,namespace=flux-system,resources=scannerconfigs,verbs=get;list;watch
@@ -56,6 +62,9 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	err := r.Get(ctx, req.NamespacedName, obj)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, err
+	}
+	if err == nil && r.report.uid != obj.UID {
+		r.report = reportFromStatus(obj)
 	}
 	status, digest, polled := r.ScannerMonitor.configStatus()
 	if !polled {
@@ -93,9 +102,8 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	setScannerStatus(obj, status)
 	switch {
 	case err == nil && cluster == nil:
-		const msg = "Could not check support for image volumes"
-		conditions.MarkFalse(obj, meta.ReadyCondition, meta.ReconciliationFailedReason, msg)
-		conditions.MarkReconciling(obj, meta.ProgressingWithRetryReason, msg)
+		conditions.MarkFalse(obj, meta.ReadyCondition, meta.ReconciliationFailedReason, clusterCheckFailure)
+		conditions.MarkReconciling(obj, meta.ProgressingWithRetryReason, clusterCheckFailure)
 	case err == nil && !cluster.supported():
 		conditions.MarkFalse(obj, meta.ReadyCondition, fluxcdv1.ClusterNotSupportedReason, "%s", cluster.problem)
 		conditions.MarkStalled(obj, fluxcdv1.ClusterNotSupportedReason, "%s", cluster.problem)
@@ -107,12 +115,13 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		msg := errors.Unwrap(err).Error()
 		conditions.MarkFalse(obj, meta.ReadyCondition, fluxcdv1.InvalidSpecReason, "%s", msg)
 		conditions.MarkStalled(obj, fluxcdv1.InvalidSpecReason, "%s", msg)
-		if !equality.Semantic.DeepEqual(conditions.Get(before, meta.StalledCondition), conditions.Get(obj, meta.StalledCondition)) {
-			r.Event(obj, corev1.EventTypeWarning, fluxcdv1.InvalidSpecReason, msg)
-		}
 	default:
-		conditions.MarkFalse(obj, meta.ReadyCondition, meta.ReconciliationFailedReason, "%s", err)
-		conditions.MarkReconciling(obj, meta.ProgressingWithRetryReason, "%s", err)
+		detail := err
+		if failure, ok := errors.AsType[*settingsError](err); ok {
+			detail = failure.detail
+		}
+		conditions.MarkFalse(obj, meta.ReadyCondition, meta.ReconciliationFailedReason, "%s", detail)
+		conditions.MarkReconciling(obj, meta.ProgressingWithRetryReason, "%s", detail)
 	}
 	var restoreErr error
 	if err != nil && status != nil {
@@ -132,6 +141,7 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
 	}
+	r.configEvents(ctx, obj, status, err)
 	switch {
 	case restoreErr != nil:
 		return ctrl.Result{}, restoreErr
@@ -146,7 +156,7 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 // apply resolves the spec and publishes the Job settings only after the scanner accepts its own.
 func (r *ScannerConfigReconciler) apply(ctx context.Context, obj *fluxcdv1.ScannerConfig, status *scanner.Status, digest string) error {
 	if status == nil {
-		return errors.New("the scanner does not answer")
+		return errors.New(scannerDoesNotAnswer)
 	}
 	config, err := r.scannerConfig(ctx, obj, status.Engine)
 	if err != nil {
@@ -165,26 +175,37 @@ func (r *ScannerConfigReconciler) apply(ctx context.Context, obj *fluxcdv1.Scann
 	if requested {
 		config.RequestedAt = requestedAt
 	}
+	alreadyApplied := r.report.appliedGeneration == obj.Generation
 	if digest != config.Digest || (requested && requestedAt != obj.Status.LastHandledReconcileAt) {
 		if err := r.ScannerMonitor.putConfig(ctx, config); err != nil {
 			if scannerclient.Reason(err) == scanner.ReasonInvalidConfig {
 				return reconcile.TerminalError(errors.New("the scanner refused the configuration"))
 			}
-			return err
+			return &settingsError{detail: err, message: sendSettingsFailure}
+		}
+		if alreadyApplied {
+			ctrl.LoggerFrom(ctx).Info("Scanner settings sent")
 		}
 	}
-	r.last = &config
+	r.last = &appliedConfig{Config: config, generation: obj.Generation}
 	if requested {
 		obj.SetLastHandledReconcileAt(requestedAt)
 	}
 	r.Jobs.setJobSettings(opts.sbomJobSettings)
+	r.report.appliedGeneration = obj.Generation
+	if !alreadyApplied {
+		ctrl.LoggerFrom(ctx).Info("ScannerConfig applied", "generation", obj.Generation)
+	}
 	return nil
 }
 
 // restore reapplies the last accepted settings after a scanner restart or digest change.
 func (r *ScannerConfigReconciler) restore(ctx context.Context, digest string) error {
 	if r.last != nil && r.last.Digest != digest {
-		return r.ScannerMonitor.putConfig(ctx, *r.last)
+		if err := r.ScannerMonitor.putConfig(ctx, r.last.Config); err != nil {
+			return &settingsError{detail: err, message: "could not restore the last accepted scanner settings (/v1/config)"}
+		}
+		ctrl.LoggerFrom(ctx).Info("Scanner settings sent", "restored", true, "generation", r.last.generation)
 	}
 	return nil
 }
