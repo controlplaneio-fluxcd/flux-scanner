@@ -63,8 +63,14 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if err != nil && !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, err
 	}
-	if err == nil && r.report.uid != obj.UID {
-		r.report = reportFromStatus(obj)
+	absent := apierrors.IsNotFound(err) || !obj.DeletionTimestamp.IsZero()
+	if absent {
+		configInfo.series.Delete(req.NamespacedName)
+	} else {
+		recordConfigMetrics(obj)
+		if r.report.uid != obj.UID {
+			r.report = reportFromStatus(obj)
+		}
 	}
 	status, digest, polled := r.ScannerMonitor.configStatus()
 	if !polled {
@@ -72,7 +78,7 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, nil
 	}
 	result := ctrl.Result{RequeueAfter: scannerConfigInterval}
-	if apierrors.IsNotFound(err) || !obj.DeletionTimestamp.IsZero() {
+	if absent {
 		if r.last == nil {
 			ctrl.LoggerFrom(ctx).Info("Waiting for ScannerConfig; scanning cannot start without settings")
 		} else {
@@ -138,9 +144,13 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if !equality.Semantic.DeepEqual(before.Status, obj.Status) {
 		patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 		if err := r.Status().Patch(ctx, obj, patch, client.FieldOwner(fluxcdv1.ScannerConfigName)); err != nil {
+			if apierrors.IsNotFound(err) {
+				configInfo.series.Delete(req.NamespacedName)
+			}
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
 	}
+	recordConfigMetrics(obj)
 	r.configEvents(ctx, obj, status, err)
 	switch {
 	case restoreErr != nil:

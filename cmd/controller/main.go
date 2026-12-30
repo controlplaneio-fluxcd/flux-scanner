@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcfg "sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
@@ -239,6 +240,7 @@ func main() {
 	// The upload endpoint tells the SBOM Jobs which of them uploaded.
 	jobs := controller.NewSBOMJobs(mgr.GetClient(), mgr.GetAPIReader(),
 		scannerClient, scannerMonitor, jobOptions)
+	controller.MustRegisterMetrics(metrics.Registry, jobs)
 
 	discoveryClient, err := discovery.NewDiscoveryClientForConfigAndClient(mgr.GetConfig(), mgr.GetHTTPClient())
 	if err != nil {
