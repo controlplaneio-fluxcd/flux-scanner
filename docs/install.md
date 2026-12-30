@@ -267,13 +267,14 @@ constraint that allows UID 0 and the `DAC_OVERRIDE` capability.
 ### Private registries
 
 The kubelet uses the node's registry mirrors, certificates and credentials
-when it provides the image volume.
+when it provides the image volume. What a scan needs depends on how the
+workload image is pulled:
 
-| How the workload image is pulled | What the scan needs |
-|---|---|
-| Public image, without credentials | Nothing |
-| With the node's credentials, from the runtime's registry settings or a cloud kubelet credential provider | Nothing |
-| With a pull secret in the workload's namespace | A pull secret with valid credentials for that registry on the `flux-scanner-sbom` service account |
+- A public image, without credentials: nothing.
+- With the node's credentials, from the runtime's registry settings or a cloud
+  kubelet credential provider: nothing.
+- With a pull secret in the workload's namespace: a pull secret with valid
+  credentials for that registry on the `flux-scanner-sbom` service account.
 
 For an image pulled with a workload secret, Kubernetes checks credentials even
 when the image is cached. Without valid credentials the kubelet cannot mount

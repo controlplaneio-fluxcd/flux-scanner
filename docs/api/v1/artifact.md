@@ -114,12 +114,13 @@ images/ghcr.io/nubis-weather/satellite/3f5631fcc9d9-linux-arm64.csv
 images/ghcr.io/nubis-weather/station/88a0bd7f3e80-linux-arm64.csv
 ```
 
-| File | Holds |
-|---|---|
-| [`scan.csv`](#scancsv) | One line that says how the results were made |
-| [`index.csv`](#indexcsv) | One line per image that the selected pods run, scanned or not |
-| [`images/**/*.csv`](#image-files) | One file per image with results, including unsupported images, with one line per finding |
-| [`suppressed.csv`](#suppressedcsv) | One line per finding that a VEX statement took out. Present only when a statement matched |
+- [`scan.csv`](#scancsv): One line that says how the results were made.
+- [`index.csv`](#indexcsv): One line per image that the selected pods run,
+  scanned or not.
+- [`images/**/*.csv`](#image-files): One file per image with results, including
+  unsupported images, with one line per finding.
+- [`suppressed.csv`](#suppressedcsv): One line per finding that a VEX statement
+  took out. Present only when a statement matched.
 
 Rules common to all the files:
 
@@ -141,13 +142,12 @@ Rules common to all the files:
 
 ### scan.csv
 
-The file has one line that says how the results were made.
+The file has one line that says how the results were made. Its columns, in
+order:
 
-| Column | Content |
-|---|---|
-| `scanner` | The scanner engine: `grype` or `trivy` |
-| `version` | The version of that engine |
-| `severities` | The severities selected by `.spec.severities`, separated by `;` |
+- `scanner`: The scanner engine: `grype` or `trivy`.
+- `version`: The version of that engine.
+- `severities`: The severities selected by `.spec.severities`, separated by `;`.
 
 ```csv
 scanner,version,severities
@@ -174,19 +174,23 @@ operating system and then by architecture.
 An image is one line however the pods spell it. The `image` column holds its
 [name](#image-names), which is `<registry>/<repository>@<digest>`.
 
-| Column | Content |
-|---|---|
-| `file` | Path of the image's file in the archive |
-| `image` | The [name](#image-names) of the image: registry, repository and digest |
-| `platform` | Operating system and architecture, such as `linux/arm64`; empty when not known |
-| `workloads` | The [workloads](#workloads) that run the image, separated by `;` |
-| `critical`, `high`, `medium`, `low`, `unknown` | Findings by severity |
-| `fixed` | Findings with a fixed version, which are the lines with a `fix` column that is not empty |
-| `kev` | Findings in the known-exploited list; empty with Trivy |
-| `total` | All findings of the image, without the suppressed ones |
-| `suppressed` | Findings taken out by VEX statements |
-| `unsupported_os` | Distribution whose OS packages the scanner could not match, such as `gentoo 2.14`; otherwise empty |
-| `error` | Why the image could not be scanned; empty for a scanned image |
+The columns of the index, in order:
+
+- `file`: Path of the image's file in the archive.
+- `image`: The [name](#image-names) of the image: registry, repository and
+  digest.
+- `platform`: Operating system and architecture, such as `linux/arm64`; empty
+  when not known.
+- `workloads`: The [workloads](#workloads) that run the image, separated by `;`.
+- `critical`, `high`, `medium`, `low`, `unknown`: Findings by severity.
+- `fixed`: Findings with a fixed version, which are the lines with a `fix`
+  column that is not empty.
+- `kev`: Findings in the known-exploited list; empty with Trivy.
+- `total`: All findings of the image, without the suppressed ones.
+- `suppressed`: Findings taken out by VEX statements.
+- `unsupported_os`: Distribution whose OS packages the scanner could not match,
+  such as `gentoo 2.14`; otherwise empty.
+- `error`: Why the image could not be scanned; empty for a scanned image.
 
 ```csv
 file,image,platform,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,unsupported_os,error
@@ -228,14 +232,19 @@ limit`.
 An image whose results cannot be given a [file](#image-files) is written the same
 way, and its findings are in no count. The `error` column says which it is:
 
-| Error | The image |
-|---|---|
-| `image reference is not valid` | Has a reference that is not the [name of an image](#image-names) |
-| `image reference has no digest` | Has a name and no digest |
-| `image digest is not a sha256 or sha512 digest` | Has a digest that is not one of the two, in lower-case hex and in full |
-| `image name cannot be used as a file path` | Has a registry of more than 255 characters, or one that is a registry by an upper-case letter only, as `Team` in `Team/app` |
-| `image platform cannot be used as a file name` | Has an operating system, an architecture or a variant that is not 1 to 32 lower-case letters, digits and `_` |
-| `file name is taken by another image` | Would get the file of an image that comes before it in the index |
+- `image reference is not valid`: the image has a reference that is not the
+  [name of an image](#image-names).
+- `image reference has no digest`: the image has a name and no digest.
+- `image digest is not a sha256 or sha512 digest`: the image has a digest that
+  is not one of the two, in lower-case hex and in full.
+- `image name cannot be used as a file path`: the image has a registry of more
+  than 255 characters, or one that is a registry by an upper-case letter only,
+  as `Team` in `Team/app`.
+- `image platform cannot be used as a file name`: the image has an operating
+  system, an architecture or a variant that is not 1 to 32 lower-case letters,
+  digits and `_`.
+- `file name is taken by another image`: the image would get the file of an
+  image that comes before it in the index.
 
 The `image` column of a line with an error holds the name and the digest of the
 image when the digest is known, as on the other lines. That is the case of an
@@ -263,14 +272,17 @@ The reference of an image comes from a pod. It is read as the container runtime
 reads it, and every spelling of an image gives one name,
 `<registry>/<repository>@<digest>`:
 
-| The pod runs | Name |
-|---|---|
-| `docker.io/valkey/valkey@sha256:1789cb99...` | `docker.io/valkey/valkey@sha256:1789cb99...` |
-| `docker.io/valkey/valkey:9.2.2@sha256:1789cb99...` | `docker.io/valkey/valkey@sha256:1789cb99...` |
-| `busybox:1.37@sha256:88a0bd7f...` | `docker.io/library/busybox@sha256:88a0bd7f...` |
-| `team/app@sha256:5047a864...` | `docker.io/team/app@sha256:5047a864...` |
-| `registry-1.docker.io/team/app@sha256:5047a864...` | `docker.io/team/app@sha256:5047a864...` |
-| `GHCR.io/nubis-weather/nubis@sha256:1679b085...` | `ghcr.io/nubis-weather/nubis@sha256:1679b085...` |
+- `docker.io/valkey/valkey@sha256:1789cb99...` is named
+  `docker.io/valkey/valkey@sha256:1789cb99...`
+- `docker.io/valkey/valkey:9.2.2@sha256:1789cb99...` is named
+  `docker.io/valkey/valkey@sha256:1789cb99...`
+- `busybox:1.37@sha256:88a0bd7f...` is named
+  `docker.io/library/busybox@sha256:88a0bd7f...`
+- `team/app@sha256:5047a864...` is named `docker.io/team/app@sha256:5047a864...`
+- `registry-1.docker.io/team/app@sha256:5047a864...` is named
+  `docker.io/team/app@sha256:5047a864...`
+- `GHCR.io/nubis-weather/nubis@sha256:1679b085...` is named
+  `ghcr.io/nubis-weather/nubis@sha256:1679b085...`
 
 - A tag is ignored. The digest names the image.
 - A reference without a registry is one of Docker Hub, `docker.io`, and an
@@ -325,21 +337,23 @@ and version. With Trivy, which has no risk score, they are ordered by severity f
 - Findings that are equal in all of these are ordered by severity, then by their
   other columns from left to right.
 
-| Column | Content |
-|---|---|
-| `severity` | `critical`, `high`, `medium`, `low` or `unknown` |
-| `state` | `fixed`, `not-fixed`, `wont-fix` or `unknown` |
-| `id` | The ID the database gives the finding: a CVE, or an ID such as `GO-2026-7052` |
-| `aliases` | Its other IDs, separated by `;`; never the one of the `id` column |
-| `package` | Package name |
-| `version` | Installed version |
-| `fix` | Fixed versions, separated by `;`; empty when there is none |
-| `type` | The type in the package URL, such as `deb`, `apk` or `golang` |
-| `epss` | EPSS probability, in percent; empty with Trivy |
-| `kev` | `kev` when the finding is in the known-exploited list, otherwise empty; always empty with Trivy |
-| `risk` | Grype's risk score; empty with Trivy |
-| `location` | The file in the image where the package was found |
-| `workloads` | The [workloads](#workloads) that run the image, as in the index |
+The columns of an image's file, in order:
+
+- `severity`: `critical`, `high`, `medium`, `low` or `unknown`.
+- `state`: `fixed`, `not-fixed`, `wont-fix` or `unknown`.
+- `id`: The ID the database gives the finding: a CVE, or an ID such as
+  `GO-2026-7052`.
+- `aliases`: Its other IDs, separated by `;`; never the one of the `id` column.
+- `package`: Package name.
+- `version`: Installed version.
+- `fix`: Fixed versions, separated by `;`; empty when there is none.
+- `type`: The type in the package URL, such as `deb`, `apk` or `golang`.
+- `epss`: EPSS probability, in percent; empty with Trivy.
+- `kev`: `kev` when the finding is in the known-exploited list, otherwise empty;
+  always empty with Trivy.
+- `risk`: Grype's risk score; empty with Trivy.
+- `location`: The file in the image where the package was found.
+- `workloads`: The [workloads](#workloads) that run the image, as in the index.
 
 ```csv
 severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads
@@ -388,14 +402,13 @@ are in the order they would have in the image's file.
 A line is the finding as it would have been in the image's file, with two columns
 in front and three at the end:
 
-| Column | Content |
-|---|---|
-| `vex` | The statement's status: `not_affected` or `fixed` |
-| `justification` | The statement's justification; may be empty |
-| `severity` to `workloads` | The 13 columns of an [image's file](#image-files) |
-| `file` | Path of the image's file in the archive |
-| `document` | Path of the OpenVEX document in the artifact of the [VEX source](scannerconfig.md#vex); empty for an inline statement |
-| `impact_statement` | The statement's impact statement; may be empty |
+- `vex`: The statement's status: `not_affected` or `fixed`.
+- `justification`: The statement's justification; may be empty.
+- `severity` to `workloads`: The 13 columns of an [image's file](#image-files).
+- `file`: Path of the image's file in the archive.
+- `document`: Path of the OpenVEX document in the artifact of the
+  [VEX source](scannerconfig.md#vex); empty for an inline statement.
+- `impact_statement`: The statement's impact statement; may be empty.
 
 ```csv
 vex,justification,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,impact_statement
@@ -414,16 +427,14 @@ not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,
 The `workloads` column names the workloads that run an image. A workload is always
 written as `Kind/name`, and it comes from the controller owner reference of the pod.
 
-| The pod belongs to | Written as |
-|---|---|
-| A ReplicaSet of a Deployment | `Deployment/cache` |
-| A StatefulSet or a DaemonSet | `StatefulSet/db`, `DaemonSet/agent` |
-| A Job owned by a CronJob | `CronJob/backup` |
-| A Job with no owner | `Job/migrate` |
-| A ReplicaSet owned by a custom resource | `Rollout.argoproj.io/checkout` |
-| A ReplicaSet with no owner | `ReplicaSet/name` |
-| No owner, or a node, as for a static pod | `Pod/name` |
-| A custom resource, directly or through a Job | `TaskRun.tekton.dev/*` |
+- A ReplicaSet of a Deployment: `Deployment/cache`.
+- A StatefulSet or a DaemonSet: `StatefulSet/db`, `DaemonSet/agent`.
+- A Job owned by a CronJob: `CronJob/backup`.
+- A Job with no owner: `Job/migrate`.
+- A ReplicaSet owned by a custom resource: `Rollout.argoproj.io/checkout`.
+- A ReplicaSet with no owner: `ReplicaSet/name`.
+- No owner, or a node, as for a static pod: `Pod/name`.
+- A custom resource, directly or through a Job: `TaskRun.tekton.dev/*`.
 
 - Every entry splits on `/` into a kind and a name, and `*` reads as "any".
 - Kinds of the core, `apps` and `batch` API groups are written without a group.
