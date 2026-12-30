@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - ca.yaml
+  - certificate.yaml
+patches:
+  - target: {group: apps, version: v1, kind: Deployment, name: flux-scanner}
+    # Check the container name before mounting the private key.
+    patch: |
+      - op: test
+        path: /spec/template/spec/containers/0/name
+        value: manager
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --upload-tls-dir=/etc/flux-scanner/upload-tls
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: upload-tls
+          mountPath: /etc/flux-scanner/upload-tls
+          readOnly: true
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: upload-tls
+          secret:
+            secretName: flux-scanner-upload-tls

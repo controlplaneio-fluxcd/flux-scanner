@@ -13,6 +13,10 @@ const (
 	FlagPlatform = "platform"
 	// FlagUploadURL names the controller's upload endpoint.
 	FlagUploadURL = "upload-url"
+	// FlagUploadCA gives the PEM certificates trusted for uploads and Java lookups.
+	FlagUploadCA = "upload-ca"
+	// FlagUploadTokenFile names the file containing the pod's upload token.
+	FlagUploadTokenFile = "upload-token-file"
 	// FlagTempDir names the directory to work in.
 	FlagTempDir = "temp-dir"
 	// FlagMemoryLimit gives the memory limit of the container.
@@ -28,6 +32,8 @@ const (
 	SBOMEnvPrefix = "SBOM_"
 	// SBOMMemoryLimitEnv carries the container's memory limit from the kubelet.
 	SBOMMemoryLimitEnv = SBOMEnvPrefix + "MEMORY_LIMIT"
+	// SBOMUploadCAEnv carries the upload CA from the controller.
+	SBOMUploadCAEnv = SBOMEnvPrefix + "UPLOAD_CA"
 	// TempDirEnv names the temp directory of the scanner process.
 	TempDirEnv = "TMPDIR"
 )

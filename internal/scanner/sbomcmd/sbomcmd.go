@@ -17,6 +17,8 @@
 //	--image-dir                 SBOM_IMAGE_DIR                 read-only mount of the image
 //	--platform                  SBOM_PLATFORM                  image platform, as os/arch
 //	--upload-url                SBOM_UPLOAD_URL                controller URL for uploads and Java lookups
+//	--upload-ca                 SBOM_UPLOAD_CA                 PEM certificates trusted for that URL
+//	--upload-token-file         SBOM_UPLOAD_TOKEN_FILE         bearer token file read for each request
 //	--temp-dir                  SBOM_TEMP_DIR                  working directory (default: system temp directory)
 //	--memory-limit              SBOM_MEMORY_LIMIT              container memory limit as a Kubernetes quantity
 //	--deadline                  SBOM_DEADLINE                  time available (default: 14m)
@@ -37,6 +39,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -131,7 +134,7 @@ func (c *command) run(ctx context.Context, args []string) scanner.ExitCode {
 	direct := http.DefaultTransport.(*http.Transport).Clone()
 	direct.Proxy = nil
 	defer direct.CloseIdleConnections()
-	opts, err := c.parse(args, &http.Client{Transport: direct})
+	opts, err := c.parse(args, direct)
 	if err != nil {
 		return c.report(opts.messagePath, scanner.ExitUsage, err.Error(), "")
 	}
@@ -360,6 +363,11 @@ func put(ctx context.Context, api *client.Client, target client.Upload, path str
 // again: it got no answer, or the answer says that the other side cannot
 // take the call now.
 func retryable(err error) bool {
+	// A missing token file is a transport failure; the kubelet can replace it.
+	// A missing local SBOM, on the other hand, cannot be uploaded on a retry.
+	if _, ok := errors.AsType[*url.Error](err); ok {
+		return true
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return false
 	}

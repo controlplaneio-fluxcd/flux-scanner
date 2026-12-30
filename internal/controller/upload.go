@@ -6,6 +6,7 @@ package controller
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,21 +14,30 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
+	authv1 "k8s.io/api/authentication/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
 
 // On its two routes the endpoint can answer 400 InvalidRequest (invalid
-// digest or platform), 403 Forbidden, 429 TooManyRequests, 502
-// ScannerUnavailable, or 503 NotLeader or Internal (cache read failed).
+// digest or platform), 401 Unauthorized, 403 Forbidden, 429 TooManyRequests,
+// 502 ScannerUnavailable, or 503 NotLeader or Internal (API or cache error).
 // A response received from the scanner is passed through unchanged.
 const (
+	// ReasonUnauthorized means the request lacks a valid upload token bound to a pod.
+	ReasonUnauthorized = "Unauthorized"
+
 	// ReasonForbidden means no active SBOM Job needs the request.
 	// The answer is 403, which the sbom command takes as final.
 	ReasonForbidden = "Forbidden"
@@ -98,6 +108,9 @@ type UploadServer struct {
 	// Addr is the address the server listens on, such as :9292.
 	Addr string
 
+	// CertWatcher enables HTTPS and pod-bound upload tokens when set.
+	CertWatcher *certwatcher.CertWatcher
+
 	// Listener is used in place of Addr when it is set. It is for tests.
 	Listener net.Listener
 
@@ -161,7 +174,14 @@ func (s *UploadServer) Start(ctx context.Context) error {
 	}()
 
 	log.Info("Starting the upload endpoint", "addr", listener.Addr().String())
-	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	var err error
+	if s.CertWatcher != nil {
+		server.TLSConfig = &tls.Config{GetCertificate: s.CertWatcher.GetCertificate}
+		err = server.ServeTLS(listener, "", "")
+	} else {
+		err = server.Serve(listener)
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("the upload endpoint failed: %w", err)
 	}
 	<-stopped
@@ -173,6 +193,11 @@ func (s *UploadServer) Handler() http.Handler {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(s.ScannerURL)
+			// Go consumes Expect on HTTP/2. Let the scanner refuse an upload
+			// before the proxy starts reading its body from the Job.
+			if r.In.ProtoMajor == 2 && r.In.Method == http.MethodPut {
+				r.Out.Header.Set("Expect", "100-continue")
+			}
 		},
 		Transport: scannerTransport(),
 		// An SBOM is passed on as it comes, and so is its answer.
@@ -197,20 +222,15 @@ func (s *UploadServer) Handler() http.Handler {
 	mux.Handle("PUT /v1/sboms/{digest}/{os}/{arch}", s.guard(proxy, cmp.Or(s.sbomTimeout, uploadSBOMTimeout)))
 	mux.Handle("POST /v1/java/lookups", s.guard(proxy, cmp.Or(s.lookupTimeout, uploadLookupTimeout)))
 
-	// Every request gets a deadline before anything else is done with it,
-	// also one for a path or a method that the endpoint does not have:
-	// the server reads what is left of the body of a request after it is
-	// answered, and would wait for it without an end. A deadline stays on
-	// a connection until the next one is set, and a connection serves
-	// several requests, so it is set for each of them.
+	// Even an unmatched route needs a deadline: HTTP/1 may drain a refused
+	// body on the connection. HTTP/2 applies the deadlines to the stream.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setDeadline(w, time.Now().Add(cmp.Or(s.refusalTimeout, uploadRefusalTimeout)))
 		mux.ServeHTTP(w, r)
 	})
 }
 
-// setDeadline sets the time at which the read of a request
-// and the write of its answer are cut off.
+// setDeadline limits reads and writes on the HTTP/1 connection or HTTP/2 stream.
 func setDeadline(w http.ResponseWriter, deadline time.Time) {
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(deadline)
@@ -226,9 +246,8 @@ func scannerTransport() *http.Transport {
 	}
 }
 
-// guard admits requests on the leader up to the global limit. An upload
-// needs a cached active Job for its image; a lookup needs any such Job.
-// An admitted request gets the deadline of its route.
+// guard admits requests for active Jobs up to the leader's request limit.
+// With TLS the requesting pod must belong to the Job. Each admitted request gets its route deadline.
 func (s *UploadServer) guard(next http.Handler, timeout time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log := ctrl.LoggerFrom(r.Context()).WithValues("path", r.URL.Path, "remote", r.RemoteAddr)
@@ -260,6 +279,28 @@ func (s *UploadServer) guard(next http.Handler, timeout time.Duration) http.Hand
 			s.Jobs.mu.Unlock()
 		}()
 
+		readCtx, cancelRead := context.WithTimeout(r.Context(), cmp.Or(s.refusalTimeout, uploadRefusalTimeout))
+		defer cancelRead()
+		var owner *metav1.OwnerReference
+		if s.CertWatcher != nil {
+			var err error
+			owner, err = s.uploadJobOwner(readCtx, r.Header.Get("Authorization"))
+			r.Header.Del("Authorization")
+			if err != nil {
+				log = log.WithValues("error", err.Error())
+				if errors.Is(err, errUploadToken) {
+					refuse(http.StatusUnauthorized, ReasonUnauthorized, errUploadToken.Error())
+					return
+				}
+				w.Header().Set("Retry-After", uploadRetryAfter)
+				refuse(http.StatusServiceUnavailable, scanner.ReasonInternal, "the controller could not check the upload token or its pod")
+				return
+			}
+			if owner == nil {
+				refuse(http.StatusForbidden, ReasonForbidden, "the token does not identify a Job pod")
+				return
+			}
+		}
 		var key *scanner.ImageKey
 		if r.Method == http.MethodPut {
 			key = &scanner.ImageKey{
@@ -271,8 +312,7 @@ func (s *UploadServer) guard(next http.Handler, timeout time.Duration) http.Hand
 				return
 			}
 		}
-		readCtx, cancelRead := context.WithTimeout(r.Context(), cmp.Or(s.refusalTimeout, uploadRefusalTimeout))
-		job, err := s.jobForRequest(readCtx, key)
+		job, err := s.jobForRequest(readCtx, key, owner)
 		cancelRead()
 		if err != nil {
 			log = log.WithValues("error", err.Error())
@@ -299,14 +339,67 @@ func (s *UploadServer) guard(next http.Handler, timeout time.Duration) http.Hand
 	})
 }
 
-// jobForRequest reads the cached Job by image key, or looks for any active
-// SBOM Job for a Java lookup. An empty UID means there is no matching Job.
-func (s *UploadServer) jobForRequest(ctx context.Context, key *scanner.ImageKey) (types.UID, error) {
+var errUploadToken = errors.New("a valid pod-bound upload token is required")
+
+// +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
+
+// uploadJobOwner reviews the token and reads its pod's controlling Job from the cache.
+// A missing pod is a read error; a different UID or no controlling Job yields a nil owner.
+func (s *UploadServer) uploadJobOwner(ctx context.Context, authorization string) (*metav1.OwnerReference, error) {
+	scheme, token, _ := strings.Cut(authorization, " ")
+	token = strings.TrimSpace(token)
+	if !strings.EqualFold(scheme, "Bearer") || token == "" {
+		return nil, errUploadToken
+	}
+	review := &authv1.TokenReview{Spec: authv1.TokenReviewSpec{Token: token, Audiences: []string{uploadAudience}}}
+	if err := s.Jobs.Create(ctx, review); err != nil {
+		return nil, err
+	}
+	status := review.Status
 	namespace := s.Jobs.options.Namespace
-	if key != nil {
-		job, err := readSBOMJob(ctx, s.Jobs.Client, namespace, *key)
+	if !status.Authenticated {
+		if status.Error != "" {
+			return nil, fmt.Errorf("%w: %s", errUploadToken, status.Error)
+		}
+		return nil, errUploadToken
+	}
+	if !slices.Contains(status.Audiences, uploadAudience) ||
+		status.User.Username != "system:serviceaccount:"+namespace+":"+SBOMJobName {
+		return nil, errUploadToken
+	}
+	names := status.User.Extra["authentication.kubernetes.io/pod-name"]
+	uids := status.User.Extra["authentication.kubernetes.io/pod-uid"]
+	if len(names) != 1 || names[0] == "" || len(uids) != 1 || uids[0] == "" {
+		return nil, errUploadToken
+	}
+	var pod corev1.Pod
+	if err := s.Jobs.Get(ctx, client.ObjectKey{Namespace: namespace, Name: names[0]}, &pod); err != nil {
+		return nil, err
+	}
+	owner := metav1.GetControllerOf(&pod)
+	if string(pod.UID) != uids[0] || owner == nil || owner.Kind != "Job" || owner.APIVersion != batchv1.SchemeGroupVersion.String() {
+		return nil, nil
+	}
+	return owner, nil
+}
+
+// jobForRequest finds the active Job for an image or pod. An unauthenticated
+// lookup needs any active SBOM Job. An empty UID means no Job matched.
+func (s *UploadServer) jobForRequest(ctx context.Context, key *scanner.ImageKey, owner *metav1.OwnerReference) (types.UID, error) {
+	namespace := s.Jobs.options.Namespace
+	if key != nil || owner != nil {
+		var name string
+		if key != nil {
+			name = sbomJobName(*key)
+		} else {
+			name = owner.Name
+		}
+		job, err := readSBOMJob(ctx, s.Jobs.Client, namespace, name, key)
 		if job == nil {
 			return "", err
+		}
+		if owner != nil && (owner.Name != job.Name || owner.UID != job.UID) {
+			return "", nil
 		}
 		if finished, _ := sbomJobFinished(job); finished {
 			return "", nil

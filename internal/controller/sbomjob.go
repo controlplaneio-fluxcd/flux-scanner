@@ -7,9 +7,11 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -34,6 +36,9 @@ const (
 	// of the upload port selects the pods by the label. It is not the
 	// name of the controller, whose Service selects the controller's pod.
 	SBOMJobName = "flux-scanner-sbom"
+
+	// uploadAudience identifies tokens issued for the controller's upload endpoint.
+	uploadAudience = "flux-scanner-upload"
 
 	// ScannerContainerName is the name of the container of the scanner
 	// in the pod of the controller. An SBOM Job runs its image.
@@ -103,6 +108,9 @@ type SBOMJobOptions struct {
 	// UploadURL is the address of the upload endpoint of the controller
 	// as a Job reaches it, such as http://flux-scanner.flux-system.svc:9292.
 	UploadURL string
+
+	// UploadCAPath is the CA file read for each Job when the upload endpoint uses TLS.
+	UploadCAPath string
 
 	sbomJobSettings
 }
@@ -312,7 +320,7 @@ func sbomJobFinished(job *batchv1.Job) (finished, succeeded bool) {
 	return finished, false
 }
 
-// SBOMJobTemplate identifies the scanner image for SBOM Jobs and how to pull it.
+// SBOMJobTemplate holds the scanner image, pull policy and upload CA for a Job.
 type SBOMJobTemplate struct {
 	// Image is the image of the scanner program.
 	Image string
@@ -320,6 +328,20 @@ type SBOMJobTemplate struct {
 	// PullPolicy is the pull policy of the scanner container of the pod
 	// of the controller. Empty leaves the choice to Kubernetes.
 	PullPolicy corev1.PullPolicy
+
+	uploadCA string
+}
+
+// ReadUploadCA reads the public PEM bundle that Jobs trust for uploads.
+func ReadUploadCA(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	if !x509.NewCertPool().AppendCertsFromPEM(data) {
+		return "", fmt.Errorf("%s contains no PEM certificate", path)
+	}
+	return string(data), nil
 }
 
 // newSBOMJob returns the Job that makes the SBOM of the image at reference
@@ -435,6 +457,19 @@ func newSBOMJob(opts SBOMJobOptions, key scanner.ImageKey, reference string, tem
 		sc := job.Spec.Template.Spec.Containers[0].SecurityContext
 		sc.RunAsUser = new(int64(0))
 		sc.Capabilities.Add = []corev1.Capability{"DAC_OVERRIDE"}
+	}
+	if template.uploadCA != "" {
+		const volume, dir = "upload-token", "/var/run/flux-scanner"
+		pod := &job.Spec.Template.Spec
+		container := &pod.Containers[0]
+		container.Args = append(container.Args, arg(scanner.FlagUploadTokenFile, dir+"/token"))
+		container.Env = append(container.Env, corev1.EnvVar{Name: scanner.SBOMUploadCAEnv, Value: template.uploadCA})
+		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: volume, MountPath: dir, ReadOnly: true})
+		pod.Volumes = append(pod.Volumes, corev1.Volume{Name: volume, Projected: &corev1.ProjectedVolumeSource{
+			Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+				Audience: uploadAudience, Path: "token",
+			}}},
+		}})
 	}
 	return job
 }
