@@ -56,13 +56,10 @@ type findingRow struct {
 	risk float64
 }
 
-// suppressedRow is a suppressed finding as a line of suppressed.csv.
-type suppressedRow struct {
-	// finding holds the image row through workloads for sorting.
+// decisionRow orders suppressed and accepted rows by their finding, then their full text.
+type decisionRow struct {
 	finding findingRow
-
-	// cells holds the cells of the line in the order of suppressedHeader.
-	cells []string
+	cells   []string
 }
 
 // vulnerabilityRows collects the aliases and record of each ID written to the archive.
@@ -75,7 +72,7 @@ type vulnerabilityRow struct {
 
 // addImage takes aliases from the selected rows and keeps the first record in
 // index order with a description, or the first with any text if none has one.
-func (rows vulnerabilityRows) addImage(records []scanner.Vulnerability, findings, suppressed [][]string) {
+func (rows vulnerabilityRows) addImage(records []scanner.Vulnerability, findings, suppressed, accepted [][]string) {
 	byID := make(map[string]scanner.Vulnerability, len(records))
 	for _, v := range records {
 		id := cleanCell(v.ID)
@@ -107,6 +104,9 @@ func (rows vulnerabilityRows) addImage(records []scanner.Vulnerability, findings
 	for _, cells := range suppressed {
 		add(cells[2:]) // The VEX status and justification precede the finding.
 	}
+	for _, cells := range accepted {
+		add(cells[1:]) // The expiry precedes the finding.
+	}
 }
 
 // cells returns the vulnerability rows in ID order.
@@ -137,23 +137,42 @@ func (o options) findingRows(findings []scanner.Finding, workloads string) []fin
 // order their findings would have in the file of the image. Findings of a
 // severity that is not selected are left out here too.
 func (o options) suppressedRows(suppressed []Suppressed, workloads, file string, offset int) [][]string {
-	rows := make([]suppressedRow, 0, len(suppressed))
+	rows := make([]decisionRow, 0, len(suppressed))
 	for i, s := range suppressed {
 		finding := o.findingRow(s.Finding, workloads, offset+i)
 		if !o.selected[finding.severity] {
 			continue
 		}
-		// The VEX columns break ties before the dates.
-		dates := finding.cells[colPublishedDate:]
-		finding.cells = finding.cells[:colPublishedDate]
-		cells := make([]string, 0, len(suppressedHeader))
-		cells = append(cells, cleanCell(string(s.Status)), cleanCell(string(s.Justification)))
-		cells = append(cells, finding.cells...)
-		cells = append(cells, file, cleanCell(s.Document), cleanCell(s.ImpactStatement))
-		cells = append(cells, dates...)
-		rows = append(rows, suppressedRow{finding: finding, cells: cells})
+		rows = append(rows, newDecisionRow(finding,
+			[]string{cleanCell(string(s.Status)), cleanCell(string(s.Justification))},
+			[]string{file, cleanCell(s.Document), cleanCell(s.ImpactStatement)}))
 	}
-	slices.SortFunc(rows, func(a, b suppressedRow) int {
+	return sortedDecisionLines(rows)
+}
+
+// acceptedRows returns the accepted findings of the selected severities for one image.
+func (o options) acceptedRows(accepted []Accepted, workloads, file string, offset int) [][]string {
+	rows := make([]decisionRow, 0, len(accepted))
+	for i, a := range accepted {
+		finding := o.findingRow(a.Finding, workloads, offset+i)
+		if !o.selected[finding.severity] {
+			continue
+		}
+		rows = append(rows, newDecisionRow(finding, []string{a.Expires.UTC().Format(time.RFC3339Nano)},
+			[]string{file, cleanCell(a.Document), cleanCell(a.Author), a.Timestamp.UTC().Format(time.RFC3339Nano), cleanCell(a.Reason)}))
+	}
+	return sortedDecisionLines(rows)
+}
+
+func newDecisionRow(finding findingRow, prefix, details []string) decisionRow {
+	// The decision columns break ties before the finding's dates.
+	dates := finding.cells[colPublishedDate:]
+	finding.cells = finding.cells[:colPublishedDate]
+	return decisionRow{finding: finding, cells: slices.Concat(prefix, finding.cells, details, dates)}
+}
+
+func sortedDecisionLines(rows []decisionRow) [][]string {
+	slices.SortFunc(rows, func(a, b decisionRow) int {
 		return cmp.Or(compareFindings(a.finding, b.finding), slices.Compare(a.cells, b.cells))
 	})
 

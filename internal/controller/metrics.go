@@ -29,6 +29,7 @@ var (
 	scanFixable        = scanGauge("findings_fixable", "Reported findings with a fixed version.")
 	scanKnownExploited = scanGauge("findings_known_exploited", "Reported findings on the known-exploited list.")
 	scanSuppressed     = scanGauge("findings_suppressed", "Findings suppressed by VEX statements.")
+	scanAccepted       = scanGauge("findings_accepted", "Findings covered by accepted risks.")
 )
 
 // scanGauge defines a count for a scan with optional state or severity labels.
@@ -40,7 +41,7 @@ func scanGauge(name, help string, extraLabels ...string) *prometheus.GaugeVec {
 
 // MustRegisterMetrics registers the object, scanner and Job gauges at controller startup.
 func MustRegisterMetrics(reg prometheus.Registerer, jobs *SBOMJobs) {
-	reg.MustRegister(&scanInfo, &configInfo, scanImages, scanFindings, scanFixable, scanKnownExploited, scanSuppressed, scannerCollector{jobs})
+	reg.MustRegister(&scanInfo, &configInfo, scanImages, scanFindings, scanFixable, scanKnownExploited, scanSuppressed, scanAccepted, scannerCollector{jobs})
 }
 
 // infoGauge keeps one immutable series per object so a scrape sees either the old labels or the new ones.
@@ -136,9 +137,11 @@ func recordScanCounts(key client.ObjectKey, coverage *fluxcdv1.Coverage, finding
 	if findings != nil {
 		scanFixable.WithLabelValues(labels...).Set(float64(findings.Fixable))
 		scanSuppressed.WithLabelValues(labels...).Set(float64(findings.Suppressed))
+		scanAccepted.WithLabelValues(labels...).Set(float64(findings.Accepted))
 	} else {
 		scanFixable.DeleteLabelValues(labels...)
 		scanSuppressed.DeleteLabelValues(labels...)
+		scanAccepted.DeleteLabelValues(labels...)
 		findings = &fluxcdv1.Findings{}
 	}
 	if findings.KnownExploited != nil {

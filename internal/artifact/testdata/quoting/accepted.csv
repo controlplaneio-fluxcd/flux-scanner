@@ -1,0 +1,2 @@
+expires,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,author,timestamp,reason,published_date,first_seen
+2027-02-01T00:00:00Z,critical,not-fixed,CVE-2026-148636,,perl-base,5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,security/accepted-risks/apps.json,"Security, ""platform"" team",2026-12-31T10:00:00Z,"Until the ""stable"" release, keep this version.",2026-12-20,2026-12-26

@@ -33,9 +33,9 @@ func TestAcceptedRiskExample(t *testing.T) {
 	g.Expect(first).NotTo(BeNil())
 	g.Expect(first.Path).To(Equal(path))
 	g.Expect(first.Author).To(Equal("platform-team@example.org"))
-	g.Expect(first.Timestamp).To(Equal("2026-12-31T10:00:00Z"))
+	g.Expect(first.Timestamp).To(BeTemporally("==", riskTime(t, "2026-12-31T10:00:00Z")))
 	g.Expect(first.Reason).To(Equal("Debian 13 has no fixed perl-base yet."))
-	g.Expect(first.Expires).To(Equal("2027-02-01T00:00:00Z"))
+	g.Expect(first.Expires).To(BeTemporally("==", riskTime(t, "2027-02-01T00:00:00Z")))
 	g.Expect(m.Match("elsewhere.example/valkey", perl, now)).To(BeNil())
 	perl.PURL = "pkg:deb/debian/perl"
 	g.Expect(m.Match("public.ecr.aws/valkey/valkey:8", perl, now)).To(BeNil())
@@ -46,8 +46,8 @@ func TestAcceptedRiskExample(t *testing.T) {
 	second := m.Match(image, eol, now)
 	g.Expect(second).NotTo(BeNil())
 	g.Expect(second.Author).To(Equal("security-team@example.org"))
-	g.Expect(second.Timestamp).To(Equal("2027-01-04T09:00:00Z"))
-	g.Expect(second.Expires).To(Equal("2027-04-01T00:00:00Z"))
+	g.Expect(second.Timestamp).To(BeTemporally("==", now))
+	g.Expect(second.Expires).To(BeTemporally("==", riskTime(t, "2027-04-01T00:00:00Z")))
 	g.Expect(m.Match("other", eol, now)).To(BeNil())
 }
 
@@ -178,7 +178,7 @@ func TestAcceptedRiskFractionalSeconds(t *testing.T) {
 	g.Expect(next.Equal(t0.Add(time.Nanosecond))).To(BeTrue())
 	got := m.Match("app", f, next)
 	g.Expect(got).NotTo(BeNil())
-	g.Expect(got.Expires).To(Equal(last["expires"]))
+	g.Expect(got.Expires).To(BeTemporally("==", t0.Add(3*time.Nanosecond)))
 	g.Expect(m.Match("app", f, t0.Add(2*time.Nanosecond))).To(BeIdenticalTo(got))
 	g.Expect(m.Match("app", f, t0.Add(3*time.Nanosecond))).To(BeNil())
 }

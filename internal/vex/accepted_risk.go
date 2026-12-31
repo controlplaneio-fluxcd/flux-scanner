@@ -16,14 +16,15 @@ import (
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
 
-// AcceptedRisk identifies the decision accepting a finding. Its author and timestamp
-// include document defaults, and both instants retain the precision and offset as written.
+// AcceptedRisk identifies the decision accepting a finding from Timestamp (inclusive)
+// until Expires (exclusive). Author and Timestamp include document defaults.
 type AcceptedRisk struct {
-	Path              string
-	Author, Timestamp string
-	Reason, Expires   string
+	Path      string
+	Author    string
+	Timestamp time.Time
+	Expires   time.Time
+	Reason    string
 
-	start, end    time.Time
 	order         int
 	vulnerability fluxcdv1.VEXVulnerability
 	images        []imageProduct
@@ -47,7 +48,7 @@ func NewAcceptedRiskMatcher(entries []AcceptedRisk) *AcceptedRiskMatcher {
 		entry := &entries[i]
 		entry.order = i
 		m.index.add(&entry.vulnerability, entry)
-		m.changes = append(m.changes, entry.start, entry.end)
+		m.changes = append(m.changes, entry.Timestamp, entry.Expires)
 	}
 	slices.SortFunc(m.changes, time.Time.Compare)
 	return m
@@ -66,11 +67,11 @@ func (m *AcceptedRiskMatcher) Match(image string, finding scanner.Finding, now t
 	products := productsOfFinding(image, finding.PURL)
 	var winner *AcceptedRisk
 	for entry := range candidates {
-		if now.Before(entry.start) || !now.Before(entry.end) {
+		if now.Before(entry.Timestamp) || !now.Before(entry.Expires) {
 			continue
 		}
 		if winner != nil {
-			order := entry.end.Compare(winner.end)
+			order := entry.Expires.Compare(winner.Expires)
 			if order < 0 || (order == 0 && entry.order > winner.order) {
 				continue
 			}

@@ -71,7 +71,7 @@ func ParseAcceptedRisks(path string, data []byte, budget *Budget) ([]AcceptedRis
 		return nil, r.skips, nil
 	}
 	defaults := AcceptedRisk{Path: path, Author: header.nonblank("author", 256)}
-	defaults.Timestamp, defaults.start = header.instant("timestamp")
+	defaults.Timestamp = header.instant("timestamp")
 	if header.fields["@id"] != nil {
 		header.text("@id", 1, 0)
 	}
@@ -135,13 +135,13 @@ func (r *riskReader) readEntry(raw jsontext.Value, entry *AcceptedRisk) bool {
 		entry.Author = obj.nonblank("author", 256)
 	}
 	if obj.fields["timestamp"] != nil {
-		entry.Timestamp, entry.start = obj.instant("timestamp")
+		entry.Timestamp = obj.instant("timestamp")
 	}
 	entry.Reason = obj.nonblank("reason", 1024)
-	entry.Expires, entry.end = obj.instant("expires")
-	if !entry.end.After(entry.start) {
+	entry.Expires = obj.instant("expires")
+	if !entry.Expires.After(entry.Timestamp) {
 		obj.fail("expires", "must be after the timestamp")
-	} else if entry.end.After(entry.start.Add(maxRiskDuration)) {
+	} else if entry.Expires.After(entry.Timestamp.Add(maxRiskDuration)) {
 		obj.fail("expires", "more than 366 days after the timestamp")
 	}
 	v := readRiskObject(obj.fields["vulnerability"], "vulnerability", "name", "aliases")
@@ -331,15 +331,15 @@ func (o *riskObject) packageID() string {
 	return id
 }
 
-func (o *riskObject) instant(name string) (string, time.Time) {
+func (o *riskObject) instant(name string) time.Time {
 	s := o.text(name, 1, 64)
 	if o.problem != "" {
-		return s, time.Time{}
+		return time.Time{}
 	}
 	ts, err := time.Parse(time.RFC3339, s)
 	if err != nil || !riskTimestamp.MatchString(s) {
 		o.fail(name, "expected an RFC 3339 timestamp with a time zone and at most nine fractional digits")
-		return s, time.Time{}
+		return time.Time{}
 	}
-	return s, ts
+	return ts
 }

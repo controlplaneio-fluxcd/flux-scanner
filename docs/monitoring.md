@@ -94,6 +94,7 @@ flux_vulnerabilityscan_findings{kind, name, exported_namespace, severity}
 flux_vulnerabilityscan_findings_fixable{kind, name, exported_namespace}
 flux_vulnerabilityscan_findings_known_exploited{kind, name, exported_namespace}
 flux_vulnerabilityscan_findings_suppressed{kind, name, exported_namespace}
+flux_vulnerabilityscan_findings_accepted{kind, name, exported_namespace}
 ```
 
 Labels:
@@ -126,6 +127,8 @@ Values:
   no such list.
 - `flux_vulnerabilityscan_findings_suppressed`: The number of findings
   suppressed by VEX statements. They are not in the other counts.
+- `flux_vulnerabilityscan_findings_accepted`: The number of findings covered
+  by accepted risks. They are not in the other counts.
 
 The counts are those of the last completed scan round. They have no series
 until the first round of a scan has completed.

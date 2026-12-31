@@ -363,7 +363,7 @@ func TestAcceptedRiskProductSkipsDoNotWiden(t *testing.T) {
 			g.Expect(skips[0].Field).To(Equal("products[0]" + tt.field))
 			m := NewAcceptedRiskMatcher(entries)
 			f := newFinding("CVE-A", "pkg:pypi/lib")
-			now := entries[0].start
+			now := entries[0].Timestamp
 			g.Expect(m.Match("kept", f, now)).NotTo(BeNil())
 			g.Expect(m.Match("app", f, now)).To(BeNil())
 			g.Expect(m.Match("other", f, now)).To(BeNil())

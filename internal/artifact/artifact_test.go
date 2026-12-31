@@ -475,13 +475,16 @@ func TestWrite_LatestFirstSeen(t *testing.T) {
 	low.Severity = fluxcdv1.SeverityLow
 	suppressed := sqliteSuppressed()
 	suppressed.Finding.Package = "suppressed"
+	accepted := Accepted{Finding: critical, Timestamp: start, Expires: start.AddDate(0, 1, 0)}
 	scan := Scan{Scanner: "grype", Version: "0.124.0", Severities: []fluxcdv1.Severity{"critical", "high"}, Images: []Image{
-		{Reference: valkeyImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{high, critical, low}, Suppressed: []Suppressed{suppressed}},
+		{Reference: valkeyImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{high, critical, low}, Suppressed: []Suppressed{suppressed}, Accepted: []Accepted{accepted}},
 		{Reference: nubisImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{high}},
 	}}
 	lookup := func(image, finding int) time.Time {
 		input := scan.Images[image]
 		switch {
+		case finding >= len(input.Findings)+len(input.Suppressed):
+			return start.AddDate(0, 0, 2)
 		case finding >= len(input.Findings) || input.Findings[finding].Severity == "low":
 			return start.AddDate(0, 0, 1)
 		case input.Reference == nubisImage:
@@ -500,6 +503,7 @@ func TestWrite_LatestFirstSeen(t *testing.T) {
 		g.Expect(result.Findings.Low).To(BeNil())
 		tree := readTree(t, dir)
 		g.Expect(tree[SuppressedFile]).To(HaveSuffix(",2026-12-27\n"))
+		g.Expect(tree[AcceptedFile]).To(HaveSuffix(",2026-12-28\n"))
 		if previous != nil {
 			expectTree(g, tree, previous)
 		}
@@ -515,6 +519,21 @@ func TestWrite_Files(t *testing.T) {
 	sqlitePublished := new(metav1.NewTime(sqliteFinding().Published.UTC()))
 	undatedStdlib := stdlibFinding()
 	undatedStdlib.Published = nil
+	perl := perlFinding()
+	perl.ID = "CVE-2026-148636"
+	perl.Published = new(time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC))
+	accepted := Accepted{
+		Finding: perl, Document: "security/accepted-risks/apps.json", Author: "platform-team@example.org",
+		Timestamp: time.Date(2026, 12, 31, 11, 0, 0, 0, time.FixedZone("UTC+1", 3600)),
+		Expires:   time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC), Reason: "Debian 13 has no fixed perl-base yet.",
+	}
+	eol := accepted
+	eol.Finding = scanner.EndOfLifeFinding("debian", "11")
+	eol.Expires = eol.Expires.AddDate(0, 1, 0)
+	eol.Reason = "Migration scheduled."
+	quoted := accepted
+	quoted.Author = "Security,\n\"platform\" team"
+	quoted.Reason = "Until the \"stable\" release,\nkeep this version."
 	tests := []struct {
 		name   string
 		golden string
@@ -657,10 +676,12 @@ func TestWrite_Files(t *testing.T) {
 				KnownExploited: true,
 				Severities:     []fluxcdv1.Severity{fluxcdv1.SeverityHigh, fluxcdv1.SeverityCritical},
 				Images: []Image{{
-					Reference: valkeyImage,
-					OS:        "linux",
-					Arch:      "arm64",
-					Workloads: []string{cacheDeploy},
+					Reference:       valkeyImage,
+					OS:              "linux",
+					Arch:            "arm64",
+					Workloads:       []string{cacheDeploy},
+					Accepted:        []Accepted{accepted, eol},
+					Vulnerabilities: []scanner.Vulnerability{{ID: perl.ID, Title: "Perl advisory"}},
 					Findings: []scanner.Finding{
 						perlFinding(),
 						{
@@ -718,6 +739,7 @@ func TestWrite_Files(t *testing.T) {
 					Fixable:        1,
 					KnownExploited: new(1),
 					Suppressed:     1,
+					Accepted:       2,
 				},
 			},
 		},
@@ -738,6 +760,7 @@ func TestWrite_Files(t *testing.T) {
 					Workloads:  []string{cacheDeploy},
 					Findings:   []scanner.Finding{stdlibFinding()},
 					Suppressed: []Suppressed{sqliteSuppressed()},
+					Accepted:   []Accepted{{Finding: scanner.Finding{ID: "GO-1", Severity: fluxcdv1.SeverityLow}}},
 				}},
 			},
 			want: Result{
@@ -800,6 +823,7 @@ func TestWrite_Files(t *testing.T) {
 							Document:        "vex/vendor,\n\"stable\".json",
 							ImpactStatement: "Line one,\r\nline \"two\"\n",
 						}},
+						Accepted: []Accepted{quoted},
 					},
 					{
 						Reference: `docker.io/library/bad,name:"tag"`,
@@ -819,6 +843,7 @@ func TestWrite_Files(t *testing.T) {
 					Fixable:        1,
 					KnownExploited: new(0),
 					Suppressed:     1,
+					Accepted:       1,
 				},
 			},
 		},
@@ -1375,8 +1400,14 @@ func randomScan(seed uint64) Scan {
 				ImpactStatement: pick("", "Not used", "Not used,\nat all"),
 			})
 		}
-		// Even rows that differ only in publication day must survive a shuffle byte for byte.
 		published := time.Date(2026, 12, i+1, 0, 0, 0, 0, time.UTC)
+		for range rng.IntN(6) {
+			image.Accepted = append(image.Accepted, Accepted{
+				Finding: finding(), Document: "risks/apps.json", Author: "platform", Reason: "Pending upgrade",
+				Timestamp: published, Expires: published.AddDate(0, 1, 0),
+			})
+		}
+		// Even rows that differ only in publication day must survive a shuffle byte for byte.
 		if len(image.Findings) > 0 {
 			dated := image.Findings[0]
 			dated.Published = &published
@@ -1419,6 +1450,10 @@ func shuffleScan(rng *rand.Rand, scan Scan) Scan {
 		image.Suppressed = shuffled(rng, image.Suppressed)
 		for j := range image.Suppressed {
 			image.Suppressed[j].Finding = shuffleFinding(image.Suppressed[j].Finding)
+		}
+		image.Accepted = shuffled(rng, image.Accepted)
+		for j := range image.Accepted {
+			image.Accepted[j].Finding = shuffleFinding(image.Accepted[j].Finding)
 		}
 	}
 	return scan
@@ -1473,8 +1508,8 @@ func TestWrite_Deterministic(t *testing.T) {
 	}
 }
 
-// The finding counts in the status match both the rows of the image files
-// and the totals of the index columns.
+// TestWrite_CountsMatchFiles compares status and index counts with the rows
+// in the image files, suppressed.csv and accepted.csv.
 func TestWrite_CountsMatchFiles(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -1561,6 +1596,12 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 				}
 				g.Expect(suppressed).ToNot(BeEmpty())
 			}
+			accepted := make(map[string]int)
+			acceptedRows := records(g, tree[AcceptedFile], acceptedHeader)
+			fileCol := slices.Index(acceptedHeader, "file")
+			for _, cells := range acceptedRows {
+				accepted[cells[fileCol]]++
+			}
 
 			// The status against the files.
 			count := func(severity fluxcdv1.Severity) *fluxcdv1.SeverityFindings {
@@ -1586,6 +1627,7 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 				Low:      count(fluxcdv1.SeverityLow),
 				Unknown:  count(fluxcdv1.SeverityUnknown),
 				Fixable:  all.fixed,
+				Accepted: len(acceptedRows),
 			}
 			for _, n := range suppressed {
 				want.Suppressed += n
@@ -1599,6 +1641,7 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 			g.Expect(got.Findings).To(Equal(want))
 			g.Expect(all.findings).To(BeNumerically(">", 20))
 			g.Expect(want.Suppressed).To(BeNumerically(">", 0))
+			g.Expect(want.Accepted).To(BeNumerically(">", 0))
 
 			// The index against the files.
 			blankOr := func(applies bool, n int) string {
@@ -1611,16 +1654,16 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 			var images []string
 			for _, cells := range records(g, tree[IndexFile], indexHeader) {
 				images = append(images, cells[1])
-				if cells[14] != "" {
+				if cells[15] != "" {
 					failed++
 					g.Expect(cells[0]).To(BeEmpty())
-					g.Expect(cells[4:14]).To(HaveEach(BeEmpty()))
+					g.Expect(cells[4:15]).To(HaveEach(BeEmpty()))
 					continue
 				}
 				scanned++
 				g.Expect(perFile).To(HaveKey(cells[0]))
 				c := perFile[cells[0]]
-				wantCells := make([]string, 0, 9)
+				wantCells := make([]string, 0, 10)
 				for _, severity := range severities {
 					wantCells = append(wantCells, blankOr(count(severity) != nil, c.severity[string(severity)]))
 				}
@@ -1629,8 +1672,9 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 					blankOr(tt.knownExploited, c.kev),
 					strconv.Itoa(c.findings),
 					strconv.Itoa(suppressed[cells[0]]),
+					strconv.Itoa(accepted[cells[0]]),
 				)
-				g.Expect(cells[4:13]).To(Equal(wantCells), cells[0])
+				g.Expect(cells[4:14]).To(Equal(wantCells), cells[0])
 			}
 			g.Expect(got.Coverage).To(Equal(fluxcdv1.Coverage{Scanned: scanned, Failed: failed}))
 			g.Expect(scanned).To(Equal(len(perFile)))
@@ -1773,7 +1817,7 @@ func TestWrite_UnsafeReferences(t *testing.T) {
 				want[2] = image.OS + "/" + image.Arch
 			}
 			want[3] = cacheDeploy
-			want[14] = tt.wantError
+			want[15] = tt.wantError
 			g.Expect(index[0]).To(Equal(want))
 		})
 	}
@@ -1867,7 +1911,7 @@ func TestWrite_Registries(t *testing.T) {
 	tree := readTree(t, dir)
 	g.Expect(fileNames(tree)).To(ConsistOf(file, IndexFile, ScanFile, VulnerabilitiesFile))
 	g.Expect(lines(tree[IndexFile])).To(Equal([]string{
-		file + "," + registry + "/team/app@" + digest("5047a8649f16") + ",linux/amd64,Deployment/app,1,0,0,0,0,0,,1,0,,",
+		file + "," + registry + "/team/app@" + digest("5047a8649f16") + ",linux/amd64,Deployment/app,1,0,0,0,0,0,,1,0,0,,",
 	}))
 }
 

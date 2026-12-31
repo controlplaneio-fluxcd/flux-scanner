@@ -104,6 +104,7 @@ controller, is left untouched and the VulnerabilityScan's `Ready` condition is `
 index.csv
 scan.csv
 suppressed.csv
+accepted.csv
 vulnerabilities.csv
 images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv
 images/ghcr.io/nubis-weather/climate/5047a8649f16-linux-arm64.csv
@@ -122,6 +123,8 @@ images/ghcr.io/nubis-weather/station/88a0bd7f3e80-linux-arm64.csv
   unsupported images, with one line per finding.
 - [`suppressed.csv`](#suppressedcsv): One line per finding that a VEX statement
   took out. Present only when a statement matched.
+- [`accepted.csv`](#acceptedcsv): One line per accepted finding, with its expiry
+  and reason. Present only when it has lines.
 - [`vulnerabilities.csv`](#vulnerabilitiescsv): One line per vulnerability, with
   its description. Present only when it has lines.
 
@@ -188,17 +191,18 @@ The columns of the index, in order:
 - `fixed`: Findings with a fixed version, which are the lines with a `fix`
   column that is not empty.
 - `kev`: Findings in the known-exploited list; empty with Trivy.
-- `total`: All findings of the image, without the suppressed ones.
+- `total`: Active findings of the image, excluding suppressed and accepted findings.
 - `suppressed`: Findings taken out by VEX statements.
+- `accepted`: Findings covered by accepted risks.
 - `unsupported_os`: Distribution whose OS packages the scanner could not match,
   such as `gentoo 2.14`; otherwise empty.
 - `error`: Why the image could not be scanned; empty for a scanned image.
 
 ```csv
-file,image,platform,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,unsupported_os,error
-,docker.io/library/git-signer:trial,,Deployment/git-signer,,,,,,,,,,,image has no registry digest
-images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb99...,linux/arm64,Deployment/cache,2,68,94,69,0,21,0,233,1,,
-images/ghcr.io/nubis-weather/nubis/1679b085581f-linux-arm64.csv,ghcr.io/nubis-weather/nubis@sha256:1679b085...,linux/arm64,Deployment/nubis,0,9,3,0,0,12,0,12,0,,
+file,image,platform,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,accepted,unsupported_os,error
+,docker.io/library/git-signer:trial,,Deployment/git-signer,,,,,,,,,,,,image has no registry digest
+images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb99...,linux/arm64,Deployment/cache,2,68,94,69,0,21,0,233,1,1,,
+images/ghcr.io/nubis-weather/nubis/1679b085581f-linux-arm64.csv,ghcr.io/nubis-weather/nubis@sha256:1679b085...,linux/arm64,Deployment/nubis,0,9,3,0,0,12,0,12,0,0,,
 ```
 
 The digests in the example are shortened; the file holds them in full.
@@ -207,7 +211,7 @@ The columns are the same in every namespace, and a count that does not apply is
 blank, not zero. With `severities: [critical, high]` the valkey line becomes:
 
 ```csv
-images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb99...,linux/arm64,Deployment/cache,2,68,,,,6,0,70,1,,
+images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb99...,linux/arm64,Deployment/cache,2,68,,,,6,0,70,1,1,,
 ```
 
 The three blanks are `medium`, `low` and `unknown`. The `fixed`, `kev` and `total`
@@ -390,7 +394,7 @@ packages, such as `linux-libc-dev`, `linux-headers-*`, `linux-kbuild-*` and
 
 A finding keeps its `first_seen` date across the tags, digests, platforms and
 workloads of an image repository, and when its package is upgraded. The date
-is recorded also while the finding is suppressed or its severity is not selected.
+is recorded also while the finding is suppressed, accepted or its severity is not selected.
 
 A new date starts when:
 
@@ -407,8 +411,9 @@ image has one finding with ID `END-OF-LIFE`, severity `critical` and state
 for example `debian` and `10`. There is no fix, advisory alias, package type,
 location, risk data or publication date. A VEX statement naming `END-OF-LIFE`
 with the image as its product moves this line to `suppressed.csv`, where it
-comes first among the suppressed findings of that image. A `.spec.severities`
-that leaves out `critical` excludes it from both files and all counts.
+comes first among the suppressed findings of that image. An accepted risk naming
+`END-OF-LIFE` for the image moves the active finding to `accepted.csv`.
+Leaving `critical` out of `.spec.severities` excludes it from all files and counts.
 
 ### suppressed.csv
 
@@ -446,10 +451,35 @@ not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,
 - The `fixed` in the `vex` column is the status of the VEX statement. It is not
   the `fixed` of the `state` column, which says that a fixed version exists.
 
+### accepted.csv
+
+This file lists the findings covered by [accepted risks](scannerconfig.md#accepted-risks),
+in the same order as `suppressed.csv`. A finding suppressed by VEX stays in
+`suppressed.csv`. Only selected severities count: the number of lines after the
+header is `.status.findings.accepted`.
+
+- `expires`: When the acceptance ends, in RFC 3339 UTC. If several entries apply,
+  the one ending last is shown.
+- `severity` to `workloads`: The first 13 columns of an [image's file](#image-files).
+- `file`: Path of the image's file in the archive.
+- `document`: Path of the accepted-risk document in the source artifact.
+- `author`: Who accepted the risk.
+- `timestamp`: When the acceptance began, in RFC 3339 UTC.
+- `reason`: Why the risk was accepted.
+- `published_date` and `first_seen`: The last two columns of an image's file.
+
+```csv
+expires,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,author,timestamp,reason,published_date,first_seen
+2027-02-01T00:00:00Z,high,not-fixed,CVE-2026-148636,,perl-base,5.40.1-6+deb13u1,,deb,1.1,,0.83,/var/lib/dpkg/status,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,security/accepted-risks/apps.json,platform-team@example.org,2026-12-31T10:00:00Z,Debian 13 has no fixed perl-base yet.,2026-12-09,2026-12-26
+```
+
+At expiry, a finding still present returns to its image's file with its original
+`first_seen`.
+
 ### vulnerabilities.csv
 
 This file says what each vulnerability is. It has one line per ID of the image
-files and of `suppressed.csv`, sorted by ID, and none for `END-OF-LIFE`.
+files, `suppressed.csv` and `accepted.csv`, sorted by ID, and none for `END-OF-LIFE`.
 
 - `id`: The ID, as on the finding lines.
 - `aliases`: The other IDs of the vulnerability, as on the finding lines.
@@ -528,7 +558,7 @@ grep -w 'CVE-2026-97047' vulnerabilities.csv
 # Which findings have a vulnerability published in December 2026?
 grep -rE ',2026-12-[0-9]{2},[0-9-]+$' images/
 
-# What first appeared on December 26, suppressed findings included?
+# What first appeared on December 26, including suppressed and accepted findings?
 grep -r ',2026-12-26$' .
 
 # Which findings have been open since before December 2026?
@@ -536,6 +566,12 @@ find images -name '*.csv' -type f -exec awk -F, 'FNR > 1 && $NF < "2026-12-01"' 
 
 # Was a finding suppressed, and why?
 grep 'CVE-2026-119586' suppressed.csv
+
+# Which accepted risks expire in February 2027?
+grep '^2027-02-' accepted.csv
+
+# Who accepted this finding, and why?
+grep -w 'CVE-2026-148636' accepted.csv
 
 # Which images could not be scanned?
 awk -F, 'NR > 1 && $1 == ""' index.csv
