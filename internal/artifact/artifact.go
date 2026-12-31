@@ -66,7 +66,7 @@ var severities = []fluxcdv1.Severity{
 var (
 	scanHeader = []string{"scanner", "version", "severities"}
 
-	vulnerabilityHeader = []string{"id", "aliases", "title", "description", "url"}
+	vulnerabilityHeader = []string{"id", "aliases", "severity", "cvss", "cvss_vector", "title", "description", "url"}
 
 	indexHeader = []string{
 		"file", "image", "platform", "workloads", "critical", "high", "medium", "low", "unknown",
@@ -226,7 +226,7 @@ func Write(dir string, scan Scan, firstSeen func(image, finding int) time.Time) 
 		total      counts
 	)
 	taken := newFileSet()
-	vulnerabilities := make(vulnerabilityRows)
+	vulnerabilities := vulnerabilityRows{selected: make(map[string]*vulnerabilityRow), cvss: make(map[string]cvssCells)}
 	for _, e := range entries {
 		workloads := joinList(e.image.Workloads)
 		platform := ""
@@ -277,7 +277,7 @@ func Write(dir string, scan Scan, firstSeen func(image, finding int) time.Time) 
 	if len(accepted) > 0 {
 		tables = append(tables, table{name: AcceptedFile, header: acceptedHeader, rows: accepted})
 	}
-	if len(vulnerabilities) > 0 {
+	if len(vulnerabilities.selected) > 0 {
 		tables = append(tables, table{name: VulnerabilitiesFile, header: vulnerabilityHeader, rows: vulnerabilities.cells()})
 	}
 

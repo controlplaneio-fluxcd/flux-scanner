@@ -128,7 +128,7 @@ func TestServer(t *testing.T) {
 	g.Expect(status.Engine).To(Equal("trivy"))
 	g.Expect(status.EngineVersion).To(Equal(s.engine.Info().Version))
 	g.Expect(status.SBOMRevision).To(Equal(3))
-	g.Expect(status.ScanRevision).To(Equal(4))
+	g.Expect(status.ScanRevision).To(Equal(5))
 	g.Expect(status.KnownExploited).To(BeFalse())
 	g.Expect(status.Ready).To(BeTrue())
 	g.Expect(status.Database.Downloaded).To(BeTrue())
@@ -159,6 +159,11 @@ func TestServer(t *testing.T) {
 	g.Expect(result.SBOMRevision).To(Equal(3))
 	g.Expect(result.Database).To(Equal(s.database))
 	g.Expect(result.Findings).To(ConsistOf(javaFindings()))
+	g.Expect(result.Vulnerabilities).To(ContainElement(And(
+		HaveField("ID", "CVE-2099-0010"),
+		HaveField("CVSSVector", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/MA:N"),
+		HaveField("CVSS", Equal(new(9.8))),
+	)))
 
 	// A newer build without the advisories of Java is published. The
 	// scanner downloads it, checks it, switches to it, and scans the

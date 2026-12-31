@@ -1,5 +1,5 @@
-id,aliases,title,description,url
-CVE-2026-119586,,,,
-CVE-2026-148636,,Perl advisory,,
-CVE-2026-151129,,,,
-CVE-2026-30001,,,,
+id,aliases,severity,cvss,cvss_vector,title,description,url
+CVE-2026-119586,,high,,,,,
+CVE-2026-148636,,critical,9.8,CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H,Perl advisory,,
+CVE-2026-151129,,critical,,,,,
+CVE-2026-30001,,high,,,,,

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
 
@@ -62,16 +63,25 @@ type decisionRow struct {
 	cells   []string
 }
 
-// vulnerabilityRows collects the aliases and record of each ID written to the archive.
-type vulnerabilityRows map[string]*vulnerabilityRow
-
-type vulnerabilityRow struct {
-	record  scanner.Vulnerability
-	aliases []string
+// vulnerabilityRows collects the details of each ID written to the archive.
+type vulnerabilityRows struct {
+	selected map[string]*vulnerabilityRow
+	cvss     map[string]cvssCells
 }
 
-// addImage takes aliases from the selected rows and keeps the first record in
-// index order with a description, or the first with any text if none has one.
+type cvssCells struct {
+	score  string
+	vector string
+}
+
+type vulnerabilityRow struct {
+	record   scanner.Vulnerability
+	aliases  []string
+	severity int
+}
+
+// addImage takes aliases and the highest severity from selected rows. In index
+// order it keeps the first CVSS pair and the first record with the best text rank.
 func (rows vulnerabilityRows) addImage(records []scanner.Vulnerability, findings, suppressed, accepted [][]string) {
 	byID := make(map[string]scanner.Vulnerability, len(records))
 	for _, v := range records {
@@ -81,16 +91,23 @@ func (rows vulnerabilityRows) addImage(records []scanner.Vulnerability, findings
 			byID[id] = v
 		}
 	}
+	// An image can supply the first vector even if its finding of this ID was filtered out.
+	for id, v := range byID {
+		if v.CVSS != nil && v.CVSSVector != "" && rows.cvss[id].vector == "" {
+			rows.cvss[id] = cvssCells{score: strconv.FormatFloat(*v.CVSS, 'f', 1, 64), vector: v.CVSSVector}
+		}
+	}
 	add := func(cells []string) {
 		id := cells[colID]
 		if id == "" || id == scanner.EndOfLifeID {
 			return
 		}
-		row := rows[id]
+		row := rows.selected[id]
 		if row == nil {
-			row = &vulnerabilityRow{}
-			rows[id] = row
+			row = &vulnerabilityRow{severity: len(severities)}
+			rows.selected[id] = row
 		}
+		row.severity = min(row.severity, slices.Index(severities, fluxcdv1.Severity(cells[colSeverity])))
 		if v := byID[id]; v.TextRank() > row.record.TextRank() {
 			row.record = v
 		}
@@ -111,11 +128,13 @@ func (rows vulnerabilityRows) addImage(records []scanner.Vulnerability, findings
 
 // cells returns the vulnerability rows in ID order.
 func (rows vulnerabilityRows) cells() [][]string {
-	cells := make([][]string, 0, len(rows))
-	for _, id := range slices.Sorted(maps.Keys(rows)) {
-		row := rows[id]
+	cells := make([][]string, 0, len(rows.selected))
+	for _, id := range slices.Sorted(maps.Keys(rows.selected)) {
+		row := rows.selected[id]
+		pair := rows.cvss[id]
 		v := row.record
-		cells = append(cells, []string{id, joinList(row.aliases), cleanCell(v.Title), cleanCell(v.Description), cleanCell(v.URL)})
+		cells = append(cells, []string{id, joinList(row.aliases), string(severities[row.severity]), pair.score, pair.vector,
+			cleanCell(v.Title), cleanCell(v.Description), cleanCell(v.URL)})
 	}
 	return cells
 }

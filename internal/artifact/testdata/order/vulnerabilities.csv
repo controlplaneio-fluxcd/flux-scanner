@@ -1,8 +1,8 @@
-id,aliases,title,description,url
-CVE-2026-50000,,,,
-CVE-2026-50001,,,,
-CVE-2026-50002,,,,
-CVE-2026-50003,,,,
-CVE-2026-50004,ALAS-1;GHSA-b;GHSA-c GHSA-d,,,
-CVE-2026-50005,,,,
-CVE-2026-50006,,,,
+id,aliases,severity,cvss,cvss_vector,title,description,url
+CVE-2026-50000,,low,,,,,
+CVE-2026-50001,,medium,,,,,
+CVE-2026-50002,,critical,,,,,
+CVE-2026-50003,,critical,,,,,
+CVE-2026-50004,ALAS-1;GHSA-b;GHSA-c GHSA-d,high,,,,,
+CVE-2026-50005,,unknown,,,,,
+CVE-2026-50006,,unknown,,,,,

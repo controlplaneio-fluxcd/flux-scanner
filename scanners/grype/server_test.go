@@ -139,7 +139,7 @@ func TestServer(t *testing.T) {
 	g.Expect(status.EngineVersion).To(Equal(grypeVersion()))
 	g.Expect(status.EngineVersion).To(MatchRegexp(`^\d+\.\d+\.\d+$`))
 	g.Expect(status.SBOMRevision).To(Equal(2))
-	g.Expect(status.ScanRevision).To(Equal(3))
+	g.Expect(status.ScanRevision).To(Equal(4))
 	g.Expect(status.KnownExploited).To(BeTrue())
 	g.Expect(status.JavaIndex).To(BeNil())
 	g.Expect(s.update()).To(MatchError(ContainSubstring("404 Not Found")))

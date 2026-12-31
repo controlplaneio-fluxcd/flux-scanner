@@ -36,6 +36,9 @@ import (
 const (
 	testDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	testImage  = "registry.invalid/apps/demo@" + testDigest
+
+	availabilityVector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+	criticalVector     = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
 )
 
 var (
@@ -252,6 +255,11 @@ func archiveWith(t *testing.T, name string, content []byte) []byte {
 	return archive.Bytes()
 }
 
+// cvss31 returns a CVSS v3.1 severity for a Grype database fixture.
+func cvss31(sourceName string, rank int, vector string) v6.Severity {
+	return v6.Severity{Scheme: v6.SeveritySchemeCVSS, Source: sourceName, Rank: rank, Value: v6.CVSSSeverity{Version: "3.1", Vector: vector}}
+}
+
 // writeTestDatabase writes a small Grype database to dir as an archive of
 // Anchore holds it: one SQLite file without its indexes, which the import
 // adds. It has the records that the packages of the test SBOM match, one
@@ -307,22 +315,21 @@ func writeTestDatabase(t *testing.T, dir string, built time.Time, opts databaseO
 	v4 := record(github, "GHSA-mini-0004-bbbb", "critical")
 	v5 := record(debian, "CVE-2099-0005", "high")
 	v6a := record(debian, "CVE-2099-0006", "negligible")
+	v6a.BlobValue.Severities = append(v6a.BlobValue.Severities, cvss31("", 1, criticalVector))
 	v6a.PublishedDate = new(time.Time)
 	v7 := record(debian, "CVE-2099-0007", "")
 	v1nvd := record(nvd, v1.Name, "medium")
 	v1nvd.BlobValue.Description = "NVD description for 1"
+	v1nvd.BlobValue.Severities = []v6.Severity{cvss31("cna@example.org", 1, criticalVector), cvss31("nvd@nist.gov", 2, availabilityVector)}
 	v1nvd.PublishedDate = new(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
 	v2nvd := record(nvd, v2.Name, "medium")
 	v2nvd.BlobValue.Description = "NVD description for 2"
+	v2nvd.BlobValue.Severities = []v6.Severity{cvss31("cna@example.org", 1, availabilityVector)}
 	v2nvd.PublishedDate = new(time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC))
 	v3nvd := record(nvd, "CVE-2099-0003", "")
 	v3nvd.BlobValue.Description = "NVD description for 3"
 	v3nvd.PublishedDate = new(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
-	v3nvd.BlobValue.Severities = []v6.Severity{{
-		Scheme: v6.SeveritySchemeCVSS,
-		Source: "nvd@nist.gov",
-		Value:  v6.CVSSSeverity{Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H", Version: "3.1"},
-	}}
+	v3nvd.BlobValue.Severities = []v6.Severity{cvss31("nvd@nist.gov", 1, availabilityVector)}
 	v8 := record(debian, extraFindingID, "medium")
 	// Only another distribution dates this CVE; NVD has no record for it.
 	v6other := record(provider("fedora"), v6a.Name, "medium")

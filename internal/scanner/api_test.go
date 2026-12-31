@@ -25,7 +25,7 @@ func TestVulnerabilityList_DescriptionLimit(t *testing.T) {
 		{"invalid UTF-8 at the cut", prefix + "\xff界", prefix + "…"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			list := VulnerabilityList(map[string]Vulnerability{"ID": {ID: "ID", Description: tt.text}})
+			list := VulnerabilityList(map[string]Vulnerability{"ID": {ID: "ID", Description: tt.text}}, nil)
 			NewWithT(t).Expect(list).To(Equal([]Vulnerability{{ID: "ID", Description: tt.want}}))
 		})
 	}
@@ -147,6 +147,11 @@ func TestAPI_JSON(t *testing.T) {
 				`"findings":[{"id":"CVE-2026-0001","severity":"high","state":"fixed","package":"openssl",` +
 				`"version":"3.5.0","fix":["3.5.1"],"purl":"pkg:deb/debian/openssl@3.5.0","type":"deb","location":"/var/lib/dpkg/status"}],` +
 				`"vulnerabilities":[{"id":"CVE-2026-0001","description":"A test advisory","url":"https://example.org/1"}]}`,
+		},
+		{
+			name:  "zero base score",
+			value: Vulnerability{ID: "CVE-1", CVSS: new(0.0), CVSSVector: "AV:N/AC:L/Au:N/C:N/I:N/A:N"},
+			want:  `{"id":"CVE-1","cvss":0,"cvssVector":"AV:N/AC:L/Au:N/C:N/I:N/A:N"}`,
 		},
 		{
 			name: "scan result of an image of a distribution without advisories",

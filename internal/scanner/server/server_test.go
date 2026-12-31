@@ -152,6 +152,11 @@ func TestServer_UploadAndFindings(t *testing.T) {
 		ScanRevision:  1,
 		Database:      fake.DefaultDatabaseBuild,
 		Findings:      fake.Findings(imageA, linuxArm64, fake.DefaultAdvisories()),
+		Vulnerabilities: []scanner.Vulnerability{
+			{ID: "CVE-2026-0001", CVSS: new(9.8), CVSSVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"},
+			{ID: "CVE-2026-0003", CVSS: new(0.0), CVSSVector: "AV:N/AC:L/Au:N/C:N/I:N/A:N"},
+			{ID: "GO-2026-0002"},
+		},
 	}))
 	g.Expect(result.Findings).To(HaveLen(3))
 
@@ -950,6 +955,7 @@ func TestServer_ScanRevision(t *testing.T) {
 	result, err := s.Store().ReadFindings(key)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.ScanRevision).To(BeZero())
+	g.Expect(result.Vulnerabilities).To(BeEmpty(), "a stored result without vulnerability records still reads")
 
 	var scans atomic.Int32
 	s.Engine.OnScan(func(context.Context, string, string) error {

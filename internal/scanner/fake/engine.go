@@ -75,6 +75,9 @@ type Advisory struct {
 	// Severity is its severity.
 	Severity fluxcdv1.Severity `json:"severity"`
 
+	// CVSSVector is the advisory's vector, when known.
+	CVSSVector string `json:"cvssVector,omitempty"`
+
 	// State says whether it has a fix.
 	State scanner.FixState `json:"state"`
 
@@ -91,12 +94,13 @@ type Advisory struct {
 func DefaultAdvisories() []Advisory {
 	return []Advisory{
 		{
-			Package:  "libfake",
-			ID:       "CVE-2026-0001",
-			Severity: fluxcdv1.SeverityCritical,
-			State:    scanner.FixStateFixed,
-			Fix:      []string{"2.0.1"},
-			KEV:      true,
+			Package:    "libfake",
+			ID:         "CVE-2026-0001",
+			CVSSVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+			Severity:   fluxcdv1.SeverityCritical,
+			State:      scanner.FixStateFixed,
+			Fix:        []string{"2.0.1"},
+			KEV:        true,
 		},
 		{
 			Package:  "stdlib",
@@ -106,10 +110,11 @@ func DefaultAdvisories() []Advisory {
 			State:    scanner.FixStateNotFixed,
 		},
 		{
-			Package:  "libfake",
-			ID:       "CVE-2026-0003",
-			Severity: fluxcdv1.SeverityLow,
-			State:    scanner.FixStateWontFix,
+			Package:    "libfake",
+			ID:         "CVE-2026-0003",
+			CVSSVector: "AV:N/AC:L/Au:N/C:N/I:N/A:N",
+			Severity:   fluxcdv1.SeverityLow,
+			State:      scanner.FixStateWontFix,
 		},
 	}
 }
@@ -161,18 +166,20 @@ func Packages(image string, platform scanner.Platform) []Package {
 // against a database with the given advisories: one finding per advisory
 // and package of its name, in the order of the advisories.
 func Findings(image string, platform scanner.Platform, advisories []Advisory) []scanner.Finding {
-	return match(Packages(image, platform), advisories)
+	return match(Packages(image, platform), advisories).Findings
 }
 
 // match reports every advisory for every package of its name.
-func match(packages []Package, advisories []Advisory) []scanner.Finding {
-	findings := []scanner.Finding{}
+func match(packages []Package, advisories []Advisory) scanner.EngineScan {
+	result := scanner.EngineScan{Findings: []scanner.Finding{}}
+	byID := make(map[string]scanner.Vulnerability)
+	candidates := make(map[string][]scanner.CVSSCandidate)
 	for _, advisory := range advisories {
 		for _, pkg := range packages {
 			if pkg.Name != advisory.Package {
 				continue
 			}
-			findings = append(findings, scanner.Finding{
+			result.Findings = append(result.Findings, scanner.Finding{
 				ID:       advisory.ID,
 				Aliases:  advisory.Aliases,
 				Severity: advisory.Severity,
@@ -185,9 +192,14 @@ func match(packages []Package, advisories []Advisory) []scanner.Finding {
 				Location: pkg.Location,
 				KEV:      advisory.KEV,
 			})
+			if advisory.ID != scanner.EndOfLifeID {
+				byID[advisory.ID] = scanner.Vulnerability{ID: advisory.ID}
+				candidates[advisory.ID] = append(candidates[advisory.ID], scanner.CVSSCandidate{Vector: advisory.CVSSVector})
+			}
 		}
 	}
-	return findings
+	result.Vulnerabilities = scanner.VulnerabilityList(byID, candidates)
+	return result
 }
 
 // JarSHA1 returns the SHA-1 digest of the one Java archive that the
@@ -370,7 +382,9 @@ func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanne
 	if err != nil {
 		return scanner.EngineScan{}, err
 	}
-	return scanner.EngineScan{Findings: match(sbom.Packages, build.Advisories), UnsupportedOS: unsupportedOS}, nil
+	result := match(sbom.Packages, build.Advisories)
+	result.UnsupportedOS = unsupportedOS
+	return result, nil
 }
 
 // Database returns the vulnerability database of the engine.

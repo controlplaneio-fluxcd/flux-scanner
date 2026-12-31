@@ -1,5 +1,5 @@
-id,aliases,title,description,url
-CVE-2026-148636,,,,
-CVE-2026-40001,,,"First line, second ""line"".",https://example.org/advisory
-CVE-2026-40002,,,,
-CVE-2026-40003,,,,
+id,aliases,severity,cvss,cvss_vector,title,description,url
+CVE-2026-148636,,critical,,,,,
+CVE-2026-40001,,high,,,,"First line, second ""line"".",https://example.org/advisory
+CVE-2026-40002,,low,,,,,
+CVE-2026-40003,,medium,,,,,

@@ -1,2 +1,2 @@
-id,aliases,title,description,url
-CVE-2026-151129,,,,
+id,aliases,severity,cvss,cvss_vector,title,description,url
+CVE-2026-151129,,critical,,,,,

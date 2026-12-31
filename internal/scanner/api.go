@@ -132,10 +132,12 @@ type ScanResult struct {
 
 // Vulnerability describes a vulnerability independently of the packages it affects.
 type Vulnerability struct {
-	ID          string `json:"id"`
-	Title       string `json:"title,omitempty"`
-	Description string `json:"description,omitempty"`
-	URL         string `json:"url,omitempty"`
+	ID          string   `json:"id"`
+	CVSS        *float64 `json:"cvss,omitempty"`
+	CVSSVector  string   `json:"cvssVector,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	Description string   `json:"description,omitempty"`
+	URL         string   `json:"url,omitempty"`
 }
 
 // ImagesInUse is the full list of the images that pods run, which the

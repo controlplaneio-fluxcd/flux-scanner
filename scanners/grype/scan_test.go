@@ -195,11 +195,11 @@ func TestScan(t *testing.T) {
 
 func testVulnerabilities() []scanner.Vulnerability {
 	return []scanner.Vulnerability{
-		{ID: "CVE-2099-0001", Description: "NVD description for 1", URL: "https://example.org/debian/1"},
-		{ID: "CVE-2099-0002", Description: "test record"},
-		{ID: "CVE-2099-0006", Description: "test record"},
+		{ID: "CVE-2099-0001", CVSSVector: availabilityVector, CVSS: new(7.5), Description: "NVD description for 1", URL: "https://example.org/debian/1"},
+		{ID: "CVE-2099-0002", CVSSVector: availabilityVector, CVSS: new(7.5), Description: "test record"},
+		{ID: "CVE-2099-0006", CVSSVector: criticalVector, CVSS: new(9.8), Description: "test record"},
 		{ID: "CVE-2099-0007", Description: "test record"},
-		{ID: "GHSA-mini-0003-aaaa", Description: "GitHub advisory summary", URL: "https://example.org/github/3"},
+		{ID: "GHSA-mini-0003-aaaa", CVSSVector: availabilityVector, CVSS: new(7.5), Description: "GitHub advisory summary", URL: "https://example.org/github/3"},
 	}
 }
 
@@ -1162,17 +1162,22 @@ func TestAddMatchRecord(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
+			tt.other.Cvss = []vulnerability.Cvss{
+				{Vector: criticalVector, Type: "Primary"},
+				{Vector: availabilityVector, Source: "nvd@nist.gov", Type: "Secondary"},
+			}
 			matches := []match.Match{
 				{Vulnerability: vulnerability.Vulnerability{Reference: vulnerability.Reference{ID: id, Namespace: "one"}, Metadata: &tt.want}},
 				{Vulnerability: vulnerability.Vulnerability{Reference: vulnerability.Reference{ID: id, Namespace: "two"}, Metadata: &tt.other}},
 			}
 			for range 2 {
 				byID := make(map[string]scanner.Vulnerability)
+				candidates := make(map[string][]scanner.CVSSCandidate)
 				for _, m := range matches {
-					addMatchRecord(byID, m)
+					addMatchRecord(byID, candidates, m)
 				}
-				g.Expect(scanner.VulnerabilityList(byID)).To(Equal([]scanner.Vulnerability{{
-					ID: id, Description: tt.want.Description, URL: tt.want.DataSource,
+				g.Expect(scanner.VulnerabilityList(byID, candidates)).To(Equal([]scanner.Vulnerability{{
+					ID: id, CVSSVector: availabilityVector, CVSS: new(7.5), Description: tt.want.Description, URL: tt.want.DataSource,
 				}}))
 				slices.Reverse(matches)
 			}
@@ -1193,7 +1198,8 @@ func TestFillFromNVD(t *testing.T) {
 
 	findings := []scanner.Finding{{ID: "GHSA-no-cve"}, {ID: "GO-2099-0001", Aliases: []string{"GHSA-no-cve"}}}
 	byID := make(map[string]scanner.Vulnerability)
-	g.Expect(fillFromNVD(ctx, db, findings, byID)).To(Succeed())
+	candidates := make(map[string][]scanner.CVSSCandidate)
+	g.Expect(fillFromNVD(ctx, db, findings, byID, candidates)).To(Succeed())
 	g.Expect(queries).To(BeZero())
 	g.Expect(findings[0].Published).To(BeNil())
 	g.Expect(findings[1].Published).To(BeNil())
@@ -1208,7 +1214,7 @@ func TestFillFromNVD(t *testing.T) {
 	for _, f := range findings {
 		byID[f.ID] = scanner.Vulnerability{ID: f.ID}
 	}
-	g.Expect(fillFromNVD(ctx, db, findings, byID)).To(Succeed())
+	g.Expect(fillFromNVD(ctx, db, findings, byID, candidates)).To(Succeed())
 	g.Expect(queries).To(Equal(2))
 	want := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	for _, f := range findings {
@@ -1219,6 +1225,82 @@ func TestFillFromNVD(t *testing.T) {
 	}
 }
 
+func TestFillFromNVDAdvisoryVectors(t *testing.T) {
+	g := NewWithT(t)
+	p := newPublisher(t)
+	p.publish(built)
+	engine := newTestEngine(p)
+	build, err := engine.database.openBuild(download(t, engine))
+	g.Expect(err).NotTo(HaveOccurred())
+	db := build.reader.(databaseReader).GetDB()
+
+	const cve = "CVE-2099-0001"
+	const cnaOnly = "CVE-2099-0002"
+	const advisory = "GHSA-multi"
+	for _, tt := range []struct {
+		name        string
+		findings    []scanner.Finding
+		want        string
+		score       float64
+		description string
+	}{
+		{"CVE ID takes precedence over aliases", []scanner.Finding{{ID: cve, Aliases: []string{cnaOnly}}}, availabilityVector, 7.5, "NVD description for 1"},
+		{"primary CNA competes with advisory", []scanner.Finding{{ID: cnaOnly}}, criticalVector, 9.8, "NVD description for 2"},
+		{"single CVE among aliases", []scanner.Finding{{ID: advisory, Aliases: []string{"ALIAS", cve}}}, availabilityVector, 7.5, "NVD description for 1"},
+		{"two CVE aliases", []scanner.Finding{{ID: advisory, Aliases: []string{cve, cnaOnly}}}, criticalVector, 9.8, "NVD description for 1"},
+		{"two CVE aliases across matches, NVD vector first", []scanner.Finding{
+			{ID: advisory, Aliases: []string{cve}}, {ID: advisory, Aliases: []string{cnaOnly}},
+		}, criticalVector, 9.8, "NVD description for 1"},
+		{"two CVE aliases across matches, NVD vector last", []scanner.Finding{
+			{ID: advisory, Aliases: []string{cnaOnly}}, {ID: advisory, Aliases: []string{cve}},
+		}, criticalVector, 9.8, "NVD description for 2"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			id := tt.findings[0].ID
+			byID := map[string]scanner.Vulnerability{id: {ID: id}}
+			candidates := map[string][]scanner.CVSSCandidate{id: {{Vector: criticalVector}}}
+			g.Expect(fillFromNVD(ctx, db, tt.findings, byID, candidates)).To(Succeed())
+			g.Expect(tt.findings[0].Published).NotTo(BeNil())
+			v := scanner.VulnerabilityList(byID, candidates)[0]
+			g.Expect(v.CVSSVector).To(Equal(tt.want))
+			g.Expect(v.CVSS).To(HaveValue(Equal(tt.score)))
+			g.Expect(v.Description).To(Equal(tt.description))
+		})
+	}
+}
+
+// nvdTestDB writes the NVD handles to a temporary Grype database.
+func nvdTestDB(t *testing.T, handles ...*v6.VulnerabilityHandle) *gorm.DB {
+	t.Helper()
+	g := NewWithT(t)
+	w, err := v6.NewWriter(v6.Config{DBDirPath: t.TempDir(), CacheSizeKiB: 4096})
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Cleanup(func() { g.Expect(w.Close()).To(Succeed()) })
+	g.Expect(w.AddVulnerabilities(handles...)).To(Succeed())
+	return w.(databaseReader).GetDB()
+}
+
+func TestFillFromNVDInvalidSeverity(t *testing.T) {
+	g := NewWithT(t)
+	const id = "CVE-2099-0001"
+	published := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	db := nvdTestDB(t, &v6.VulnerabilityHandle{
+		Name: id, Provider: &v6.Provider{ID: "nvd"}, PublishedDate: &published,
+		BlobValue: &v6.VulnerabilityBlob{ID: id, Description: "NVD description", Severities: []v6.Severity{
+			cvss31("cna@example.org", 1, ""), cvss31("nvd@nist.gov", 2, availabilityVector),
+		}},
+	})
+	findings := []scanner.Finding{{ID: id}}
+	byID := map[string]scanner.Vulnerability{id: {ID: id}}
+	candidates := make(map[string][]scanner.CVSSCandidate)
+	g.Expect(fillFromNVD(ctx, db, findings, byID, candidates)).To(Succeed())
+	g.Expect(findings[0].Published).To(HaveValue(Equal(published)))
+	g.Expect(scanner.VulnerabilityList(byID, candidates)).To(Equal([]scanner.Vulnerability{{
+		ID: id, Description: "NVD description", CVSSVector: availabilityVector, CVSS: new(7.5),
+	}}))
+}
+
 func TestFillFromNVDDuplicateHandles(t *testing.T) {
 	const id = "CVE-2099-0001"
 	early := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -1226,25 +1308,28 @@ func TestFillFromNVDDuplicateHandles(t *testing.T) {
 	for _, order := range []string{"early first", "late first"} {
 		t.Run(order, func(t *testing.T) {
 			g := NewWithT(t)
-			w, err := v6.NewWriter(v6.Config{DBDirPath: t.TempDir(), CacheSizeKiB: 4096})
-			g.Expect(err).NotTo(HaveOccurred())
-			t.Cleanup(func() { g.Expect(w.Close()).To(Succeed()) })
-
 			nvd := &v6.Provider{ID: "nvd"}
 			handles := []*v6.VulnerabilityHandle{
-				{Name: id, Provider: nvd, PublishedDate: &early, BlobValue: &v6.VulnerabilityBlob{ID: id, Description: "Zulu"}},
-				{Name: id, Provider: nvd, PublishedDate: &late, BlobValue: &v6.VulnerabilityBlob{ID: id, Description: "Alpha"}},
+				{Name: id, Provider: nvd, PublishedDate: &early, BlobValue: &v6.VulnerabilityBlob{
+					ID: id, Description: "Zulu", Severities: []v6.Severity{cvss31("nvd@nist.gov", 1, availabilityVector)},
+				}},
+				{Name: id, Provider: nvd, PublishedDate: &late, BlobValue: &v6.VulnerabilityBlob{
+					ID: id, Description: "Alpha", Severities: []v6.Severity{cvss31("cna@example.org", 1, criticalVector)},
+				}},
 			}
 			if order == "late first" {
 				slices.Reverse(handles)
 			}
-			g.Expect(w.AddVulnerabilities(handles...)).To(Succeed())
+			db := nvdTestDB(t, handles...)
 
 			findings := []scanner.Finding{{ID: id}}
 			byID := map[string]scanner.Vulnerability{id: {ID: id}}
-			g.Expect(fillFromNVD(ctx, w.(databaseReader).GetDB(), findings, byID)).To(Succeed())
+			candidates := make(map[string][]scanner.CVSSCandidate)
+			g.Expect(fillFromNVD(ctx, db, findings, byID, candidates)).To(Succeed())
 			g.Expect(findings[0].Published).To(HaveValue(Equal(early)))
-			g.Expect(byID[id].Description).To(Equal("Alpha"))
+			g.Expect(scanner.VulnerabilityList(byID, candidates)).To(Equal([]scanner.Vulnerability{{
+				ID: id, Description: "Alpha", CVSSVector: availabilityVector, CVSS: new(7.5),
+			}}))
 		})
 	}
 }
