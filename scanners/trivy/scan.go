@@ -347,7 +347,7 @@ func mapReport(report types.Report) scanner.EngineScan {
 			})
 		}
 	}
-	scanned.Vulnerabilities = scanner.VulnerabilityList(byID)
+	scanned.Vulnerabilities = scanner.VulnerabilityList(byID, nil)
 	return scanned
 }
 

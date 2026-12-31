@@ -493,7 +493,7 @@ func (provider *skippedLookups) findMatches(ctx context.Context, packages []gryp
 	if err := fillFromNVD(ctx, provider.distribution.GetDB(), findings, byID); err != nil {
 		return scanner.EngineScan{}, err
 	}
-	return scanner.EngineScan{Findings: findings, Vulnerabilities: scanner.VulnerabilityList(byID)}, nil
+	return scanner.EngineScan{Findings: findings, Vulnerabilities: scanner.VulnerabilityList(byID, nil)}, nil
 }
 
 // addMatchRecord considers the matched advisory as the image's record for its ID.

@@ -106,13 +106,14 @@ func AddVulnerability(byID map[string]Vulnerability, v Vulnerability) {
 	}
 }
 
-// VulnerabilityList returns an image's records in ID order with descriptions
-// bounded before the scan is stored or sent to another process.
-func VulnerabilityList(byID map[string]Vulnerability) []Vulnerability {
+// VulnerabilityList returns an image's records in ID order with bounded descriptions.
+// It takes each ID's CVSS vector and base score from the candidates of all its matches.
+func VulnerabilityList(byID map[string]Vulnerability, candidates map[string][]CVSSCandidate) []Vulnerability {
 	list := slices.Grow([]Vulnerability(nil), len(byID))
 	for _, id := range slices.Sorted(maps.Keys(byID)) {
 		v := byID[id]
 		v.Description = cutDescription(v.Description)
+		v.CVSSVector, v.CVSS = selectCVSS(candidates[id])
 		list = append(list, v)
 	}
 	return list

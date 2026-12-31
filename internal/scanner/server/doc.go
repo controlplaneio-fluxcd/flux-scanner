@@ -134,8 +134,10 @@
 //
 // Alongside findings, vulnerabilities lists each vulnerability ID once per image,
 // excluding END-OF-LIFE. A record has id and, when known, title, description
-// and url. Descriptions are at most 4,000 characters including the ellipsis
-// when cut. A missing list means there are no vulnerability records.
+// and url. cvssVector is the CVSS vector and cvss is its numeric base score,
+// including zero. Both are omitted when no vector is known. Descriptions are
+// at most 4,000 characters including the ellipsis when cut. A missing list
+// means there are no vulnerability records.
 //
 // Findings are served only next to the SBOM they were made from, and for
 // as long as that SBOM is stored, also when the database has become too

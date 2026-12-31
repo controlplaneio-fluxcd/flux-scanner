@@ -483,17 +483,25 @@ files, `suppressed.csv` and `accepted.csv`, sorted by ID, and none for `END-OF-L
 
 - `id`: The ID, as on the finding lines.
 - `aliases`: The other IDs of the vulnerability, as on the finding lines.
+- `severity`: The highest severity of the lines of this ID in the archive. A
+  finding line of one package can have a lower one.
+- `cvss`: The CVSS base score, from `0.0` to `10.0`.
+- `cvss_vector`: The CVSS vector the score is computed from. Metrics other than
+  the base ones, such as the exploit maturity, are kept in the vector and do not
+  change the score.
 - `title`: A one-line title; empty with Grype.
 - `description`: What the vulnerability is. A text longer than 4,000 characters
   is cut there and ends with `…`.
 - `url`: A page about the vulnerability.
 
-A cell is empty when the engine's database has no value for it.
+Apart from `id` and `severity`, a cell is empty when the engine's database has no
+value for it. The severity is the engine's, often the rating of a distribution,
+and the score is NVD's when NVD has one, so a `low` beside a `9.8` is possible.
 
 ```csv
-id,aliases,title,description,url
-CVE-2026-119586,,,An integer overflow in the FTS5 extension of SQLite lets a crafted database read memory out of bounds.,https://nvd.nist.gov/vuln/detail/CVE-2026-119586
-GO-2026-7052,CVE-2026-97047,,Reading a crafted archive with archive/tar can exhaust memory.,https://pkg.go.dev/vuln/GO-2026-7052
+id,aliases,severity,cvss,cvss_vector,title,description,url
+CVE-2026-119586,,high,7.5,CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N,,An integer overflow in the FTS5 extension of SQLite lets a crafted database read memory out of bounds.,https://nvd.nist.gov/vuln/detail/CVE-2026-119586
+GO-2026-7052,CVE-2026-97047,high,,,,Reading a crafted archive with archive/tar can exhaust memory.,https://pkg.go.dev/vuln/GO-2026-7052
 ```
 
 ## Workloads

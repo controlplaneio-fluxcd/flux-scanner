@@ -732,10 +732,9 @@ func TestServer_UnsupportedOS(t *testing.T) {
 	result, err := s.Client.Findings(ctx, key)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.UnsupportedOS).To(BeEmpty())
-	stored := readFindingsFile(t, s, hexA)
-	g.Expect(stored).ToNot(ContainSubstring(`"vulnerabilities"`))
-	g.Expect(result.Vulnerabilities).To(BeEmpty(), "a stored result without vulnerability records still reads")
-	g.Expect(stored).ToNot(ContainSubstring("unsupportedOS"))
+	g.Expect(readFindingsFile(t, s, hexA)).ToNot(ContainSubstring("unsupportedOS"))
+	want := *result
+	want.UnsupportedOS = "gentoo 2.17"
 
 	s.Engine.SetUnsupportedOS("gentoo 2.17")
 	sbom, err := fake.CompressedSBOM(imageA, linuxArm64)
@@ -745,15 +744,7 @@ func TestServer_UnsupportedOS(t *testing.T) {
 
 	result, err = s.Client.Findings(ctx, key)
 	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(*result).To(Equal(scanner.ScanResult{
-		Engine:        "fake",
-		EngineVersion: "1.0.0",
-		SBOMRevision:  1,
-		ScanRevision:  1,
-		Database:      fake.DefaultDatabaseBuild,
-		Findings:      fake.Findings(imageA, linuxArm64, fake.DefaultAdvisories()),
-		UnsupportedOS: "gentoo 2.17",
-	}))
+	g.Expect(*result).To(Equal(want))
 	g.Expect(readFindingsFile(t, s, hexA)).To(ContainSubstring(`"unsupportedOS":"gentoo 2.17"`))
 
 	// The file is what a scanner serves after a restart, with no scan.

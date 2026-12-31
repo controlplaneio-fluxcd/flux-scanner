@@ -1171,7 +1171,7 @@ func TestAddMatchRecord(t *testing.T) {
 				for _, m := range matches {
 					addMatchRecord(byID, m)
 				}
-				g.Expect(scanner.VulnerabilityList(byID)).To(Equal([]scanner.Vulnerability{{
+				g.Expect(scanner.VulnerabilityList(byID, nil)).To(Equal([]scanner.Vulnerability{{
 					ID: id, Description: tt.want.Description, URL: tt.want.DataSource,
 				}}))
 				slices.Reverse(matches)

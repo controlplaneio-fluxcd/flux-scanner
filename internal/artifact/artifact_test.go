@@ -381,6 +381,7 @@ func TestWrite_LatestPublished(t *testing.T) {
 
 func TestWrite_Vulnerabilities(t *testing.T) {
 	g := NewWithT(t)
+	const vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"
 	shared := stdlibFinding()
 	alsoSuppressed := shared
 	alsoSuppressed.Aliases = []string{"GO-ALIAS", shared.ID, shared.Aliases[0], "ALIAS-1"}
@@ -392,19 +393,20 @@ func TestWrite_Vulnerabilities(t *testing.T) {
 			{Finding: alsoSuppressed, Status: fluxcdv1.VEXStatusFixed},
 			sqliteSuppressed(),
 		}, Vulnerabilities: []scanner.Vulnerability{
-			{ID: shared.ID, Title: "Other title", Description: "Other text", URL: "https://example.org/other"},
+			{ID: shared.ID, Title: "Other title", Description: "Other text", URL: "https://example.org/other",
+				CVSS: new(0.0), CVSSVector: vector},
 			{ID: sqliteFinding().ID, Description: "Only suppressed"},
 		}},
 		{Reference: valkeyImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{
 			scanner.EndOfLifeFinding("debian", "10"), shared, low,
 		}, Vulnerabilities: []scanner.Vulnerability{
 			{ID: shared.ID, Title: "First title", Description: "First text", URL: "https://example.org/first"},
-			{ID: low.ID, Description: "Unselected"},
+			{ID: low.ID, Description: "Unselected", CVSS: new(0.0), CVSSVector: vector},
 		}},
 	}}
 	want := [][]string{
-		{sqliteFinding().ID, "", "", "Only suppressed", ""},
-		{shared.ID, "ALIAS-1;ALIAS-2;CVE-2026-97047;GO-ALIAS", "First title", "First text", "https://example.org/first"},
+		{sqliteFinding().ID, "", "high", "", "", "", "Only suppressed", ""},
+		{shared.ID, "ALIAS-1;ALIAS-2;CVE-2026-97047;GO-ALIAS", "high", "0.0", vector, "First title", "First text", "https://example.org/first"},
 	}
 	var previous map[string]string
 	for range 2 {
@@ -428,15 +430,19 @@ func TestWrite_Vulnerabilities(t *testing.T) {
 
 func TestWrite_VulnerabilityTextInIndexOrder(t *testing.T) {
 	f := sqliteFinding()
+	const vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
 	for _, tt := range []struct {
 		name          string
 		first, second scanner.Vulnerability
 		want          []string
 	}{
-		{"empty then described", scanner.Vulnerability{}, scanner.Vulnerability{Description: "later"}, []string{"", "later", ""}},
-		{"link then described", scanner.Vulnerability{URL: "first"}, scanner.Vulnerability{Description: "later"}, []string{"", "later", ""}},
-		{"empty then title", scanner.Vulnerability{}, scanner.Vulnerability{Title: "later"}, []string{"later", "", ""}},
-		{"link then title", scanner.Vulnerability{URL: "first"}, scanner.Vulnerability{Title: "later"}, []string{"", "", "first"}},
+		{"empty then described", scanner.Vulnerability{}, scanner.Vulnerability{Description: "later"}, []string{"", "", "", "later", ""}},
+		{"link then described", scanner.Vulnerability{URL: "first"}, scanner.Vulnerability{Description: "later"}, []string{"", "", "", "later", ""}},
+		{"empty then title", scanner.Vulnerability{}, scanner.Vulnerability{Title: "later"}, []string{"", "", "later", "", ""}},
+		{"link then title", scanner.Vulnerability{URL: "first"}, scanner.Vulnerability{Title: "later"}, []string{"", "", "", "", "first"}},
+		{"first pair and later description", scanner.Vulnerability{CVSSVector: vector, CVSS: new(7.5)},
+			scanner.Vulnerability{Description: "later", CVSSVector: "AV:N/AC:L/Au:N/C:C/I:C/A:C", CVSS: new(10.0)},
+			[]string{"7.5", vector, "", "later", ""}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
@@ -449,7 +455,39 @@ func TestWrite_VulnerabilityTextInIndexOrder(t *testing.T) {
 			_, err := Write(dir, scan, firstSeen)
 			g.Expect(err).NotTo(HaveOccurred())
 			rows := records(g, readTree(t, dir)[VulnerabilitiesFile], vulnerabilityHeader)
-			g.Expect(rows).To(Equal([][]string{append([]string{f.ID, ""}, tt.want...)}))
+			g.Expect(rows).To(Equal([][]string{append([]string{f.ID, "", "high"}, tt.want...)}))
+		})
+	}
+}
+
+func TestWrite_VulnerabilitySeverity(t *testing.T) {
+	const vector = "AV:N/AC:L/Au:N/C:C/I:C/A:C"
+	active := sqliteFinding()
+	suppressed := sqliteSuppressed()
+	active.Severity = fluxcdv1.SeverityMedium
+	accepted := active
+	accepted.Severity = fluxcdv1.SeverityCritical
+	for _, tt := range []struct {
+		name   string
+		filter []fluxcdv1.Severity
+		want   string
+	}{
+		{"accepted is highest", nil, "critical"},
+		{"suppressed is highest selected", []fluxcdv1.Severity{"medium", "high"}, "high"},
+		{"only active selected", []fluxcdv1.Severity{"medium"}, "medium"},
+		{"first image has no selected lines", []fluxcdv1.Severity{"critical"}, "critical"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			dir := t.TempDir()
+			_, err := Write(dir, Scan{Scanner: "grype", Version: "0.124.0", Severities: tt.filter, Images: []Image{
+				{Reference: valkeyImage, OS: "linux", Arch: "arm64", Findings: []scanner.Finding{active}, Suppressed: []Suppressed{suppressed},
+					Vulnerabilities: []scanner.Vulnerability{{ID: active.ID, CVSS: new(10.0), CVSSVector: vector}}},
+				{Reference: nubisImage, OS: "linux", Arch: "arm64", Accepted: []Accepted{{Finding: accepted}}},
+			}}, firstSeen)
+			g.Expect(err).NotTo(HaveOccurred())
+			rows := records(g, readTree(t, dir)[VulnerabilitiesFile], vulnerabilityHeader)
+			g.Expect(rows).To(Equal([][]string{{active.ID, "", tt.want, "10.0", vector, "", "", ""}}))
 		})
 	}
 }
@@ -676,12 +714,13 @@ func TestWrite_Files(t *testing.T) {
 				KnownExploited: true,
 				Severities:     []fluxcdv1.Severity{fluxcdv1.SeverityHigh, fluxcdv1.SeverityCritical},
 				Images: []Image{{
-					Reference:       valkeyImage,
-					OS:              "linux",
-					Arch:            "arm64",
-					Workloads:       []string{cacheDeploy},
-					Accepted:        []Accepted{accepted, eol},
-					Vulnerabilities: []scanner.Vulnerability{{ID: perl.ID, Title: "Perl advisory"}},
+					Reference: valkeyImage,
+					OS:        "linux",
+					Arch:      "arm64",
+					Workloads: []string{cacheDeploy},
+					Accepted:  []Accepted{accepted, eol},
+					Vulnerabilities: []scanner.Vulnerability{{ID: perl.ID, Title: "Perl advisory",
+						CVSS: new(9.8), CVSSVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}},
 					Findings: []scanner.Finding{
 						perlFinding(),
 						{
