@@ -6,6 +6,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -486,45 +487,121 @@ func (provider *skippedLookups) findMatches(ctx context.Context, packages []gryp
 		}
 	}
 	byID := make(map[string]scanner.Vulnerability)
+	candidates := make(map[string][]scanner.CVSSCandidate)
 	for _, m := range sorted {
 		findings = append(findings, toFinding(m))
-		addMatchRecord(byID, m)
+		addMatchRecord(byID, candidates, m)
 	}
-	if err := fillFromNVD(ctx, provider.distribution.GetDB(), findings, byID); err != nil {
+	if err := fillFromNVD(ctx, provider.distribution.GetDB(), findings, byID, candidates); err != nil {
 		return scanner.EngineScan{}, err
 	}
-	return scanner.EngineScan{Findings: findings, Vulnerabilities: scanner.VulnerabilityList(byID, nil)}, nil
+	return scanner.EngineScan{Findings: findings, Vulnerabilities: scanner.VulnerabilityList(byID, candidates)}, nil
 }
 
-// addMatchRecord considers the matched advisory as the image's record for its ID.
-func addMatchRecord(byID map[string]scanner.Vulnerability, m match.Match) {
+// addMatchRecord considers the matched advisory's text and keeps its CVSS candidates.
+func addMatchRecord(byID map[string]scanner.Vulnerability, candidates map[string][]scanner.CVSSCandidate, m match.Match) {
 	v := scanner.Vulnerability{ID: m.Vulnerability.ID}
 	if metadata := m.Vulnerability.Metadata; metadata != nil {
 		v.Description, v.URL = metadata.Description, metadata.DataSource
+		for _, entry := range metadata.Cvss {
+			candidates[v.ID] = append(candidates[v.ID], cvssCandidate(entry.Vector, entry.Source))
+		}
 	}
 	scanner.AddVulnerability(byID, v)
 }
 
-// fillFromNVD fills missing dates and descriptions from the same build's NVD records.
-func fillFromNVD(ctx context.Context, db *gorm.DB, findings []scanner.Finding, byID map[string]scanner.Vulnerability) error {
-	type record struct {
-		Name          string
-		PublishedDate *time.Time
-		Description   string
+// cvssCandidate identifies NVD's own assessment by source, even in another provider's record.
+func cvssCandidate(vector, source string) scanner.CVSSCandidate {
+	return scanner.CVSSCandidate{Vector: vector, NVD: source == "nvd@nist.gov"}
+}
+
+// nvdRecord holds the fields a scan uses from the NVD record of a CVE.
+type nvdRecord struct {
+	Name          string
+	PublishedDate *time.Time
+	Description   string
+	Severities    nvdSeverities `gorm:"serializer:json"`
+}
+
+// nvdSeverities holds the entries of an NVD record that Grype can decode.
+type nvdSeverities []v6.Severity
+
+// UnmarshalJSON skips individual severities that Grype does not recognize.
+func (s *nvdSeverities) UnmarshalJSON(data []byte) error {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return err
 	}
-	records := make(map[string]record)
+	var severities nvdSeverities
+	for _, entry := range entries {
+		var severity v6.Severity
+		if err := severity.UnmarshalJSON(entry); err == nil {
+			severities = append(severities, severity)
+		}
+	}
+	*s = severities
+	return nil
+}
+
+// fillFromNVD fills missing dates and descriptions from a finding's CVE ID or
+// its first CVE alias. It adds CVSS candidates only when a vulnerability ID
+// identifies a single CVE across its matches.
+func fillFromNVD(ctx context.Context, db *gorm.DB, findings []scanner.Finding, byID map[string]scanner.Vulnerability, candidates map[string][]scanner.CVSSCandidate) error {
+	records := make(map[string]nvdRecord)
+	cvssCVE := make(map[string]string)
 	for i := range findings {
 		f := &findings[i]
+		cve, unique := findingCVE(f)
+		if cve == "" {
+			continue
+		}
 		if f.Published == nil || byID[f.ID].Description == "" {
-			if id := findingCVE(f); id != "" {
-				records[id] = record{}
-			}
+			records[cve] = nvdRecord{}
+		}
+		if previous, seen := cvssCVE[f.ID]; !unique || (seen && previous != cve) {
+			cve = ""
+		}
+		cvssCVE[f.ID] = cve
+	}
+	for _, cve := range cvssCVE {
+		if cve != "" {
+			records[cve] = nvdRecord{}
 		}
 	}
 	if len(records) == 0 {
 		return nil
 	}
+	if err := readNVDRecords(ctx, db, records); err != nil {
+		return err
+	}
+	for id, cve := range cvssCVE {
+		for _, severity := range records[cve].Severities {
+			if value, ok := severity.Value.(v6.CVSSSeverity); ok && severity.Scheme == v6.SeveritySchemeCVSS {
+				candidates[id] = append(candidates[id], cvssCandidate(value.Vector, severity.Source))
+			}
+		}
+	}
+	for i := range findings {
+		f := &findings[i]
+		cve, _ := findingCVE(f)
+		row, ok := records[cve]
+		if !ok {
+			continue
+		}
+		if f.Published == nil {
+			f.Published = row.PublishedDate
+		}
+		v := byID[f.ID]
+		if v.Description == "" && row.Description != "" {
+			v.Description = row.Description
+			byID[f.ID] = v
+		}
+	}
+	return nil
+}
 
+// readNVDRecords reads the requested CVEs in batches, combining duplicate NVD records.
+func readNVDRecords(ctx context.Context, db *gorm.DB, records map[string]nvdRecord) error {
 	// GetVulnerabilities accepts only one name. Use the v6 name/provider
 	// index with its NOCASE collation, within SQLite's bind parameter limit.
 	const batchSize = 900
@@ -532,9 +609,10 @@ func fillFromNVD(ctx context.Context, db *gorm.DB, findings []scanner.Finding, b
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var rows []record
+		var rows []nvdRecord
 		err := db.Model(&v6.VulnerabilityHandle{}).
-			Select("name, published_date, json_extract(blobs.value, '$.description') AS description").
+			Select(`name, published_date, json_extract(blobs.value, '$.description') AS description,
+				json_extract(blobs.value, '$.severities') AS severities`).
 			Joins("LEFT JOIN blobs ON blobs.id = vulnerability_handles.blob_id").
 			Where("name COLLATE NOCASE IN ? AND provider_id COLLATE NOCASE = ?", batch, "nvd").
 			Find(&rows).Error
@@ -553,38 +631,29 @@ func fillFromNVD(ctx context.Context, db *gorm.DB, findings []scanner.Finding, b
 			if row.Description != "" && (r.Description == "" || row.Description < r.Description) {
 				r.Description = row.Description
 			}
+			r.Severities = append(r.Severities, row.Severities...)
 			records[id] = r
-		}
-	}
-	for i := range findings {
-		f := &findings[i]
-		row, ok := records[findingCVE(f)]
-		if !ok {
-			continue
-		}
-		if f.Published == nil {
-			f.Published = row.PublishedDate
-		}
-		v := byID[f.ID]
-		if v.Description == "" && row.Description != "" {
-			v.Description = row.Description
-			byID[f.ID] = v
 		}
 	}
 	return nil
 }
 
-// findingCVE returns the CVE of a finding, preferring its ID to its sorted aliases.
-func findingCVE(f *scanner.Finding) string {
+// findingCVE returns the CVE for date and description fallback (ID or first CVE
+// alias), and whether it also identifies the finding unambiguously for CVSS.
+func findingCVE(f *scanner.Finding) (string, bool) {
 	if id := strings.ToUpper(f.ID); strings.HasPrefix(id, "CVE-") {
-		return id
+		return id, true
 	}
+	var first string
 	for _, alias := range f.Aliases {
 		if id := strings.ToUpper(alias); strings.HasPrefix(id, "CVE-") {
-			return id
+			if first != "" && first != id {
+				return first, false
+			}
+			first = id
 		}
 	}
-	return ""
+	return first, first != ""
 }
 
 // toFinding maps a Grype match and its vulnerability record to a scanner finding.
