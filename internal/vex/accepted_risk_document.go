@@ -125,12 +125,11 @@ type riskReader struct {
 
 func (r *riskReader) skip(kind SkipKind, field, reason string) {
 	r.skips = append(r.skips, Skip{Kind: kind, Path: r.path, Statement: r.index,
-		Field: field, Reason: field + ": " + reason})
+		Field: field, Reason: reason})
 }
 
 func (r *riskReader) readEntry(raw jsontext.Value, entry *AcceptedRisk) bool {
-	path := fmt.Sprintf("accepted_risks[%d]", r.index)
-	obj := readRiskObject(raw, path, "vulnerability", "products", "reason", "expires", "author", "timestamp")
+	obj := readRiskObject(raw, "", "vulnerability", "products", "reason", "expires", "author", "timestamp")
 	entry.order = r.index
 	if obj.fields["author"] != nil {
 		entry.Author = obj.nonblank("author", 256)
@@ -145,7 +144,7 @@ func (r *riskReader) readEntry(raw jsontext.Value, entry *AcceptedRisk) bool {
 	} else if entry.end.After(entry.start.Add(maxRiskDuration)) {
 		obj.fail("expires", "more than 366 days after the timestamp")
 	}
-	v := readRiskObject(obj.fields["vulnerability"], path+".vulnerability", "name", "aliases")
+	v := readRiskObject(obj.fields["vulnerability"], "vulnerability", "name", "aliases")
 	entry.vulnerability.Name = v.text("name", 1, 128)
 	if v.fields["aliases"] != nil {
 		aliases := r.list(&v, "aliases", 0, 16, &r.budget.Entries)
@@ -162,7 +161,7 @@ func (r *riskReader) readEntry(raw jsontext.Value, entry *AcceptedRisk) bool {
 	products := r.list(&obj, "products", 1, 64, &r.budget.Entries)
 	for i, raw := range products {
 		// Even a rejected entry's products and subcomponents count toward the budget.
-		r.readProduct(raw, fmt.Sprintf("%s.products[%d]", path, i), entry, obj.problem == "")
+		r.readProduct(raw, fmt.Sprintf("products[%d]", i), entry, obj.problem == "")
 		if r.overLimit {
 			return false
 		}
@@ -270,9 +269,6 @@ func (o *riskObject) fail(name, reason string) {
 		o.field += "."
 	}
 	o.field += name
-	if o.field == "" {
-		o.field = "document"
-	}
 	o.problem = reason
 }
 

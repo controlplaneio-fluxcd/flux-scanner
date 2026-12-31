@@ -14,7 +14,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/record"
-	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -24,7 +23,7 @@ import (
 	scannerclient "github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner/client"
 )
 
-// ScannerConfigReconciler applies scanner and VEX settings and checks cluster support for image volumes.
+// ScannerConfigReconciler applies scanner settings and document sources and checks support for image volumes.
 type ScannerConfigReconciler struct {
 	client.Client
 	record.EventRecorder
@@ -34,8 +33,8 @@ type ScannerConfigReconciler struct {
 	ScannerMonitor  *ScannerMonitor
 	Jobs            *SBOMJobs
 	VEX             *VEXStore
+	AcceptedRisks   *AcceptedRisksStore
 	downloadTimeout time.Duration
-	sourceLimiter   workqueue.TypedRateLimiter[reconcile.Request]
 
 	// Only the singleton's reconciliation accesses the accepted settings and report.
 	last   *appliedConfig
@@ -53,7 +52,7 @@ type appliedConfig struct {
 // +kubebuilder:rbac:groups="",namespace=flux-system,resources=secrets,verbs=get
 // +kubebuilder:rbac:groups=source.toolkit.fluxcd.io,namespace=flux-system,resources=gitrepositories;ocirepositories;buckets;externalartifacts,verbs=get
 
-// Reconcile applies or restores settings, checks image volume support and updates the VEX source.
+// Reconcile applies or restores settings, checks image volume support and updates the document sources.
 func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	if req.Namespace != r.Namespace || req.Name != fluxcdv1.ScannerConfigName {
 		return ctrl.Result{}, nil
@@ -64,6 +63,8 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, err
 	}
 	absent := apierrors.IsNotFound(err) || !obj.DeletionTimestamp.IsZero()
+	status, digest, polled := r.ScannerMonitor.configStatus()
+	var vexRef, riskRef *fluxcdv1.DocumentSourceReference
 	if absent {
 		configInfo.series.Delete(req.NamespacedName)
 	} else {
@@ -71,8 +72,8 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		if r.report.uid != obj.UID {
 			r.report = reportFromStatus(obj)
 		}
+		vexRef, riskRef = r.prepareSources(ctx, obj, polled)
 	}
-	status, digest, polled := r.ScannerMonitor.configStatus()
 	if !polled {
 		// The first poll enqueues the object even if the scanner does not answer.
 		return ctrl.Result{}, nil
@@ -96,7 +97,6 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	before := obj.DeepCopy()
-	ref := r.prepareVEX(ctx, obj)
 	err = r.apply(ctx, obj, status, digest)
 	checkErr := r.Jobs.checkCluster(ctx, r.Discovery)
 	cluster := r.Jobs.clusterSupport()
@@ -134,13 +134,11 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		// A restart can coincide with a bad edit or a missing Secret.
 		restoreErr = r.restore(ctx, digest)
 	}
-	if ref != nil {
-		if err := r.reconcileVEX(ctx, obj, *ref); err != nil {
-			result.RequeueAfter = r.sourceLimiter.When(req)
-		} else {
-			r.sourceLimiter.Forget(req)
-		}
-	}
+	vexDelay := r.VEX.reconcile(ctx, r, obj, vexRef)
+	riskDelay := r.AcceptedRisks.reconcile(ctx, r, obj, riskRef)
+	obj.Status.VEXSource = r.VEX.status()
+	obj.Status.AcceptedRisksSource = r.AcceptedRisks.status()
+	result.RequeueAfter = min(vexDelay, riskDelay)
 	if !equality.Semantic.DeepEqual(before.Status, obj.Status) {
 		patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 		if err := r.Status().Patch(ctx, obj, patch, client.FieldOwner(fluxcdv1.ScannerConfigName)); err != nil {
@@ -161,6 +159,24 @@ func (r *ScannerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, checkErr
 	}
 	return result, nil
+}
+
+// prepareSources prepares the document stores and returns their references for reconciliation.
+func (r *ScannerConfigReconciler) prepareSources(ctx context.Context, obj *fluxcdv1.ScannerConfig, polled bool) (vexRef, riskRef *fluxcdv1.DocumentSourceReference) {
+	if obj.Spec.VEX != nil {
+		vexRef = obj.Spec.VEX.SourceRef
+	}
+	if obj.Spec.AcceptedRisks != nil {
+		riskRef = obj.Spec.AcceptedRisks.SourceRef
+	}
+	if polled {
+		r.VEX.prepare(ctx, vexRef)
+	}
+	// A removed reference must not leave risks on disk to restore after the first poll.
+	if polled || riskRef == nil {
+		r.AcceptedRisks.prepare(ctx, riskRef)
+	}
+	return vexRef, riskRef
 }
 
 // apply resolves the spec and publishes the Job settings only after the scanner accepts its own.

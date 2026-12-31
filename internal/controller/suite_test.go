@@ -207,6 +207,7 @@ func newTestController(t *testing.T, opts ...fake.Option) *testController {
 			StatePath:      statePath,
 			Now:            clock.Now,
 			VEX:            NewVEXStore(statePath),
+			AcceptedRisks:  NewAcceptedRisksStore(statePath),
 			StatusManager:  controllerName,
 			EventRecorder:  testEnv.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events
 			Scanner:        sc.Client,

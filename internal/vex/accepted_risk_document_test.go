@@ -152,7 +152,7 @@ func TestAcceptedRiskDocumentRecognition(t *testing.T) {
 			g.Expect(skips).To(HaveLen(1))
 			g.Expect(skips[0].Kind).To(Equal(SkipDocument))
 			g.Expect(skips[0].Field).To(Equal(tt.field))
-			g.Expect(skips[0].Reason).To(Equal(tt.field + ": " + tt.reason))
+			g.Expect(skips[0].Reason).To(Equal(tt.reason))
 		})
 	}
 }
@@ -175,7 +175,8 @@ func TestAcceptedRiskDuplicateFields(t *testing.T) {
 			g.Expect(entries).To(BeNil())
 			g.Expect(skips).To(HaveLen(1))
 			g.Expect(skips[0].Kind).To(Equal(SkipDocument))
-			g.Expect(skips[0].Reason).To(Equal("document: duplicate field in JSON document"))
+			g.Expect(skips[0].Field).To(Equal("document"))
+			g.Expect(skips[0].Reason).To(Equal("duplicate field in JSON document"))
 		})
 	}
 }
@@ -190,9 +191,9 @@ func TestAcceptedRiskFields(t *testing.T) {
 	subs := []any{riskJSON{"@id": "pkg:pypi/lib"}}
 	products := []any{riskJSON{"@id": "pkg:oci/app"}}
 	const (
-		entry = "accepted_risks[0]"
-		vuln  = entry + ".vulnerability"
-		prod  = entry + ".products[0]"
+		entry = "entry"
+		vuln  = "vulnerability"
+		prod  = "products[0]"
 		sub   = prod + ".subcomponents[0]"
 	)
 	for _, tt := range []struct {
@@ -235,30 +236,30 @@ func TestAcceptedRiskFields(t *testing.T) {
 		{"", "$schema", nil, "$schema"},
 		{"", "tooling", 2, "tooling"},
 		{"", "role", true, "role"},
-		{entry, "status", "affected", entry + `."status": unknown field`},
-		{entry, "Expires", "2027-02-01T00:00:00Z", entry + `."Expires": unknown field`},
+		{entry, "status", "affected", `"status": unknown field`},
+		{entry, "Expires", "2027-02-01T00:00:00Z", `"Expires": unknown field`},
 		{entry, "vulnerability", missing{}, vuln},
 		{entry, "vulnerability", nil, vuln},
-		{entry, "products", missing{}, entry + ".products"},
-		{entry, "products", []any{}, entry + ".products"},
+		{entry, "products", missing{}, "products"},
+		{entry, "products", []any{}, "products"},
 		{entry, "products", []any{nil}, prod},
 		{entry, "products", slices.Repeat(products, 64), ""},
-		{entry, "products", slices.Repeat(products, 65), entry + ".products"},
+		{entry, "products", slices.Repeat(products, 65), "products"},
 		{entry, "author", maxAuthor, ""},
-		{entry, "author", maxAuthor + "x", entry + ".author"},
-		{entry, "author", "\t", entry + ".author"},
-		{entry, "author", nil, entry + ".author"},
-		{entry, "timestamp", nil, entry + ".timestamp"},
-		{entry, "timestamp", "2026-12-29", entry + ".timestamp"},
-		{entry, "reason", missing{}, entry + ".reason"},
-		{entry, "reason", " \t\n", entry + ".reason"},
-		{entry, "reason", "\u00a0", entry + ".reason"},
-		{entry, "reason", "", entry + ".reason"},
+		{entry, "author", maxAuthor + "x", "author"},
+		{entry, "author", "\t", "author"},
+		{entry, "author", nil, "author"},
+		{entry, "timestamp", nil, "timestamp"},
+		{entry, "timestamp", "2026-12-29", "timestamp"},
+		{entry, "reason", missing{}, "reason"},
+		{entry, "reason", " \t\n", "reason"},
+		{entry, "reason", "\u00a0", "reason"},
+		{entry, "reason", "", "reason"},
 		{entry, "reason", maxReason, ""},
-		{entry, "reason", maxReason + "x", entry + ".reason"},
-		{entry, "expires", missing{}, entry + ".expires"},
-		{entry, "expires", "2027-02-01", entry + ".expires"},
-		{entry, "expires", "2027-02-01T00:00:00.0000000001Z", entry + ".expires"},
+		{entry, "reason", maxReason + "x", "reason"},
+		{entry, "expires", missing{}, "expires"},
+		{entry, "expires", "2027-02-01", "expires"},
+		{entry, "expires", "2027-02-01T00:00:00.0000000001Z", "expires"},
 		{vuln, "@id", "C", vuln + `."@id": unknown field`},
 		{vuln, "name", "", vuln + ".name"},
 		{vuln, "name", missing{}, vuln + ".name"},
@@ -313,9 +314,12 @@ func TestAcceptedRiskFields(t *testing.T) {
 				return
 			}
 			g.Expect(skips).NotTo(BeEmpty())
-			field, reason, _ := strings.Cut(tt.wantSkip, ": ")
+			field, reason, hasReason := strings.Cut(tt.wantSkip, ": ")
 			g.Expect(skips[0].Field).To(Equal(field))
-			g.Expect(skips[0].Reason).To(HavePrefix(field + ": " + reason))
+			g.Expect(skips[0].Reason).NotTo(BeEmpty())
+			if hasReason {
+				g.Expect(skips[0].Reason).To(Equal(reason))
+			}
 			switch tt.scope {
 			case "":
 				g.Expect(entries).To(BeNil())
@@ -355,7 +359,8 @@ func TestAcceptedRiskProductSkipsDoNotWiden(t *testing.T) {
 			entries, skips := readRisks(t, docPath, riskData(t, riskDocument(entry)))
 			g.Expect(entries).To(HaveLen(1))
 			g.Expect(skips).To(HaveLen(1))
-			g.Expect(skips[0].Field).To(Equal("accepted_risks[0].products[0]" + tt.field))
+			g.Expect(skips[0].Statement).To(BeZero())
+			g.Expect(skips[0].Field).To(Equal("products[0]" + tt.field))
 			m := NewAcceptedRiskMatcher(entries)
 			f := newFinding("CVE-A", "pkg:pypi/lib")
 			now := entries[0].start
@@ -435,7 +440,9 @@ func TestAcceptedRiskExpiryAgainstEntryTimestamp(t *testing.T) {
 			} else {
 				g.Expect(entries).To(BeEmpty())
 				g.Expect(skips).To(HaveLen(1))
-				g.Expect(skips[0].Reason).To(Equal("accepted_risks[0].expires: " + tt.reason))
+				g.Expect(skips[0].Statement).To(BeZero())
+				g.Expect(skips[0].Field).To(Equal("expires"))
+				g.Expect(skips[0].Reason).To(Equal(tt.reason))
 			}
 		})
 	}

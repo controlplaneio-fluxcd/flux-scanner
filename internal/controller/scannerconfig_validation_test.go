@@ -133,6 +133,11 @@ database:
 		{"missing database cert name", `database: {certSecretRef: {}}`, `spec.database.certSecretRef.name: Required value`},
 		{"missing database proxy name", `database: {proxySecretRef: {}}`, `spec.database.proxySecretRef.name: Required value`},
 		{"both engine sections", `database: {grype: {}, trivy: {}}`, errDatabases},
+		{"empty acceptedRisks group", `acceptedRisks: {}`, ""},
+		{"acceptedRisks source without path", `acceptedRisks: {sourceRef: {kind: Bucket, name: policies}}`, ""},
+		{"acceptedRisks unknown kind", `acceptedRisks: {sourceRef: {kind: HelmChart, name: policies}}`, `Unsupported value: "HelmChart"`},
+		{"acceptedRisks missing name", `acceptedRisks: {sourceRef: {kind: Bucket}}`, `spec.acceptedRisks.sourceRef.name: Required value`},
+		{"acceptedRisks parent path", `acceptedRisks: {sourceRef: {kind: Bucket, name: policies, path: ../other}}`, errVEXPath},
 	} {
 		check(tt.name, tt.spec, tt.wantErr)
 	}

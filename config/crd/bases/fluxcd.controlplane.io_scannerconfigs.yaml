@@ -61,6 +61,44 @@ spec:
               ScannerConfigSpec defines the cluster-wide settings of flux-scanner.
               Every field is optional; an empty spec uses the built-in defaults.
             properties:
+              acceptedRisks:
+                description: AcceptedRisks configures the accepted-risk documents
+                  for every namespace.
+                properties:
+                  sourceRef:
+                    description: |-
+                      SourceRef points to a Flux source in the namespace of the ScannerConfig
+                      whose artifact holds accepted-risk documents.
+                    properties:
+                      kind:
+                        description: Kind of the source.
+                        enum:
+                        - GitRepository
+                        - OCIRepository
+                        - Bucket
+                        - ExternalArtifact
+                        type: string
+                      name:
+                        description: Name of the source, in the namespace of the ScannerConfig.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      path:
+                        description: |-
+                          Path is a directory or a file in the artifact of the source.
+                          The controller looks for documents in the .json files under it.
+                          When omitted, the whole artifact is searched.
+                        maxLength: 1024
+                        type: string
+                        x-kubernetes-validations:
+                        - message: path must be relative and must not contain '..'
+                          rule: '!self.startsWith(''/'') && !self.split(''/'').exists(s,
+                            s == ''..'')'
+                    required:
+                    - kind
+                    - name
+                    type: object
+                type: object
               database:
                 description: Database configures vulnerability database updates and
                   mirrors.
@@ -308,8 +346,8 @@ spec:
                         type: string
                       path:
                         description: |-
-                          Path is a directory or a file in the artifact of the source. The
-                          OpenVEX documents among the .json files under it are read.
+                          Path is a directory or a file in the artifact of the source.
+                          The controller looks for documents in the .json files under it.
                           When omitted, the whole artifact is searched.
                         maxLength: 1024
                         type: string
@@ -326,10 +364,28 @@ spec:
           status:
             description: ScannerConfigStatus defines the observed state of flux-scanner.
             properties:
+              acceptedRisksSource:
+                description: AcceptedRisksSource is the artifact of the accepted-risk
+                  source in force.
+                properties:
+                  lastAppliedDigest:
+                    description: LastAppliedDigest is the digest of that artifact.
+                    type: string
+                  lastAppliedRevision:
+                    description: LastAppliedRevision is the revision of the source
+                      artifact whose documents are in force.
+                    type: string
+                  lastAttemptedRevision:
+                    description: |-
+                      LastAttemptedRevision is the revision of the last
+                      source artifact the controller tried to apply.
+                    type: string
+                type: object
               conditions:
                 description: |-
                   Conditions contains the conditions of the configuration and of the scanner:
-                  Ready, Reconciling, Stalled, DatabaseReady, DatabaseFetchFailed, DiskPressure and VEXSourceReady.
+                  Ready, Reconciling, Stalled, DatabaseReady, DatabaseFetchFailed, DiskPressure,
+                  VEXSourceReady and AcceptedRisksSourceReady.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -424,9 +480,8 @@ spec:
                     description: LastAppliedDigest is the digest of that artifact.
                     type: string
                   lastAppliedRevision:
-                    description: |-
-                      LastAppliedRevision is the revision of the source artifact
-                      whose statements are applied to the findings.
+                    description: LastAppliedRevision is the revision of the source
+                      artifact whose documents are in force.
                     type: string
                   lastAttemptedRevision:
                     description: |-

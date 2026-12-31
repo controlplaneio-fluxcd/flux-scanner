@@ -44,6 +44,9 @@ const (
 	// VEXSkippedReason is the reason of the Warning event emitted when a revision
 	// of the VEX source was applied and a document, statement or product was skipped.
 	VEXSkippedReason = "VEXSkipped"
+
+	// AcceptedRisksSkippedReason reports an applied revision with skipped documents, entries or products.
+	AcceptedRisksSkippedReason = "AcceptedRisksSkipped"
 )
 
 var (

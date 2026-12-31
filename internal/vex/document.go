@@ -68,7 +68,7 @@ type Skip struct {
 	Kind      SkipKind
 	Path      string
 	Statement int    // Statement or accepted risk index; -1 for a document.
-	Field     string // Empty when the statement as a whole broke the rule.
+	Field     string // Relative to the statement or accepted risk; empty for a skip of the whole item.
 	Reason    string
 }
 
