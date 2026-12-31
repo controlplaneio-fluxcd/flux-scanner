@@ -18,6 +18,7 @@ import (
 
 	trivydb "github.com/aquasecurity/trivy-db/pkg/db"
 	dbtypes "github.com/aquasecurity/trivy-db/pkg/types"
+	dbvuln "github.com/aquasecurity/trivy-db/pkg/vulnsrc/vulnerability"
 	"github.com/aquasecurity/trivy/pkg/cache"
 	"github.com/aquasecurity/trivy/pkg/clock"
 	"github.com/aquasecurity/trivy/pkg/db"
@@ -331,10 +332,12 @@ func withNow(ctx context.Context, now string) (context.Context, error) {
 	return clock.With(ctx, at), nil
 }
 
-// mapReport returns Trivy's package findings and one record for each vulnerability.
+// mapReport returns Trivy's package findings and one vulnerability record per ID,
+// choosing its text and CVSS vector independently across detections.
 func mapReport(report types.Report) scanner.EngineScan {
 	scanned := scanner.EngineScan{Findings: []scanner.Finding{}}
 	byID := make(map[string]scanner.Vulnerability)
+	candidates := make(map[string][]scanner.CVSSCandidate)
 	for _, res := range report.Results {
 		for _, detected := range res.Vulnerabilities {
 			finding, ok := mapVulnerability(res, detected)
@@ -345,10 +348,23 @@ func mapReport(report types.Report) scanner.EngineScan {
 			scanner.AddVulnerability(byID, scanner.Vulnerability{
 				ID: finding.ID, Title: detected.Title, Description: detected.Description, URL: detected.PrimaryURL,
 			})
+			addCVSSCandidates(candidates, finding.ID, detected.CVSS)
 		}
 	}
-	scanned.Vulnerabilities = scanner.VulnerabilityList(byID, nil)
+	scanned.Vulnerabilities = scanner.VulnerabilityList(byID, candidates)
 	return scanned
+}
+
+// addCVSSCandidates collects every source's vectors for an ID. Trivy's stored
+// scores can include environmental metrics, so only the vectors are used.
+func addCVSSCandidates(byID map[string][]scanner.CVSSCandidate, id string, cvss dbtypes.VendorCVSS) {
+	for source, entry := range cvss {
+		for _, vector := range [...]string{entry.V40Vector, entry.V3Vector, entry.V2Vector} {
+			if vector != "" {
+				byID[id] = append(byID[id], scanner.CVSSCandidate{Vector: vector, NVD: source == dbvuln.NVD})
+			}
+		}
+	}
 }
 
 // mapVulnerability turns one vulnerability of a result of Trivy into a

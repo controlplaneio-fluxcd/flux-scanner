@@ -746,12 +746,73 @@ func TestEngine_ChildCancellation(t *testing.T) {
 	}
 }
 
+func TestMapReport_CVSS(t *testing.T) {
+	const (
+		id     = "CVE-2099-0001"
+		v2     = "AV:N/AC:L/Au:N/C:C/I:C/A:C"
+		high31 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+		low31  = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
+		zero31 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"
+		low40  = "CVSS:4.0/AV:P/AC:H/AT:P/PR:H/UI:A/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"
+	)
+	for _, tt := range []struct {
+		name    string
+		sources dbtypes.VendorCVSS
+		vector  string
+		score   *float64
+	}{
+		{"NVD over a higher score", dbtypes.VendorCVSS{
+			"nvd": {V3Vector: low31}, "redhat": {V3Vector: high31},
+		}, low31, new(7.5)},
+		{"newest NVD vector", dbtypes.VendorCVSS{
+			"nvd": {V3Vector: low31, V2Vector: v2},
+		}, low31, new(7.5)},
+		{"invalid newer NVD vector", dbtypes.VendorCVSS{
+			"nvd": {V40Vector: "CVSS:4.0/AV:N", V2Vector: v2}, "ghsa": {V3Vector: high31},
+		}, v2, new(10.0)},
+		{"newest version across other sources", dbtypes.VendorCVSS{
+			"ghsa": {V40Vector: low40}, "redhat": {V3Vector: high31},
+		}, low40, new(1.0)},
+		{"highest base score across other sources", dbtypes.VendorCVSS{
+			"ghsa": {V3Vector: high31, V3Score: 1}, "redhat": {V3Vector: low31, V3Score: 10},
+		}, high31, new(9.8)},
+		{"smallest vector on a tie", dbtypes.VendorCVSS{
+			"ghsa": {V3Vector: high31 + "/E:U"}, "redhat": {V3Vector: high31},
+		}, high31, new(9.8)},
+		{"base score rather than stored environmental score", dbtypes.VendorCVSS{
+			"ghsa": {V3Vector: high31 + "/MA:N", V3Score: 9.1},
+		}, high31 + "/MA:N", new(9.8)},
+		{"zero score on newest vector wins over positive v2 score", dbtypes.VendorCVSS{
+			// Trivy's database keeps this source only because the v2 vector has a positive score.
+			"ghsa": {V3Vector: zero31, V3Score: 0, V2Vector: v2, V2Score: 10.0},
+		}, zero31, new(0.0)},
+		{"trailing slash", dbtypes.VendorCVSS{"nvd": {V3Vector: high31 + "/"}}, high31, new(9.8)},
+		{"empty map", dbtypes.VendorCVSS{}, "", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result := types.Result{Vulnerabilities: []types.DetectedVulnerability{{
+				VulnerabilityID: id, Status: dbtypes.StatusAffected,
+				CVSS: tt.sources,
+			}}}
+
+			scanned := mapReport(types.Report{Results: types.Results{result}})
+
+			NewWithT(t).Expect(scanned.Vulnerabilities).To(Equal([]scanner.Vulnerability{{
+				ID: id, CVSSVector: tt.vector, CVSS: tt.score,
+			}}))
+		})
+	}
+}
+
 func TestMapReport_DuplicateVulnerability(t *testing.T) {
 	const id = "CVE-2099-0001"
-	result := func(v scanner.Vulnerability) types.Result {
+	const nvdVector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
+	nvd := dbtypes.VendorCVSS{"nvd": {V3Vector: nvdVector}}
+	ghsa := dbtypes.VendorCVSS{"ghsa": {V3Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}}
+	result := func(v scanner.Vulnerability, cvss dbtypes.VendorCVSS) types.Result {
 		return types.Result{Vulnerabilities: []types.DetectedVulnerability{{
 			VulnerabilityID: id, PrimaryURL: v.URL, Status: dbtypes.StatusAffected,
-			Title: v.Title, Description: v.Description,
+			Title: v.Title, Description: v.Description, CVSS: cvss,
 		}}}
 	}
 	for _, tt := range []struct {
@@ -765,14 +826,27 @@ func TestMapReport_DuplicateVulnerability(t *testing.T) {
 		{"smaller title", scanner.Vulnerability{Description: "text", Title: "a"}, scanner.Vulnerability{Description: "text", Title: "z"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			tt.want.ID = id
-			report := types.Report{Results: types.Results{result(tt.want), result(tt.other)}}
-			for range 2 {
-				scanned := mapReport(report)
-				g.Expect(scanned.Findings).To(HaveLen(2))
-				g.Expect(scanned.Vulnerabilities).To(Equal([]scanner.Vulnerability{tt.want}))
-				slices.Reverse(report.Results)
+			want := tt.want
+			want.ID, want.CVSSVector, want.CVSS = id, nvdVector, new(7.5)
+			for _, sources := range []struct {
+				name          string
+				winner, loser dbtypes.VendorCVSS
+			}{
+				{"NVD on text winner", nvd, ghsa},
+				{"NVD on text loser", ghsa, nvd},
+			} {
+				t.Run(sources.name, func(t *testing.T) {
+					g := NewWithT(t)
+					report := types.Report{Results: types.Results{
+						result(tt.want, sources.winner), result(tt.other, sources.loser),
+					}}
+					for range 2 {
+						scanned := mapReport(report)
+						g.Expect(scanned.Findings).To(HaveLen(2))
+						g.Expect(scanned.Vulnerabilities).To(Equal([]scanner.Vulnerability{want}))
+						slices.Reverse(report.Results)
+					}
+				})
 			}
 		})
 	}

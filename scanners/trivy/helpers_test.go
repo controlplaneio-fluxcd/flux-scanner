@@ -523,8 +523,14 @@ func writeDatabase(t *testing.T, dir string, built time.Time) {
 			"CVE-2099-0005": {Title: "zlib: not affected", Severity: "HIGH"},
 			"CVE-2099-0006": {Title: "zlib: under investigation", Severity: "HIGH"},
 			"CVE-2099-0007": {Title: "zlib: end of life", Severity: "MEDIUM"},
-			"CVE-2099-0010": {Title: "flux-lib: test", Severity: "HIGH", VendorSeverity: dbtypes.VendorSeverity{
-				vulnerability.GHSA: dbtypes.SeverityHigh}},
+			"CVE-2099-0010": {
+				Title:          "flux-lib: test",
+				Severity:       "HIGH",
+				VendorSeverity: dbtypes.VendorSeverity{vulnerability.GHSA: dbtypes.SeverityHigh},
+				CVSS: dbtypes.VendorCVSS{
+					vulnerability.GHSA: {V3Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/MA:N/", V3Score: 9.1},
+				},
+			},
 			"CVE-2099-0011": {Title: "looked-up: test", Severity: "LOW", VendorSeverity: dbtypes.VendorSeverity{
 				vulnerability.GHSA: dbtypes.SeverityLow}},
 			"CVE-2099-0020": {Title: "musl: test", Severity: "HIGH", VendorSeverity: dbtypes.VendorSeverity{
