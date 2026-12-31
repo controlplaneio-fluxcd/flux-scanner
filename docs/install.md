@@ -156,6 +156,9 @@ and which versions fix them?
 The agent looks up the artifact of the VulnerabilityScan and searches its
 content for the answers.
 
+The [agent skill](#agent-skill) tells the agent where the files are and what
+their columns mean.
+
 ### With kubectl
 
 To read the archive from your machine, keep this port-forward running in one
@@ -177,6 +180,49 @@ curl -fsS "http://127.0.0.1:8080/$archive_path" -o scan-result.tar.gz && tar -xz
 Start with `scan-result/index.csv` to see the images, workloads and counts. Look
 up a finding's ID or alias in `scan-result/vulnerabilities.csv` for its description.
 The [artifact reference](api/v1/artifact.md) describes the files and columns.
+
+## Agent skill
+
+The `flux-scanner` skill tells an AI agent how to read the reports through the
+Flux MCP Server, what their values mean, and how to draft the OpenVEX
+statements and accepted risks that change what a report counts. Every release
+publishes it as a signed artifact, with the version of the scanner.
+
+Install it in the repository a coding agent works in with the
+[Flux Operator CLI](https://fluxoperator.dev/docs/guides/skills-package-manager/),
+which verifies the signature:
+
+```sh
+flux-operator skills install \
+  ghcr.io/controlplaneio-fluxcd/flux-scanner-skills \
+  --agent claude-code
+```
+
+Without `--tag` the CLI installs the latest stable release. The skill names the
+files and columns of its own release, so where the scanner is pinned to a
+version, pass the same version with `--tag`.
+
+An agent that loads its skills from a Flux source reads the same artifact
+through an `OCIRepository`. Give it the same `ref` as the scanner's
+`OCIRepository`:
+
+```yaml
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: flux-scanner-skills
+  namespace: flux-system
+spec:
+  interval: 1h
+  url: oci://ghcr.io/controlplaneio-fluxcd/flux-scanner-skills
+  ref:
+    semver: "*"
+  verify:
+    provider: cosign
+    matchOIDCIdentity:
+      - issuer: '^https://token\.actions\.githubusercontent\.com$'
+        subject: '^https://github\.com/controlplaneio-fluxcd/flux-scanner/\.github/workflows/release\.yaml@refs/.*$'
+```
 
 ## Configure
 
@@ -391,7 +437,7 @@ For findings the team will live with until a date, configure an
 
 The three images support `linux/amd64` and `linux/arm64` and include SBOM and
 provenance attestations. The `OCIRepository` above verifies the signature of
-the install artifact. To verify the images and the artifact yourself, use
+the install artifact. To verify the images and the two artifacts yourself, use
 cosign v3, with `VERSION` set to the release:
 
 ```sh
@@ -401,10 +447,11 @@ cosign verify \
   ghcr.io/controlplaneio-fluxcd/flux-scanner:$VERSION \
   ghcr.io/controlplaneio-fluxcd/flux-scanner-grype:$VERSION \
   ghcr.io/controlplaneio-fluxcd/flux-scanner-trivy:$VERSION \
-  ghcr.io/controlplaneio-fluxcd/flux-scanner-manifests:$VERSION
+  ghcr.io/controlplaneio-fluxcd/flux-scanner-manifests:$VERSION \
+  ghcr.io/controlplaneio-fluxcd/flux-scanner-skills:$VERSION
 ```
 
-Each of the four also has a GitHub attestation of its build provenance, which
+Each of the five also has a GitHub attestation of its build provenance, which
 the GitHub CLI verifies:
 
 ```sh
