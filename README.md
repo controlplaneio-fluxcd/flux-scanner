@@ -52,6 +52,10 @@ That workflow might create an issue, send a notification, or propose a fix in a
 pull request. When the changed image is deployed, Flux Scanner scans it and
 publishes the current findings.
 
+The [agent skill](docs/install.md#agent-skill), published with every release,
+tells an agent how to read the reports and draft VEX statements and accepted
+risks.
+
 ## Suppress findings and accept risks
 
 <picture>
