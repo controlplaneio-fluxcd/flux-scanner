@@ -3,7 +3,7 @@
 
 // Package artifact writes the files of the archive that a VulnerabilityScan
 // publishes as an ExternalArtifact: scan.csv, index.csv, one file per scanned
-// image, suppressed.csv and vulnerabilities.csv. See docs/api/v1/artifact.md.
+// image, suppressed.csv, accepted.csv and vulnerabilities.csv. See docs/api/v1/artifact.md.
 //
 // The package fills a directory and counts what it wrote. It does not make
 // the archive, name it or serve it.
@@ -34,6 +34,9 @@ const (
 	// SuppressedFile is the name of the file with the findings
 	// that VEX statements took out.
 	SuppressedFile = "suppressed.csv"
+
+	// AcceptedFile lists the findings covered by accepted risks.
+	AcceptedFile = "accepted.csv"
 
 	// VulnerabilitiesFile describes the vulnerabilities in the finding files.
 	VulnerabilitiesFile = "vulnerabilities.csv"
@@ -67,7 +70,7 @@ var (
 
 	indexHeader = []string{
 		"file", "image", "platform", "workloads", "critical", "high", "medium", "low", "unknown",
-		"fixed", "kev", "total", "suppressed", "unsupported_os", "error",
+		"fixed", "kev", "total", "suppressed", "accepted", "unsupported_os", "error",
 	}
 
 	findingHeader = []string{
@@ -78,6 +81,10 @@ var (
 	suppressedHeader = slices.Concat(
 		[]string{"vex", "justification"}, findingHeader[:colPublishedDate],
 		[]string{"file", "document", "impact_statement"}, findingHeader[colPublishedDate:],
+	)
+	acceptedHeader = slices.Concat(
+		[]string{"expires"}, findingHeader[:colPublishedDate],
+		[]string{"file", "document", "author", "timestamp", "reason"}, findingHeader[colPublishedDate:],
 	)
 )
 
@@ -139,14 +146,17 @@ type Image struct {
 	// could not match. Its other findings are written as usual.
 	UnsupportedOS string
 
-	// Findings holds the findings that no VEX statement took out.
+	// Findings holds the active findings.
 	// Each one is a line of the file of the image, also when two are equal.
 	Findings []scanner.Finding
 
 	// Suppressed holds the findings that VEX statements took out.
 	Suppressed []Suppressed
 
-	// Vulnerabilities describes the IDs in Findings and Suppressed.
+	// Accepted holds the findings covered by accepted risks after applying VEX.
+	Accepted []Accepted
+
+	// Vulnerabilities describes the IDs in Findings, Suppressed and Accepted.
 	Vulnerabilities []scanner.Vulnerability
 }
 
@@ -171,6 +181,16 @@ type Suppressed struct {
 	ImpactStatement string
 }
 
+// Accepted is a finding with the source and terms of its acceptance.
+type Accepted struct {
+	Finding   scanner.Finding
+	Document  string
+	Author    string
+	Timestamp time.Time
+	Expires   time.Time
+	Reason    string
+}
+
 // Result holds the coverage and findings reported in the scan status.
 type Result struct {
 	// Coverage counts the lines of the index: the images with
@@ -182,49 +202,9 @@ type Result struct {
 	Findings fluxcdv1.Findings
 }
 
-// Write writes the files of the artifact of a namespace into dir and returns
-// the counts of what it wrote. firstSeen takes the input image index and the
-// index within its Findings followed by its Suppressed findings.
-// The same scan and first-seen dates give the same bytes,
-// whatever the order of its slices. Images with an unsupported distribution
-// have a file but are counted separately from scanned images.
-//
-// The directory is created when it does not exist. A directory that holds
-// anything is an error and is left as it is, since a file of an earlier scan
-// would end up in the archive. Files are never written outside of dir. The
-// directory belongs to the caller: no other writer uses it at the same time.
-//
-// An image reference is read as the container runtimes read it. A tag is
-// ignored, a reference without a registry is one of Docker Hub and the
-// registry is lower-cased, so every spelling of an image is one image, which
-// is written to the index as <registry>/<repository>@<digest>.
-//
-// An image is written as failed, with an error line in the index and no file,
-// when it has an error, when its reference is not the name of an image with a
-// digest, when its platform cannot be part of a file name, or when its file
-// name is taken by an image that comes before it in the index. Its findings
-// are then not written and not counted, and OnFailure receives the error.
-// Its reference is written as it was given. The index is sorted by image
-// name when the reference has one, and by reference otherwise.
-//
-// The caller passes each finding once, either kept or suppressed. Write does
-// not look for a finding that is listed in both, or twice: each one is a line.
-// A severity that is not one of the five is written as unknown, except
-// negligible which is written as low, and a fix state that is not known is
-// written as unknown. The findings of an image are ordered on the risk as it
-// is written to the file, which is rounded.
-//
-// What an engine does not know is decided by the data and not by the name of
-// the engine: the epss and risk columns are empty for a finding without the
-// score, and the kev columns are empty when KnownExploited is false.
-//
-// An error is returned for a mistake of the caller, before anything is
-// created: a scanner name or version that is empty, a selected severity that
-// is not known, two images that are the same image on the same platform,
-// whatever their spelling, and a suppressed finding whose VEX status is not
-// known. An image with an error is not checked beyond that error. An error
-// is also returned when a file cannot be written. The directory may then
-// hold some of the files and has to be removed by the caller.
+// Write fills an empty directory with the scan's CSV files and returns their totals.
+// firstSeen takes the input image index and the finding's index within that image's
+// Findings, Suppressed and Accepted slices taken in order.
 func Write(dir string, scan Scan, firstSeen func(image, finding int) time.Time) (Result, error) {
 	entries, err := prepare(scan)
 	if err != nil {
@@ -241,6 +221,7 @@ func Write(dir string, scan Scan, firstSeen func(image, finding int) time.Time) 
 		tables     []table
 		index      [][]string
 		suppressed [][]string
+		accepted   [][]string
 		coverage   fluxcdv1.Coverage
 		total      counts
 	)
@@ -266,9 +247,11 @@ func Write(dir string, scan Scan, firstSeen func(image, finding int) time.Time) 
 		opts.image = e.index
 		findings := opts.findingRows(e.image.Findings, workloads)
 		suppressedRows := opts.suppressedRows(e.image.Suppressed, workloads, file, len(e.image.Findings))
+		acceptedRows := opts.acceptedRows(e.image.Accepted, workloads, file, len(e.image.Findings)+len(e.image.Suppressed))
 
 		c := countFindings(findings)
 		c.suppressed = len(suppressedRows)
+		c.accepted = len(acceptedRows)
 		total.add(c)
 		if e.image.UnsupportedOS != "" {
 			coverage.Unsupported++
@@ -278,9 +261,10 @@ func Write(dir string, scan Scan, firstSeen func(image, finding int) time.Time) 
 
 		index = append(index, opts.indexRow(file, e.name.String(), platform, workloads, e.image.UnsupportedOS, c))
 		suppressed = append(suppressed, suppressedRows...)
+		accepted = append(accepted, acceptedRows...)
 		cells := cellsOf(findings)
 		tables = append(tables, table{name: file, header: findingHeader, rows: cells})
-		vulnerabilities.addImage(e.image.Vulnerabilities, cells, suppressedRows)
+		vulnerabilities.addImage(e.image.Vulnerabilities, cells, suppressedRows, acceptedRows)
 	}
 
 	tables = append(tables,
@@ -289,6 +273,9 @@ func Write(dir string, scan Scan, firstSeen func(image, finding int) time.Time) 
 	)
 	if len(suppressed) > 0 {
 		tables = append(tables, table{name: SuppressedFile, header: suppressedHeader, rows: suppressed})
+	}
+	if len(accepted) > 0 {
+		tables = append(tables, table{name: AcceptedFile, header: acceptedHeader, rows: accepted})
 	}
 	if len(vulnerabilities) > 0 {
 		tables = append(tables, table{name: VulnerabilitiesFile, header: vulnerabilityHeader, rows: vulnerabilities.cells()})
@@ -469,6 +456,7 @@ type counts struct {
 	kev        int
 	total      int
 	suppressed int
+	accepted   int
 }
 
 // add merges an image's counts and dates into the scan totals.
@@ -482,6 +470,7 @@ func (c *counts) add(other counts) {
 	c.kev += other.kev
 	c.total += other.total
 	c.suppressed += other.suppressed
+	c.accepted += other.accepted
 }
 
 // later returns the later of two known times, or nil if neither is known.
@@ -528,6 +517,7 @@ func (o options) indexRow(file, reference, platform, workloads, unsupportedOS st
 		blankUnless(o.knownExploited, c.kev),
 		strconv.Itoa(c.total),
 		strconv.Itoa(c.suppressed),
+		strconv.Itoa(c.accepted),
 		cleanCell(unsupportedOS),
 		"",
 	)
@@ -576,6 +566,7 @@ func (o options) findings(c counts) fluxcdv1.Findings {
 		Unknown:    severity(fluxcdv1.SeverityUnknown),
 		Fixable:    c.fixed,
 		Suppressed: c.suppressed,
+		Accepted:   c.accepted,
 	}
 	if o.knownExploited {
 		findings.KnownExploited = new(c.kev)

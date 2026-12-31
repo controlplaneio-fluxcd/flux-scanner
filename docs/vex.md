@@ -7,7 +7,7 @@ referenced by `ScannerConfig`, and verifying how they apply to scan results.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/vex-source-dark.png">
-  <img alt="An AI agent proposes a VEX statement in a pull request to a Git repository of OpenVEX documents, and the platform team reviews and merges it; Flux source-controller pulls and verifies the repository; Flux Scanner reads the reference to that source from its ScannerConfig, downloads the documents and publishes the results of the app namespaces with the findings they suppress" src="diagrams/vex-source.png">
+  <img alt="An AI agent proposes a VEX statement or an accepted risk in a pull request to a Git repository that holds both kinds of documents, and the platform team reviews and merges it; Flux source-controller pulls and verifies the repository; Flux Scanner reads the references to that source from its ScannerConfig, downloads the documents and publishes the results of the app namespaces with the findings they suppress or accept" src="diagrams/vex-source.png">
 </picture>
 
 A VEX statement records that a reported vulnerability does not affect a running
@@ -16,6 +16,9 @@ Flux Scanner never deletes a suppressed finding: it removes the finding from
 the severity counts and the image's CSV file, counts it under
 `.status.findings.suppressed`, and records it in `suppressed.csv` with its
 reason and the path of the document that suppressed it.
+
+If the workload is affected and the team will defer the fix, record an
+[accepted risk](accepted-risks.md) with a reason and an expiry.
 
 ## How the workflow fits together
 
@@ -295,6 +298,10 @@ Check whether the workloads running valkey call SQLite for CVE-2026-119586.
 If they are not affected, add an OpenVEX statement to security/vex/valkey.json
 and open a pull request explaining why.
 ```
+
+When the agent finds that the workload is affected and the fix has to wait, have
+it propose an [accepted risk](accepted-risks.md#propose-and-review-a-decision)
+instead.
 
 ### What to check in a pull request
 

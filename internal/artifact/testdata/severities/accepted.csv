@@ -1,0 +1,3 @@
+expires,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,author,timestamp,reason,published_date,first_seen
+2027-03-01T00:00:00Z,critical,wont-fix,END-OF-LIFE,,debian,11,,,,,,,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,security/accepted-risks/apps.json,platform-team@example.org,2026-12-31T10:00:00Z,Migration scheduled.,,2026-12-26
+2027-02-01T00:00:00Z,critical,not-fixed,CVE-2026-148636,,perl-base,5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,security/accepted-risks/apps.json,platform-team@example.org,2026-12-31T10:00:00Z,Debian 13 has no fixed perl-base yet.,2026-12-20,2026-12-26

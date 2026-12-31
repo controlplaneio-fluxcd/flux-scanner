@@ -44,19 +44,17 @@ func TestControllerFlags(t *testing.T) {
 			switch name {
 			case "--storage-addr":
 				g.Expect(line).To(HaveSuffix(`(default ":9091")`))
-			case "--vex-path":
-				g.Expect(line).To(HaveSuffix(`(default "/vex")`))
-			case "--history-path":
-				g.Expect(line).To(HaveSuffix(`(default "/history")`))
+			case "--state-path":
+				g.Expect(line).To(HaveSuffix(`(default "/state")`))
 			case "--enable-leader-election":
 				g.Expect(line).To(HaveSuffix("(default true)"))
 			}
 		}
 	}
 	g.Expect(flags).To(ConsistOf(
-		"--concurrent", "--enable-leader-election", "--health-addr", "--history-path", "--log-level",
-		"--metrics-addr", "--scanner-image", "--scanner-url", "--storage-addr",
-		"--storage-adv-addr", "--storage-path", "--upload-addr", "--upload-adv-addr", "--upload-tls-dir", "--vex-path",
+		"--concurrent", "--enable-leader-election", "--health-addr", "--log-level",
+		"--metrics-addr", "--scanner-image", "--scanner-url", "--state-path", "--storage-addr",
+		"--storage-adv-addr", "--storage-path", "--upload-addr", "--upload-adv-addr", "--upload-tls-dir",
 	))
 }
 

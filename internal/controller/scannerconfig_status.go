@@ -155,32 +155,34 @@ func (r *ScannerConfigReconciler) configEvents(ctx context.Context, obj *fluxcdv
 		"The scanner volume is no longer full")
 }
 
-// setVEXStatus reports the set in force and returns whether it sent a warning about a changed failure.
-func (r *ScannerConfigReconciler) setVEXStatus(obj *fluxcdv1.ScannerConfig, source, failure string) bool {
-	const ready = fluxcdv1.VEXSourceReadyCondition
-	s := r.VEX
-	status := fluxcdv1.VEXSourceStatus{LastAttemptedRevision: s.attemptedRevision}
+// status identifies the source artifact in force and the last attempted revision.
+func (s *documentStore[D, M]) status() *fluxcdv1.DocumentSourceStatus {
+	if s.applied == nil && s.attemptedRevision == "" {
+		return nil
+	}
+	status := &fluxcdv1.DocumentSourceStatus{LastAttemptedRevision: s.attemptedRevision}
 	if s.applied != nil {
 		status.LastAppliedRevision = s.applied.Revision
 		status.LastAppliedDigest = s.applied.Digest
 	}
-	obj.Status.VEXSource = nil
-	if status != (fluxcdv1.VEXSourceStatus{}) {
-		obj.Status.VEXSource = &status
-	}
+	return status
+}
+
+// reportCondition describes the set in force and sends a warning when the failure changes.
+func (s *documentStore[D, M]) reportCondition(r *ScannerConfigReconciler, obj *fluxcdv1.ScannerConfig, source, failure string) bool {
 	if failure == "" {
-		conditions.MarkTrue(obj, ready, meta.SucceededReason, "Applied %s", s.counts.summary())
+		conditions.MarkTrue(obj, s.condition, meta.SucceededReason, "Applied %s", s.counts.summary(s.item))
 		return false
 	}
-	msg := "VEX source " + source + ": " + failure
+	msg := s.title + " source " + source + ": " + failure
 	if s.applied == nil {
-		msg += "; no statements of the source are in force"
+		msg += "; no " + plural(s.item) + " of the source are in force"
 	} else {
-		msg += fmt.Sprintf("; the statements of revision %.*s stay in force", maxVEXRevisionChars, s.applied.Revision)
+		msg += fmt.Sprintf("; the %s of revision %.*s stay in force", plural(s.item), maxRevisionChars, s.applied.Revision)
 	}
-	prev := conditions.Get(obj, ready)
+	prev := conditions.Get(obj, s.condition)
 	changed := prev == nil || prev.Status != metav1.ConditionFalse || prev.Reason != meta.ArtifactFailedReason || prev.Message != msg
-	conditions.MarkFalse(obj, ready, meta.ArtifactFailedReason, "%s", msg)
+	conditions.MarkFalse(obj, s.condition, meta.ArtifactFailedReason, "%s", msg)
 	if changed {
 		r.Event(obj, corev1.EventTypeWarning, meta.ArtifactFailedReason, msg)
 	}

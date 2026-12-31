@@ -37,6 +37,10 @@ const (
 	// spec has no reference. Ready does not depend on it.
 	VEXSourceReadyCondition = "VEXSourceReady"
 
+	// AcceptedRisksSourceReadyCondition reports whether the current accepted-risk
+	// artifact is in force. It is absent without a reference and does not affect Ready.
+	AcceptedRisksSourceReadyCondition = "AcceptedRisksSourceReady"
+
 	DefaultSBOMRetention    = 30 * 24 * time.Hour
 	DefaultSBOMConcurrency  = 4
 	DefaultSBOMJobTimeout   = 15 * time.Minute
@@ -62,6 +66,10 @@ type ScannerConfigSpec struct {
 	// VEX configures the OpenVEX documents that apply to every namespace.
 	// +optional
 	VEX *VEXConfig `json:"vex,omitempty"`
+
+	// AcceptedRisks configures the accepted-risk documents for every namespace.
+	// +optional
+	AcceptedRisks *AcceptedRisksConfig `json:"acceptedRisks,omitempty"`
 }
 
 // SBOMConfig configures how the SBOMs of the images are built and kept.
@@ -220,9 +228,20 @@ type VEXConfig struct {
 	SourceRef *VEXSourceReference `json:"sourceRef,omitempty"`
 }
 
-// VEXSourceReference is a reference to a Flux source in the namespace
-// of the ScannerConfig, whose artifact holds OpenVEX documents.
-type VEXSourceReference struct {
+// AcceptedRisksConfig configures the cluster-wide source of accepted-risk documents.
+type AcceptedRisksConfig struct {
+	// SourceRef points to a Flux source in the namespace of the ScannerConfig
+	// whose artifact holds accepted-risk documents.
+	// +optional
+	SourceRef *DocumentSourceReference `json:"sourceRef,omitempty"`
+}
+
+// VEXSourceReference identifies the Flux source of OpenVEX documents.
+// +kubebuilder:object:generate=false
+type VEXSourceReference = DocumentSourceReference
+
+// DocumentSourceReference identifies a Flux source in the namespace of the ScannerConfig.
+type DocumentSourceReference struct {
 	// Kind of the source.
 	// +kubebuilder:validation:Enum=GitRepository;OCIRepository;Bucket;ExternalArtifact
 	// +required
@@ -234,8 +253,8 @@ type VEXSourceReference struct {
 	// +required
 	Name string `json:"name"`
 
-	// Path is a directory or a file in the artifact of the source. The
-	// OpenVEX documents among the .json files under it are read.
+	// Path is a directory or a file in the artifact of the source.
+	// The controller looks for documents in the .json files under it.
 	// When omitted, the whole artifact is searched.
 	// +kubebuilder:validation:MaxLength=1024
 	// +kubebuilder:validation:XValidation:rule="!self.startsWith('/') && !self.split('/').exists(s, s == '..')",message="path must be relative and must not contain '..'"
@@ -248,7 +267,8 @@ type ScannerConfigStatus struct {
 	meta.ReconcileRequestStatus `json:",inline"`
 
 	// Conditions contains the conditions of the configuration and of the scanner:
-	// Ready, Reconciling, Stalled, DatabaseReady, DatabaseFetchFailed, DiskPressure and VEXSourceReady.
+	// Ready, Reconciling, Stalled, DatabaseReady, DatabaseFetchFailed, DiskPressure,
+	// VEXSourceReady and AcceptedRisksSourceReady.
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
@@ -263,6 +283,10 @@ type ScannerConfigStatus struct {
 	// VEXSource is the artifact of the VEX source in force.
 	// +optional
 	VEXSource *VEXSourceStatus `json:"vexSource,omitempty"`
+
+	// AcceptedRisksSource is the artifact of the accepted-risk source in force.
+	// +optional
+	AcceptedRisksSource *DocumentSourceStatus `json:"acceptedRisksSource,omitempty"`
 }
 
 // EngineStatus identifies the running scanner engine.
@@ -288,9 +312,12 @@ type DatabaseStatus struct {
 }
 
 // VEXSourceStatus reports which artifact of the VEX source is in force.
-type VEXSourceStatus struct {
-	// LastAppliedRevision is the revision of the source artifact
-	// whose statements are applied to the findings.
+// +kubebuilder:object:generate=false
+type VEXSourceStatus = DocumentSourceStatus
+
+// DocumentSourceStatus identifies the applied and last attempted source artifacts.
+type DocumentSourceStatus struct {
+	// LastAppliedRevision is the revision of the source artifact whose documents are in force.
 	// +optional
 	LastAppliedRevision string `json:"lastAppliedRevision,omitempty"`
 

@@ -72,8 +72,7 @@ func main() {
 		uploadAddr    string
 		uploadAdvAddr string
 		uploadTLSDir  string
-		vexPath       string
-		historyPath   string
+		statePath     string
 	)
 
 	artifactOptions := artifactconfig.Options{
@@ -111,8 +110,8 @@ func main() {
 		"The in-cluster address the artifact server will advertise to clients.")
 	flag.StringVar(&artifactOptions.StoragePath, "storage-path", cmp.Or(os.Getenv("STORAGE_PATH"), "/data"),
 		"The path to the directory where artifacts will be stored.")
-	flag.StringVar(&vexPath, "vex-path", "/vex", "The directory where the controller stores OpenVEX documents.")
-	flag.StringVar(&historyPath, "history-path", "/history", "The directory where the controller stores findings history, outside the archive storage.")
+	flag.StringVar(&statePath, "state-path", "/state",
+		"The directory where the controller stores OpenVEX and accepted-risk documents and findings history, separate from archive storage.")
 	flag.StringVar(&uploadAddr, "upload-addr", ":9292",
 		"The address the SBOM upload endpoint binds to.")
 	flag.StringVar(&uploadTLSDir, "upload-tls-dir", "",
@@ -237,7 +236,8 @@ func main() {
 	}
 
 	scannerMonitor := controller.NewScannerMonitor(scannerClient, controller.DefaultScannerPollInterval)
-	vexStore := controller.NewVEXStore(vexPath)
+	vexStore := controller.NewVEXStore(statePath)
+	acceptedRisks := controller.NewAcceptedRisksStore(statePath)
 
 	// The upload endpoint tells the SBOM Jobs which of them uploaded.
 	jobs := controller.NewSBOMJobs(mgr.GetClient(), mgr.GetAPIReader(),
@@ -256,6 +256,7 @@ func main() {
 		EventRecorder:  mgr.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events
 		Namespace:      runtimeNamespace,
 		VEX:            vexStore,
+		AcceptedRisks:  acceptedRisks,
 		ScannerMonitor: scannerMonitor,
 		Jobs:           jobs,
 	}).SetupWithManager(mgr); err != nil {
@@ -267,9 +268,10 @@ func main() {
 		APIReader:      mgr.GetAPIReader(),
 		Scheme:         mgr.GetScheme(),
 		Storage:        artifactStorage,
-		HistoryPath:    historyPath,
+		StatePath:      statePath,
 		Now:            time.Now,
 		VEX:            vexStore,
+		AcceptedRisks:  acceptedRisks,
 		StatusManager:  controllerName,
 		EventRecorder:  mgr.GetEventRecorderFor(controllerName), //nolint:staticcheck // Flux reads core/v1 events
 		Scanner:        scannerClient,

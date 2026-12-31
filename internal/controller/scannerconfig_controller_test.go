@@ -64,6 +64,7 @@ func newConfigTest(tc *testController) *configTest {
 		ScannerConfigReconciler: &ScannerConfigReconciler{
 			Client: testClient, APIReader: testClient, EventRecorder: events, Namespace: tc.namespace,
 			ScannerMonitor: tc.ScannerMonitor, Jobs: tc.Jobs, VEX: tc.VEX, Discovery: testDiscovery,
+			AcceptedRisks: tc.AcceptedRisks,
 		},
 		obj:    &fluxcdv1.ScannerConfig{Name: fluxcdv1.ScannerConfigName, Namespace: tc.namespace},
 		events: events,
@@ -941,7 +942,8 @@ func (s *configTest) restart() *configTest {
 	return &configTest{ScannerConfigReconciler: &ScannerConfigReconciler{
 		Client: testClient, APIReader: testClient, Namespace: s.Namespace, EventRecorder: events,
 		ScannerMonitor: monitor, Jobs: NewSBOMJobs(testClient, testClient, monitor.Scanner, monitor, opts),
-		VEX: NewVEXStore(s.VEX.dir), Discovery: s.Discovery,
+		VEX: NewVEXStore(filepath.Dir(s.VEX.dir)), Discovery: s.Discovery,
+		AcceptedRisks: NewAcceptedRisksStore(filepath.Dir(s.AcceptedRisks.dir)),
 	}, obj: s.obj.DeepCopy(), events: events}
 }
 
@@ -1058,7 +1060,7 @@ func TestScannerConfigReconciler_VEXEmptyRevisions(t *testing.T) {
 	g.Expect(s.VEX.changes).NotTo(Receive())
 	data, err := os.ReadFile(filepath.Join(s.VEX.dir, "documents.json"))
 	g.Expect(err).NotTo(HaveOccurred())
-	var stored storedVEX
+	var stored storedDocuments
 	g.Expect(json.Unmarshal(data, &stored)).To(Succeed())
 	g.Expect(stored.Digest).To(Equal(a.Digest))
 	g.Expect(stored.Documents).To(BeEmpty())
@@ -1103,9 +1105,9 @@ func TestScannerConfigReconciler_VEXIgnoredFiles(t *testing.T) {
 			s.createVEX(t, sourcev1.ExternalArtifactKind)
 			files := []testserver.File{goodVEXFile}
 			if oversized {
-				files = append(files, testserver.File{Name: "vex/large.json", Body: strings.Repeat(" ", maxVEXBytes+1)})
+				files = append(files, testserver.File{Name: "vex/large.json", Body: strings.Repeat(" ", maxDocumentBytes+1)})
 			} else {
-				for i := range maxVEXDocuments + 1 {
+				for i := range maxDocuments + 1 {
 					files = append(files, testserver.File{Name: fmt.Sprintf("vex/%d.json", i), Body: "{}"})
 				}
 			}
@@ -1133,7 +1135,7 @@ func TestScannerConfigReconciler_VEXOnlyOversizedFile(t *testing.T) {
 	statement, _ := s.VEX.source.Load().Match(image, finding)
 	g.Expect(statement).NotTo(BeNil())
 
-	body := vexTestDoc + strings.Repeat(" ", maxVEXBytes+1-len(vexTestDoc))
+	body := vexTestDoc + strings.Repeat(" ", maxDocumentBytes+1-len(vexTestDoc))
 	a = s.publishVEX(t, "oversized", testserver.File{Name: "vex/large.json", Body: body})
 	s.expectApplied(t, ctx, a, "0 documents, 0 statements")
 	g.Expect(s.events.Events).To(Receive(HaveSuffix("applied revision oversized: 0 documents, 0 statements")))
@@ -1547,26 +1549,26 @@ func TestScannerConfigReconciler_VEXLimits(t *testing.T) {
 				}
 				files[n-1].Body = `{"@context":"https://openvex.dev/ns"}`
 				return files
-			}, maxVEXDocuments, "999 documents, 0 statements; skipped 1 document, 0 statements, 0 products",
+			}, maxDocuments, "999 documents, 0 statements; skipped 1 document, 0 statements, 0 products",
 		},
 		{
 			"bytes", `the OpenVEX documents under "vex" are larger than 8 MiB`,
 			func(n int) []testserver.File {
 				return []testserver.File{goodVEXFile, {Name: "vex/big.json", Body: vexTestEmpty + strings.Repeat(" ", n-len(vexTestDoc)-len(vexTestEmpty))}}
-			}, maxVEXBytes, "2 documents, 1 statement",
+			}, maxDocumentBytes, "2 documents, 1 statement",
 		},
 		{
 			"statements", `more than 10,000 statements in the OpenVEX documents under "vex"`,
 			func(n int) []testserver.File {
 				return []testserver.File{{Name: "vex/all.json", Body: vexTestContext + `,"statements":[` + strings.Repeat("{},", n-1) + `{}]}`}}
-			}, maxVEXStatements, "1 document, 0 statements; skipped 0 documents, 10000 statements, 0 products",
+			}, maxSourceStatements, "1 document, 0 statements; skipped 0 documents, 10000 statements, 0 products",
 		},
 		{
 			"products and aliases", `more than 100,000 products, subcomponents and aliases in the OpenVEX documents under "vex"`,
 			func(n int) []testserver.File {
 				body := strings.Replace(vexTestDoc, `"name":`, `"aliases":[`+strings.Repeat(`"",`, n-2)+`""],"name":`, 1)
 				return []testserver.File{{Name: "vex/all.json", Body: body}}
-			}, maxVEXEntries, "1 document, 1 statement",
+			}, maxSourceEntries, "1 document, 1 statement",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1588,8 +1590,8 @@ func TestScannerConfigReconciler_VEXExhaustedBudgets(t *testing.T) {
 	s.createVEX(t, sourcev1.ExternalArtifactKind)
 	// Leave one statement and no entries for the next file. In both failures
 	// the parser returns the same error with both remaining counts at zero.
-	first := strings.Replace(vexTestDoc, `"name":`, `"aliases":[`+strings.Repeat(`"",`, maxVEXEntries-2)+`""],"name":`, 1)
-	first = strings.Replace(first, `"statements":[`, `"statements":[`+strings.Repeat("{},", maxVEXStatements-2), 1)
+	first := strings.Replace(vexTestDoc, `"name":`, `"aliases":[`+strings.Repeat(`"",`, maxSourceEntries-2)+`""],"name":`, 1)
+	first = strings.Replace(first, `"statements":[`, `"statements":[`+strings.Repeat("{},", maxSourceStatements-2), 1)
 	for _, tt := range []struct{ last, sentence string }{
 		{vexTestDoc, `more than 100,000 products, subcomponents and aliases in the OpenVEX documents under "vex"`},
 		{vexTestContext + `,"statements":[{},{}]}`, `more than 10,000 statements in the OpenVEX documents under "vex"`},
@@ -1804,7 +1806,7 @@ func TestScannerConfigReconciler_VEXDigestAndRevision(t *testing.T) {
 	g.Expect(s.obj.Status.VEXSource).To(Equal(&fluxcdv1.VEXSourceStatus{
 		LastAppliedRevision: a.Revision, LastAppliedDigest: a.Digest, LastAttemptedRevision: a.Revision,
 	}))
-	g.Expect(s.VEX.applied.Documents).To(Equal([]vexFile{{Path: "vex/other.json", Data: []byte(vexTestEmpty)}}))
+	g.Expect(s.VEX.applied.Documents).To(Equal([]documentFile{{Path: "vex/other.json", Data: []byte(vexTestEmpty)}}))
 }
 
 func TestScannerConfigReconciler_VEXPathChangedToMissing(t *testing.T) {
@@ -1864,6 +1866,44 @@ func TestScannerConfigReconciler_VEXStatusPatchRetry(t *testing.T) {
 	g.Expect(s.VEX.changes).NotTo(Receive())
 }
 
+func TestVEXStore_WriteStateDirectory(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		mode os.FileMode
+	}{
+		{"empty state", 0o700},
+		{"parent sync fails", 0o300},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.mode == 0o300 && os.Geteuid() == 0 {
+				t.Skip("root can open the state directory without read permission")
+			}
+			g := NewWithT(t)
+			state := t.TempDir()
+			store := NewVEXStore(state)
+			g.Expect(os.Chmod(state, tt.mode)).To(Succeed())
+			t.Cleanup(func() { g.Expect(os.Chmod(state, 0o700)).To(Succeed()) })
+			var log bytes.Buffer
+			ctx := ctrl.LoggerInto(t.Context(), zap.New(zap.WriteTo(&log)))
+			for _, revision := range []string{"first", "second"} {
+				record := &storedDocuments{Version: 1, Revision: revision}
+				g.Expect(store.write(ctx, record)).To(Succeed())
+				data, err := os.ReadFile(filepath.Join(state, "vex", "documents.json"))
+				g.Expect(err).NotTo(HaveOccurred())
+				var stored storedDocuments
+				g.Expect(json.Unmarshal(data, &stored)).To(Succeed())
+				g.Expect(stored).To(Equal(*record))
+				if tt.mode == 0o300 && revision == "first" {
+					g.Expect(log.String()).To(ContainSubstring("Could not sync VEX directory after storing documents"))
+					log.Reset()
+				} else {
+					g.Expect(log.String()).To(BeEmpty())
+				}
+			}
+		})
+	}
+}
+
 func TestScannerConfigReconciler_VEXStoreFailure(t *testing.T) {
 	ctx, g := t.Context(), NewWithT(t)
 	s := newConfigTest(newTestController(t))
@@ -1893,7 +1933,6 @@ func TestScannerConfigReconciler_VEXStoreFailure(t *testing.T) {
 func TestScannerConfigReconciler_VEXStoredFile(t *testing.T) {
 	ctx, g := t.Context(), NewWithT(t)
 	s := newConfigTest(newTestController(t))
-	s.VEX.dir = filepath.Join(t.TempDir(), "state")
 	s.createVEX(t, sourcev1.ExternalArtifactKind)
 	s.obj.Spec.VEX.SourceRef.Path = "./vex/"
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
@@ -1938,17 +1977,17 @@ func TestScannerConfigReconciler_VEXStoredFile(t *testing.T) {
 func TestScannerConfigReconciler_VEXUnusableStoredFile(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
-		edit    func(*storedVEX)
+		edit    func(*storedDocuments)
 		removed bool
 	}{
-		{"other reference", func(s *storedVEX) { s.Name = "other" }, true},
-		{"other version", func(s *storedVEX) { s.Version++ }, false},
-		{"missing reference", func(s *storedVEX) { s.Kind = "" }, false},
-		{"all documents skipped", func(s *storedVEX) {
-			s.Documents = []vexFile{{Path: "vex/old.json", Data: []byte(`{"@context":"https://openvex.dev/ns"}`)}}
+		{"other reference", func(s *storedDocuments) { s.Name = "other" }, true},
+		{"other version", func(s *storedDocuments) { s.Version++ }, false},
+		{"missing reference", func(s *storedDocuments) { s.Kind = "" }, false},
+		{"all documents skipped", func(s *storedDocuments) {
+			s.Documents = []documentFile{{Path: "vex/old.json", Data: []byte(`{"@context":"https://openvex.dev/ns"}`)}}
 		}, false},
-		{"over budget", func(s *storedVEX) {
-			s.Documents = []vexFile{{Path: "vex/doc.json", Data: []byte(vexTestContext + `,"statements":[` + strings.Repeat("{},", maxVEXStatements) + `{}]}`)}}
+		{"over budget", func(s *storedDocuments) {
+			s.Documents = []documentFile{{Path: "vex/doc.json", Data: []byte(vexTestContext + `,"statements":[` + strings.Repeat("{},", maxSourceStatements) + `{}]}`)}}
 		}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2032,7 +2071,7 @@ func TestScannerConfigReconciler_VEXRetryLogs(t *testing.T) {
 	s.createVEX(t, sourcev1.ExternalArtifactKind)
 	const skippedFiles = maxLoggedSkips + 1
 	files := make([]testserver.File, 1, 1+skippedFiles)
-	files[0] = testserver.File{Name: "vex/large.json", Body: strings.Repeat(" ", maxVEXBytes+1)}
+	files[0] = testserver.File{Name: "vex/large.json", Body: strings.Repeat(" ", maxDocumentBytes+1)}
 	for i := range skippedFiles {
 		files = append(files, testserver.File{Name: fmt.Sprintf("vex/%03d.json", i), Body: `{"@context":"https://openvex.dev/ns"}`})
 	}
@@ -2125,7 +2164,7 @@ func TestScannerConfigReconciler_VEXPathFilter(t *testing.T) {
 				files[i] = testserver.File{Name: name, Body: vexTestEmpty}
 			}
 			a := s.publishVEX(t, "first", files...)
-			s.expectApplied(t, ctx, a, vexCount(len(tt.want), "document")+", 0 statements")
+			s.expectApplied(t, ctx, a, itemCount(len(tt.want), "document")+", 0 statements")
 			paths := make([]string, len(s.VEX.applied.Documents))
 			for i, f := range s.VEX.applied.Documents {
 				paths[i] = f.Path

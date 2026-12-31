@@ -28,6 +28,7 @@ and patch the affected workloads.
   [Flux MCP Server](https://fluxoperator.dev/mcp-server/).
 - Suppress findings with OpenVEX documents from a Flux source or inline in a
   `VulnerabilityScan`.
+- Accept a risk until a date, with a reason, in documents from a Flux source.
 - Flag distribution releases past their end of life.
 - Choose Grype or Trivy as the scanner engine.
 
@@ -51,22 +52,25 @@ That workflow might create an issue, send a notification, or propose a fix in a
 pull request. When the changed image is deployed, Flux Scanner scans it and
 publishes the current findings.
 
-## Suppress findings with VEX documents
+## Suppress findings and accept risks
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/vex-source-dark.png">
-  <img alt="An AI agent proposes a VEX statement in a pull request to a Git repository of OpenVEX documents, and the platform team reviews and merges it; Flux source-controller pulls and verifies the repository; Flux Scanner reads the reference to that source from its ScannerConfig, downloads the documents and publishes the results of the app namespaces with the findings they suppress" src="docs/diagrams/vex-source.png">
+  <img alt="An AI agent proposes a VEX statement or an accepted risk in a pull request to a Git repository that holds both kinds of documents, and the platform team reviews and merges it; Flux source-controller pulls and verifies the repository; Flux Scanner reads the references to that source from its ScannerConfig, downloads the documents and publishes the results of the app namespaces with the findings they suppress or accept" src="docs/diagrams/vex-source.png">
 </picture>
 
 [OpenVEX](https://github.com/openvex/spec) documents kept in a Git repository
-suppress findings that do not affect a workload. An AI agent or a person
-proposes a statement in a pull request, and the platform team reviews and
-merges it.
+suppress findings that do not affect a workload. Accepted-risk documents, kept
+next to them, set aside findings that do affect it and that the team lives with
+until a date. An AI agent or a person proposes either one in a pull request, and
+the platform team reviews and merges it.
 
 Flux source-controller pulls and verifies the repository, and `ScannerConfig`
-points Flux Scanner at that source. Flux Scanner applies the documents to every
-namespace: suppressed findings leave the severity counts and stay recorded with
-their reason. See the [VEX guide](docs/vex.md).
+points Flux Scanner at the two directories. Flux Scanner applies the documents
+to every namespace: suppressed and accepted findings leave the severity counts
+and stay recorded with their reason, and an accepted finding comes back on its
+own when its date passes. See the [VEX guide](docs/vex.md) and the
+[accepted risks guide](docs/accepted-risks.md).
 
 Statements for a single namespace can also be written inline in its
 `VulnerabilityScan`.
@@ -81,9 +85,10 @@ Follow the [install guide](docs/install.md) to run your first scan.
 
 - [Install guide](docs/install.md): install and configure Flux Scanner.
 - [VEX guide](docs/vex.md): keep OpenVEX documents in Git and apply them to every namespace.
+- [Accepted risks guide](docs/accepted-risks.md): accept a vulnerability until a date, with a reason.
 - [Monitoring guide](docs/monitoring.md): check status, scrape metrics and alert on findings.
 - [VulnerabilityScan API](docs/api/v1/vulnerabilityscan.md): scan spec and status.
-- [ScannerConfig API](docs/api/v1/scannerconfig.md): SBOM Jobs, databases and the VEX source.
+- [ScannerConfig API](docs/api/v1/scannerconfig.md): SBOM Jobs, databases, the VEX source and accepted risks.
 - [Artifact format](docs/api/v1/artifact.md): CSV files and columns in the result.
 
 ## Development

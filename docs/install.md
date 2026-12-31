@@ -384,6 +384,9 @@ The [VEX guide](vex.md) covers the workflow from the pull request to the
 suppressed finding. For the other source kinds and the documents that are
 accepted, see the [VEX settings](api/v1/scannerconfig.md#vex).
 
+For findings the team will live with until a date, configure an
+[accepted-risk source](accepted-risks.md#connect-the-source).
+
 ## Verify the release
 
 The three images support `linux/amd64` and `linux/arm64` and include SBOM and

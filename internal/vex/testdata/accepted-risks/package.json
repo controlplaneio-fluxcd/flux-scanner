@@ -1,0 +1,14 @@
+{
+  "$schema": "https://fluxcd.controlplane.io/accepted-risks/v1/schema.json",
+  "@context": "https://fluxcd.controlplane.io/accepted-risks/v1",
+  "author": "platform",
+  "role": "operator",
+  "tooling": "review",
+  "timestamp": "2026-12-31T09:00:00-01:00",
+  "accepted_risks": [{
+    "vulnerability": {"name": "CVE-A", "aliases": ["GHSA-B"]},
+    "products": [{"@id": "pkg:pypi/lib@1.0"}],
+    "reason": "Waiting for the next release.",
+    "expires": "2028-01-01T11:00:00+01:00"
+  }]
+}

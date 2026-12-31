@@ -96,7 +96,8 @@ func TestMetricsVulnerabilityScan(t *testing.T) {
 		bySeverity("critical", 1), bySeverity("high", 1), bySeverity("medium", 0), bySeverity("low", 1), bySeverity("unknown", 0),
 		gaugeSample{"flux_vulnerabilityscan_findings_fixable", base, 1},
 		gaugeSample{"flux_vulnerabilityscan_findings_known_exploited", base, 1},
-		gaugeSample{"flux_vulnerabilityscan_findings_suppressed", base, 0})
+		gaugeSample{"flux_vulnerabilityscan_findings_suppressed", base, 0},
+		gaugeSample{"flux_vulnerabilityscan_findings_accepted", base, 0})
 	g.Expect(samples()).To(ConsistOf(stored))
 
 	engine := s.scanner.Engine.Info()
@@ -118,7 +119,8 @@ func TestMetricsVulnerabilityScan(t *testing.T) {
 	s.reconcile(ctx, g, obj)
 	counts := append(coverage, bySeverity("high", 1),
 		gaugeSample{"flux_vulnerabilityscan_findings_fixable", base, 0},
-		gaugeSample{"flux_vulnerabilityscan_findings_suppressed", base, 0})
+		gaugeSample{"flux_vulnerabilityscan_findings_suppressed", base, 0},
+		gaugeSample{"flux_vulnerabilityscan_findings_accepted", base, 0})
 	g.Expect(samples()).To(ConsistOf(append(counts, info("True", meta.ReconciliationSucceededReason, "False"))))
 
 	// Suspending keeps the high-only status while the spec selects critical.
@@ -135,7 +137,7 @@ func TestMetricsVulnerabilityScan(t *testing.T) {
 		Medium:   &fluxcdv1.SeverityFindings{Count: 6},
 		Low:      &fluxcdv1.SeverityFindings{Count: 7},
 		Unknown:  &fluxcdv1.SeverityFindings{Count: 8},
-		Fixable:  9, KnownExploited: new(10), Suppressed: 11,
+		Fixable:  9, KnownExploited: new(10), Suppressed: 11, Accepted: 12,
 	}
 	g.Expect(testClient.Status().Update(ctx, obj)).To(Succeed())
 	s.reconcile(ctx, g, obj)
@@ -146,6 +148,7 @@ func TestMetricsVulnerabilityScan(t *testing.T) {
 		gaugeSample{"flux_vulnerabilityscan_findings_fixable", base, 9},
 		gaugeSample{"flux_vulnerabilityscan_findings_known_exploited", base, 10},
 		gaugeSample{"flux_vulnerabilityscan_findings_suppressed", base, 11},
+		gaugeSample{"flux_vulnerabilityscan_findings_accepted", base, 12},
 	))
 
 	sibling := s.addScan(ctx, g)

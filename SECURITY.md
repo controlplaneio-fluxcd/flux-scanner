@@ -59,7 +59,7 @@ close their files to other users.
   of that namespace with VEX statements.
 - Who can edit the ScannerConfig, the Flux sources in the namespace of the
   controller, or what those sources fetch. They can hide the findings of every
-  namespace with VEX statements.
+  namespace with VEX statements or accepted risks.
 - The publishers of the vulnerability databases.
 
 ### Network
