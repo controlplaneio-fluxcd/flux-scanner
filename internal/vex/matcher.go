@@ -1,8 +1,7 @@
 // Copyright 2026 Stefan Prodan.
 // SPDX-License-Identifier: AGPL-3.0
 
-// Package vex decides whether a finding of an image is suppressed
-// by one of the VEX statements of a namespace, and by which one.
+// Package vex matches image findings against VEX statements and accepted risks.
 package vex
 
 import (
@@ -113,32 +112,47 @@ func (m *Matcher) Match(image string, finding scanner.Finding) *fluxcdv1.VEXStat
 		return nil
 	}
 
-	pkg, err := parsePackage(finding.PURL)
-	hasPkg := err == nil
-
-	if img, ok := imagePURL(image); ok {
-		for _, s := range candidates {
-			for i := range s.images {
-				product := &s.images[i]
-				if !matchImage(&product.purl, &img) {
-					continue
-				}
-				if len(product.subcomponents) == 0 || (hasPkg && matchAny(product.subcomponents, &pkg)) {
-					return s.source
-				}
-			}
+	products := productsOfFinding(image, finding.PURL)
+	for _, s := range candidates {
+		if products.matchesImage(s.images) {
+			return s.source
 		}
 	}
-
-	if hasPkg {
-		for _, s := range candidates {
-			if matchAny(s.packages, &pkg) {
-				return s.source
-			}
+	for _, s := range candidates {
+		if products.matchesPackage(s.packages) {
+			return s.source
 		}
 	}
-
 	return nil
+}
+
+type findingProducts struct {
+	image, pkg       packageurl.PackageURL
+	hasImage, hasPkg bool
+}
+
+func productsOfFinding(image, purl string) findingProducts {
+	img, ok := imagePURL(image)
+	pkg, err := parsePackage(purl)
+	return findingProducts{img, pkg, ok, err == nil}
+}
+
+func (f *findingProducts) matchesImage(images []imageProduct) bool {
+	if !f.hasImage {
+		return false
+	}
+	for i := range images {
+		product := &images[i]
+		if matchImage(&product.purl, &f.image) &&
+			(len(product.subcomponents) == 0 || f.matchesPackage(product.subcomponents)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *findingProducts) matchesPackage(packages []packageurl.PackageURL) bool {
+	return f.hasPkg && matchAny(packages, &f.pkg)
 }
 
 // candidates returns the statements whose vulnerability

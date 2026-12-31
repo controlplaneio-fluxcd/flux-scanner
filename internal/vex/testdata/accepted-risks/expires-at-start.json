@@ -1,0 +1,12 @@
+{
+  "@context": "https://fluxcd.controlplane.io/accepted-risks/v1",
+  "author": "team",
+  "timestamp": "2026-12-31T00:00:00Z",
+  "accepted_risks": [{
+    "vulnerability": {"name": "CVE-A"},
+    "products": [{"@id": "pkg:pypi/lib"}],
+    "reason": "Waiting for an update.",
+    "timestamp": "2027-01-01T01:00:00+01:00",
+    "expires": "2027-01-01T00:00:00Z"
+  }]
+}

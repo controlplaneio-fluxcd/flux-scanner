@@ -60,25 +60,27 @@ const (
 	SkipStatement
 	// SkipProduct counts both products and subcomponents.
 	SkipProduct
+	SkipEntry
 )
 
 // Skip identifies a broken rule and the field that broke it.
 type Skip struct {
 	Kind      SkipKind
 	Path      string
-	Statement int    // -1 for a document
+	Statement int    // Statement or accepted risk index; -1 for a document.
 	Field     string // Empty when the statement as a whole broke the rule.
 	Reason    string
 }
 
-// Budget is the remaining allowance for statements and their products, subcomponents and aliases.
+// Budget bounds statements (or accepted risks) and their products, subcomponents and aliases.
+// Each source uses a separate budget.
 type Budget struct {
 	Statements int
 	Entries    int
 }
 
 // ErrOverLimit means the next statement or entry would exceed the remaining budget.
-var ErrOverLimit = errors.New("OpenVEX document exceeds the remaining budget")
+var ErrOverLimit = errors.New("document exceeds the remaining budget")
 
 // ParseDocument reads one JSON file, returning nil for other formats and reporting unusable
 // OpenVEX content as skips. It charges the budget for both kept and skipped entries;
@@ -307,22 +309,14 @@ func (s *sourceStatement) keepProduct(product *fluxcdv1.VEXProduct, i int, skip 
 		skip.Field, skip.Reason = field+suffix, reason
 		*skips = append(*skips, skip)
 	}
-	purl, reason := documentPURL(product.ID)
+	purl, suffix, reason := documentProduct(product.ID, len(product.Subcomponents) > 0)
 	if reason != "" {
-		report(".@id", reason)
+		report("."+suffix, reason)
 		return false
 	}
 	if purl.Type != packageurl.TypeOCI {
-		if len(product.Subcomponents) > 0 {
-			report(".subcomponents", "a package product cannot have subcomponents")
-			return false
-		}
 		s.packages = append(s.packages, purl)
 		return true
-	}
-	if reason := unusableImage(&purl); reason != "" {
-		report(".@id", reason)
-		return false
 	}
 	image := imageProduct{purl: purl}
 	firstSkip := len(*skips)
@@ -345,6 +339,21 @@ func (s *sourceStatement) keepProduct(product *fluxcdv1.VEXProduct, i int, skip 
 	}
 	s.images = append(s.images, image)
 	return true
+}
+
+// documentProduct parses an image or package product, reporting the field that makes it unusable.
+func documentProduct(id string, hasSubcomponents bool) (packageurl.PackageURL, string, string) {
+	purl, reason := documentPURL(id)
+	if reason != "" {
+		return purl, "@id", reason
+	}
+	if purl.Type == packageurl.TypeOCI {
+		return purl, "@id", unusableImage(&purl)
+	}
+	if hasSubcomponents {
+		return purl, "subcomponents", "a package product cannot have subcomponents"
+	}
+	return purl, "", ""
 }
 
 // documentPURL bounds both the input to the package URL parser and the value in a skip.

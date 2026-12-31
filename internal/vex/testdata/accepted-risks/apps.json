@@ -1,0 +1,29 @@
+{
+  "@context": "https://fluxcd.controlplane.io/accepted-risks/v1",
+  "@id": "https://example.org/accepted-risks/apps",
+  "author": "platform-team@example.org",
+  "timestamp": "2026-12-31T10:00:00Z",
+  "last_updated": "2027-01-04T09:00:00Z",
+  "version": 2,
+  "accepted_risks": [
+    {
+      "vulnerability": { "name": "CVE-2026-148636" },
+      "products": [{
+        "@id": "pkg:oci/valkey?repository_url=public.ecr.aws/valkey/valkey",
+        "subcomponents": [{ "@id": "pkg:deb/debian/perl-base" }]
+      }],
+      "reason": "Debian 13 has no fixed perl-base yet.",
+      "expires": "2027-02-01T00:00:00Z"
+    },
+    {
+      "vulnerability": { "name": "END-OF-LIFE" },
+      "products": [{
+        "@id": "pkg:oci/phpmyadmin?repository_url=public.ecr.aws/docker/library/phpmyadmin"
+      }],
+      "reason": "Runs Debian 11, moves to Debian 13 in March.",
+      "author": "security-team@example.org",
+      "timestamp": "2027-01-04T09:00:00Z",
+      "expires": "2027-04-01T00:00:00Z"
+    }
+  ]
+}
