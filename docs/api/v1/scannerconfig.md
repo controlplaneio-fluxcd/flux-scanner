@@ -176,9 +176,9 @@ change, every VulnerabilityScan runs a scan round.
 ### Accepted risks
 
 `.spec.acceptedRisks.sourceRef` points to a Flux source of
-[accepted-risk documents](../../schemas/accepted-risks-v1.json). Use a
-directory of their own. It can be in the same source as the VEX documents or
-in another source.
+[accepted-risk documents](../../accepted-risks.md), whose format is given by a
+[JSON Schema](../../schemas/accepted-risks-v1.json). Use a directory of their
+own. It can be in the same source as the VEX documents or in another source.
 
 ```yaml
 spec:

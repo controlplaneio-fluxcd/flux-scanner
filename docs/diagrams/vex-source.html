@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>VEX documents shipped from Git to Flux Scanner</title>
+  <title>VEX documents and accepted risks shipped from Git to Flux Scanner</title>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600&family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -109,8 +109,8 @@
     <span id="dark" hidden></span>
     <label class="theme-toggle"><input type="checkbox" id="theme"><span class="track"></span><span>Dark</span></label>
 
-    <svg viewBox="16 16 952 344" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="VEX documents shipped from Git to Flux Scanner" aria-describedby="vex-source-desc">
-      <desc id="vex-source-desc">An AI agent, or a person, proposes a VEX statement in a pull request to a Git repository of OpenVEX documents, and the platform team reviews and merges it. Flux source-controller pulls and verifies the repository and serves it as an artifact. Flux Scanner reads the reference to that source from its ScannerConfig, downloads the documents, applies their statements to the findings of every namespace and publishes the results, where a suppressed finding is listed with the reason the statement gives.</desc>
+    <svg viewBox="16 16 952 344" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="VEX documents and accepted risks shipped from Git to Flux Scanner" aria-describedby="vex-source-desc">
+      <desc id="vex-source-desc">An AI agent, or a person, proposes a VEX statement or an accepted risk in a pull request to a Git repository that holds both kinds of documents, and the platform team reviews and merges it. Flux source-controller pulls and verifies the repository and serves it as an artifact. Flux Scanner reads the references to that source from its ScannerConfig, downloads the documents, applies them to the findings of every namespace and publishes the results, where a suppressed or accepted finding is listed with the reason its document gives.</desc>
       <defs>
         <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="var(--muted)"/></marker>
         <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="var(--link)"/></marker>
@@ -134,28 +134,30 @@
       <rect x="450" y="140" width="84" height="12" rx="2" fill="var(--paper)"/>
       <text x="492" y="149" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">PULL + VERIFY</text>
       <rect x="706" y="140" width="84" height="12" rx="2" fill="var(--paper)"/>
-      <text x="748" y="149" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">VEX DOCUMENTS</text>
+      <text x="748" y="149" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">DOCUMENTS</text>
       <rect x="756" y="106" width="114" height="12" rx="2" fill="var(--paper)"/>
-      <text x="868" y="115" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.08em">SUPPRESS + PUBLISH</text>
+      <text x="868" y="115" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.08em">APPLY + PUBLISH</text>
       <rect x="878" y="202" width="66" height="12" rx="2" fill="var(--paper)"/>
-      <text x="884" y="211" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="start" letter-spacing="0.08em">SOURCE REF</text>
+      <text x="884" y="211" fill="var(--muted)" font-size="8" font-family="'Geist Mono', monospace" text-anchor="start" letter-spacing="0.08em">SOURCE REFS</text>
 
       <!-- ===== Nodes ===== -->
       <!-- AI agent -->
       <rect x="32" y="128" width="152" height="64" rx="6" fill="var(--paper)"/>
       <rect x="32" y="128" width="152" height="64" rx="6" fill="rgba(var(--agent-rgb),0.10)" stroke="var(--agent)" stroke-width="1"/>
-      <text x="108" y="158" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">AI agent</text>
-      <text x="108" y="174" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">writes VEX statements</text>
+      <text x="108" y="152" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">AI agent</text>
+      <text x="108" y="167" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">writes VEX statements</text>
+      <text x="108" y="180" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">and accepted risks</text>
       <!-- Platform team -->
       <rect x="288" y="32" width="152" height="64" rx="6" fill="var(--paper)"/>
       <rect x="288" y="32" width="152" height="64" rx="6" fill="rgba(var(--ink-rgb),0.06)" stroke="rgba(var(--ink-rgb),0.28)" stroke-width="1"/>
       <text x="364" y="62" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Platform team</text>
-      <text x="364" y="78" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">reviews the statements</text>
+      <text x="364" y="78" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">reviews the pull request</text>
       <!-- Git repository -->
       <rect x="288" y="128" width="152" height="64" rx="6" fill="var(--paper)"/>
       <rect x="288" y="128" width="152" height="64" rx="6" fill="rgba(var(--ink-rgb),0.06)" stroke="rgba(var(--ink-rgb),0.28)" stroke-width="1"/>
-      <text x="364" y="158" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Git repository</text>
-      <text x="364" y="174" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">security/vex/*.json</text>
+      <text x="364" y="152" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Git repository</text>
+      <text x="364" y="167" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">security/vex</text>
+      <text x="364" y="180" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">security/accepted-risks</text>
       <!-- Flux source-controller -->
       <rect x="544" y="128" width="152" height="64" rx="6" fill="var(--paper)"/>
       <rect x="544" y="128" width="152" height="64" rx="6" fill="var(--paper-2)" stroke="var(--ink)" stroke-width="1"/>
@@ -174,8 +176,9 @@
       <!-- ScannerConfig -->
       <rect x="800" y="224" width="152" height="64" rx="6" fill="var(--paper)"/>
       <rect x="800" y="224" width="152" height="64" rx="6" fill="var(--paper-2)" stroke="var(--ink)" stroke-width="1"/>
-      <text x="876" y="254" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">ScannerConfig</text>
-      <text x="876" y="270" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">spec.vex.sourceRef</text>
+      <text x="876" y="248" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">ScannerConfig</text>
+      <text x="876" y="263" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">spec.vex</text>
+      <text x="876" y="276" fill="var(--muted)" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">spec.acceptedRisks</text>
 
       <!-- ===== Legend ===== -->
       <line x1="32" y1="320" x2="952" y2="320" stroke="rgba(var(--ink-rgb),0.10)" stroke-width="0.8"/>

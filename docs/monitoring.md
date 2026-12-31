@@ -17,15 +17,15 @@ vulnerabilities: a scan with critical findings is `Ready=True`. The findings
 are counted in `.status.findings` and the failed images in `.status.coverage`.
 See the [VulnerabilityScan status](api/v1/vulnerabilityscan.md#vulnerabilityscan-status).
 
-To check the scanner, its vulnerability database and the VEX source, run:
+To check the scanner, its vulnerability database and the document sources, run:
 
 ```sh
 kubectl -n flux-system get scannerconfig flux-scanner
 ```
 
 `Ready` says whether the settings are applied. A database that is missing or
-too old, a failed download, a full volume and a failing VEX source have
-conditions of their own. See the
+too old, a failed download, a full volume, and a failing VEX or accepted-risk
+source have conditions of their own. See the
 [ScannerConfig status](api/v1/scannerconfig.md#scannerconfig-status).
 
 ## Events
