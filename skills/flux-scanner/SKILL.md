@@ -42,7 +42,7 @@ status and `index.csv`, not from counting the lines of a search.
 | File | What it answers |
 | --- | --- |
 | `scan.csv` | Which engine made the report (`grype` or `trivy`) and which severities are in it |
-| `index.csv` | One line per image: its workloads, counts, and the path of its file in `file` |
+| `index.csv` | One line per image: its distribution, workloads, counts, and the path of its file in `file` |
 | `images/**/*.csv` | The findings of one image, most urgent first |
 | `vulnerabilities.csv` | One line per vulnerability ID: severity, CVSS score and vector, description, URL |
 | `suppressed.csv` | Findings a VEX statement suppressed |
@@ -246,10 +246,10 @@ A package is `pkg:<type>/<package>`, with the `type` and `package` columns
 of the finding: `pkg:golang/google.golang.org/grpc`, `pkg:golang/stdlib`.
 
 - An OS package has its distribution before the name: `pkg:deb/debian/tar`,
-  `pkg:deb/ubuntu/passwd`, `pkg:apk/alpine/zlib`. The report has no column
-  for it: tell it from the version (`+deb13u1`, `ubuntu3`) of this or
-  another package of the image, or from its `END-OF-LIFE` line. The wrong
-  distribution matches nothing: when unsure, name the image alone.
+  `pkg:deb/ubuntu/passwd`, `pkg:apk/alpine/zlib`. Copy it from the first
+  word of the image's `distribution` column in `index.csv`: `debian` in
+  `debian 13.1`. The wrong distribution matches nothing: when the column is
+  empty, name the image alone.
 - A Maven package is `pkg:maven/<group>/<artifact>`. Grype's `package`
   column has the artifact alone, so name the image alone instead.
 

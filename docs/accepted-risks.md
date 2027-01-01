@@ -115,6 +115,10 @@ and repository, as in the example. Without it, other repositories with the
 same image name can match. To pin one build, use a digest as the version;
 image tags are not supported.
 
+For an OS package, the distribution in the package URL, such as `debian` in
+`pkg:deb/debian/perl-base`, is the first word of the image's `distribution`
+column in [`index.csv`](api/v1/artifact.md#indexcsv).
+
 Unknown fields are errors. If you write `subcomponent` instead of
 `subcomponents` in the Valkey example, Flux Scanner skips that product. With
 no usable product left, it skips the entry rather than accepting the risk for

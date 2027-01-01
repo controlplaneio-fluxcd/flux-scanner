@@ -269,6 +269,12 @@ Package URL rules:
   or `pkg:oci/valkey?tag=9.2.2`): image products with a namespace, a subpath,
   another qualifier or a non-digest version are skipped, and so is one whose
   `repository_url` carries a tag or a digest.
+- An OS package has its distribution before the name, as in
+  `pkg:deb/debian/tar`. Copy it from the first word of the image's
+  `distribution` column in [`index.csv`](api/v1/artifact.md#indexcsv). Grype
+  and Trivy write some distributions differently, such as `amzn` and `amazon`
+  for Amazon Linux, so a statement written with one engine may not match with
+  the other.
 - A package URL with a qualifier that the scanner's finding does not carry will
   not match. Avoid engine-specific qualifiers such as `upstream` so the
   statement works with both Grype and Trivy. A leading `v` before a digit in a
