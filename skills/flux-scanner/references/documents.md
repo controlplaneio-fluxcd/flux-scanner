@@ -193,7 +193,9 @@ errors.
   can set its own.
 - An entry applies from its timestamp, so one dated in the future accepts
   nothing until then. When you do not know the current time, do not guess
-  it: use the start of today, UTC (`T00:00:00Z`).
+  it: use the start of the day of the report
+  (`.status.artifact.lastUpdateTime` of the VulnerabilityScan), in UTC
+  (`T00:00:00Z`). Your own date can be a day ahead of UTC.
 - `reason` goes into the report: not blank, at most 1,024 characters.
 - `expires` is an RFC 3339 instant with a time and a zone, after the
   entry's timestamp (the document's when the entry has none) and at most
