@@ -43,7 +43,7 @@ status and `index.csv`, not from counting the lines of a search.
 | File | What it answers |
 | --- | --- |
 | `scan.csv` | Which engine made the report (`grype` or `trivy`) and which severities are in it |
-| `index.csv` | One line per image: its distribution, workloads, counts, and the path of its file in `file` |
+| `index.csv` | One line per image: its distribution and when that reaches its end of life, workloads, counts, and the path of its file in `file` |
 | `images/**/*.csv` | The findings of one image, most urgent first |
 | `vulnerabilities.csv` | One line per vulnerability ID: severity, CVSS score and vector, description, URL |
 | `suppressed.csv` | Findings a VEX statement suppressed |
@@ -142,6 +142,10 @@ Mention one of these only when it changes the answer.
   an image whose distribution release is past its end of life. Its package
   and version are the distribution and its release. No package update
   fixes it: the image has to move to a supported release.
+  `distribution_eol` in `index.csv` has the day, past or ahead: name an
+  image that is close to it. A past day counts also when the finding is
+  not in the report, as when `critical` is not selected. An empty cell
+  means no date is known, not that there is no end.
 - **`first_seen`** is the UTC day the finding was first found in that image
   repository of the namespace. It survives new tags and digests, so it
   answers "how long has this been open" and "what is new". It starts again
