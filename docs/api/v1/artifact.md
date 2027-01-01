@@ -74,8 +74,8 @@ status:
   is in the `.status.inventory` of the VulnerabilityScan, next to the name of
   the archive file.
 - `.status.artifact.revision` is `latest@` followed by the digest. It is derived
-  from the content, so a reconciliation that finds the same findings for the same
-  workloads publishes nothing new.
+  from the content, so a reconciliation that changes none of the files publishes
+  nothing new.
 - `.status.artifact.metadata["fluxcd.controlplane.io/contentDigest"]` identifies
   the CSV contents before compression. Use `.status.artifact.digest` to verify a download.
 
@@ -93,6 +93,7 @@ index.csv
 scan.csv
 suppressed.csv
 accepted.csv
+resolved.csv
 vulnerabilities.csv
 images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv
 images/ghcr.io/nubis-weather/climate/5047a8649f16-linux-arm64.csv
@@ -113,6 +114,8 @@ images/ghcr.io/nubis-weather/station/88a0bd7f3e80-linux-arm64.csv
   suppressed. Present only when a statement matched.
 - [`accepted.csv`](#acceptedcsv): One line per accepted finding, with its expiry
   and reason. Present only when it has lines.
+- [`resolved.csv`](#resolvedcsv): One line per finding that is no longer found,
+  with the day and the reason. Present only when it has lines.
 - [`vulnerabilities.csv`](#vulnerabilitiescsv): One line per vulnerability, with
   its description. Present only when it has lines.
 
@@ -479,10 +482,72 @@ expires,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,locatio
 At expiry, a finding still present returns to its image's file with its original
 `first_seen`.
 
+### resolved.csv
+
+This file lists the findings that are no longer found in any running image of
+their repository, for the whole namespace. It says when each one went away,
+whether the images or only the scanner's data changed, and when it was first
+found. Its columns, in order:
+
+- `resolved`: The UTC day of the first scan that covered every running image of
+  the repository and did not find the finding.
+- `reason`: What changed in the repository.
+  - `image`: The running images changed: an update, or an image that was added
+    or no longer runs. This is the reason also when the scanner's data changed
+    at the same time.
+  - `data`: The same images run and the scanner no longer reports the finding,
+    as when its advisory is withdrawn or corrected, or the scanner is upgraded.
+    Nothing was fixed in the image.
+- `severity`: The severity when the finding was last found, the highest if the
+  images differed.
+- `id`: The ID the finding was last reported under.
+- `aliases`: The CVE of the finding when `id` is not one; empty when it has none
+  or several. Other aliases are not listed, so search by the CVE.
+- `package` and `type`: As in an [image's file](#image-files).
+- `first_seen`: The UTC day the finding was [first found](#when-a-finding-keeps-its-date).
+  The days from `first_seen` to `resolved` are about how long it was open.
+- `repository`: The image repository, without tag or digest.
+
+```csv
+resolved,reason,severity,id,aliases,package,type,first_seen,repository
+2027-01-01,image,high,CVE-2025-31498,,c-ares,apk,2027-01-01,ghcr.io/stefanprodan/podinfo
+2027-01-01,image,critical,GO-2025-3563,CVE-2025-22871,stdlib,golang,2027-01-01,ghcr.io/stefanprodan/podinfo
+```
+
+The lines are in order of `resolved`, newest first, then of repository, ID,
+package and type. Only selected severities are listed. A search for a day at the
+end of a line finds `first_seen` in the other files and never matches this one.
+
+A finding leaves the report without being listed here when the scanner cannot
+tell that it is gone:
+
+- **No image of its repository runs:** a Deployment scaled to zero, a CronJob
+  between two runs, a workload that was deleted or moved to another repository.
+- **An image of its repository was not fully scanned:** it has an `error` or a
+  value in `unsupported_os` in the [index](#indexcsv). The finding is listed by
+  the first scan without such an image. For `unsupported_os`, that scan has to
+  come within 90 days of scans.
+
+A finding that a VEX statement suppresses or an accepted risk covers is still
+found, so it is in `suppressed.csv` or `accepted.csv` and not here.
+
+When the scanner is changed to the other engine, the findings that only the
+first engine reported are not listed: the two engines report different findings
+for the same image.
+
+An `END-OF-LIFE` line says that the image left that release. The new release can
+be past its end of life too: look for `END-OF-LIFE` in the image's file.
+
+A finding that is found again leaves the file and keeps its `first_seen`. A
+line stays for 90 days of scans after the finding was last found, not after
+`resolved`. The file starts again when the VulnerabilityScan is deleted and
+created again, or the volume of the controller is lost.
+
 ### vulnerabilities.csv
 
 This file says what each vulnerability is. It has one line per ID of the image
 files, `suppressed.csv` and `accepted.csv`, sorted by ID, and none for `END-OF-LIFE`.
+An ID that is only in `resolved.csv` has no line.
 
 - `id`: The ID, as on the finding lines.
 - `aliases`: The other IDs of the vulnerability, as on the finding lines.
@@ -577,6 +642,15 @@ grep 'CVE-2026-154740' suppressed.csv
 
 # Which accepted risks expire in February 2027?
 grep '^2027-02-' accepted.csv
+
+# What was resolved in January 2027?
+grep '^2027-01-' resolved.csv
+
+# Which critical findings went away when the images changed?
+grep -E '^[0-9-]+,image,critical,' resolved.csv
+
+# In which repositories was a CVE resolved, and when?
+grep -w 'CVE-2025-22871' resolved.csv
 
 # Who accepted this finding, and why?
 grep -w 'CVE-2026-148636' accepted.csv
