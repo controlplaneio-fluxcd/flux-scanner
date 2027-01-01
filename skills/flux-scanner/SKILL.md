@@ -71,13 +71,18 @@ file is suppressed or accepted. `END-OF-LIFE` is not in this file.
    `suppressed.csv` and `accepted.csv` in one call. The paths of the image
    files are in `index.csv`, so there is no need to list the files. A path
    reported as `unmatched` is a file that does not exist.
-2. In the files of the images asked about, take the known-exploited
-   findings (`,kev,`, Grype only), then `^(critical|high),fixed,`.
+2. In the files of the images asked about, take `,END-OF-LIFE,` first:
+   that image has to move to a supported release, and updating its OS
+   packages does not replace that. Then the known-exploited findings
+   (`,kev,`, Grype only), then `^(critical|high),fixed,`.
 3. Group by image and package: one update often clears many lines, and the
    update is what someone can act on.
 4. Look up the few IDs you will name in `vulnerabilities.csv`.
-5. Say what has no fix, and whether it is `END-OF-LIFE`, a candidate for a
-   VEX statement, or a risk to accept.
+5. Say what has no fix, and whether it is a candidate for a VEX statement
+   or a risk to accept.
+6. In `accepted.csv`, point out a line that has `kev`, or a fix that its
+   `reason` does not account for, and one that is about to end: the team
+   may have to decide again.
 
 What the team already decided is in `suppressed.csv` and `accepted.csv`:
 this needs neither the ScannerConfig nor its documents.
@@ -156,14 +161,25 @@ Two documents do this, and they are not interchangeable.
 - **An accepted risk** says the workload is affected and the team
   defers the fix until a date. It always expires.
 
-Both are claims a person signs. Write one only for a reason the user gave or
-that you checked. The document has that reason in one sentence and nothing
-about how you checked it: the evidence and what you did not verify go in the
-pull request, in brief. The `author` is whoever owns the decision, and it is
-shown in the report. Use the name the user gave, or the author of the
-existing documents, and say it has to be confirmed. With neither, write
-`OWNER-TO-CONFIRM` and say the document cannot be merged like that. Do not
-take a name or an email from your session or from Git.
+Both are claims a person signs, and the pull request is where that person
+decides. Write one for a reason the user gave or that you found, never
+without a reason. To find the reason for `not_affected` yourself, take from
+the description (`vulnerabilities.csv`) the program, module or option that
+has the flaw, and look in the report and the workload's configuration for
+whether it is absent or never used. What you know of the software in
+general is not a check, and neither is finding no evidence. A statement
+that rests on either is still worth proposing: mark it as not verified in
+the pull request, and name the check that would settle it. Do not hold a
+document back for a check you cannot make, and do not call one checked
+that was not.
+
+The document has that reason in one sentence and nothing about how you
+checked it: the evidence and what you did not verify go in the pull request,
+in brief. The `author` is whoever owns the decision, and it is shown in the
+report. Use the name the user gave, or the author of the existing documents,
+and say it has to be confirmed. With neither, write `OWNER-TO-CONFIRM` and
+say the document cannot be merged like that. Do not take a name or an email
+from your session or from Git.
 
 Both live as `.json` files in a Flux source that the ScannerConfig names in
 `.spec.vex.sourceRef` and `.spec.acceptedRisks.sourceRef`. They apply to
@@ -305,6 +321,12 @@ An OpenVEX document. Use this `@context` exactly.
   `vulnerable_code_not_in_execute_path`,
   `vulnerable_code_cannot_be_controlled_by_adversary` and
   `inline_mitigations_already_exist`.
+- Code that is not in the image is `vulnerable_code_not_present`; code that
+  is there and never runs is `vulnerable_code_not_in_execute_path`, also
+  when a setting keeps it from running: name the setting in the
+  `impact_statement`. A NetworkPolicy, or a setting that only makes the
+  flaw harder to reach, is not `inline_mitigations_already_exist`: the
+  workload is affected, so that is a risk to accept.
 - Timestamps are RFC 3339 with a time and a zone.
 - To take a suppression back, delete the statement, or add a newer one for
   the same vulnerability and product with the status `affected` or
