@@ -14,9 +14,10 @@ and the message `failed to publish the scan result:` followed by the API error.
 The status of the VulnerabilityScan holds the totals; the artifact holds the
 findings, image by image, and describes each vulnerability once.
 
-The artifact is a `tar.gz` archive of CSV files. It is meant to be read with
-line-based tools: by people with `grep`, and by agents through the artifact tools
-of the Flux MCP server.
+The artifact is a `tar.gz` archive of CSV files, in a format optimised for agentic
+triage and remediation. An AI agent searches the files through the artifact tools
+of the Flux MCP server and reads only the lines that a question needs, even in a
+namespace with thousands of CVEs. People read the same files with `grep`.
 
 ## The ExternalArtifact
 
@@ -61,9 +62,8 @@ status:
 ```
 
 - `.spec.sourceRef` points at the VulnerabilityScan.
-- When the VulnerabilityScan is deleted, its finalizer deletes the owned
-  ExternalArtifact, removes its archives and removes the namespace directory
-  if it is empty.
+- When the VulnerabilityScan is deleted, its ExternalArtifact and its archives are
+  deleted with it.
 - `.status.artifact.url` is the address the archive is downloaded from, inside
   the cluster. The host is the service of the controller; the one in the example
   is illustrative.
@@ -79,24 +79,12 @@ status:
 - `.status.artifact.metadata["fluxcd.controlplane.io/contentDigest"]` identifies
   the CSV contents before compression. Use `.status.artifact.digest` to verify a download.
 
-The controller serves the `artifacts/` directory of its persistent volume.
-The Service exposes the archive on port 80; the manager listens on port 9091.
-The install allows archive reads from the controller's namespace. If the UI
-or MCP server runs elsewhere, add its namespace to the artifact ingress rule.
-Archive URLs do not require authentication.
+The `flux-scanner` Service serves the archive on port 80, without authentication.
+The install allows archive reads from the controller's namespace. If the UI or the
+MCP server runs elsewhere, add its namespace to the artifact ingress rule.
 
-On each completed round the controller checks the stored archive against the
-inventory. If it is missing or damaged, the controller restores it from the
-findings. A repair that restores the same bytes keeps the revision and update
-time. At startup the controller prunes directories of namespaces that no longer
-have a VulnerabilityScan before serving archives or reconciling scans. If it
-cannot list the scans, startup fails. If it cannot remove one directory, it
-logs the error and continues with the others.
-
-If a VulnerabilityScan is recreated while its predecessor's ExternalArtifact
-still exists, the controller waits for that artifact to be deleted before it
-publishes the new one. An unowned `flux-scanner-result`, or one owned by another
-controller, is left untouched and the VulnerabilityScan's `Ready` condition is `False`.
+A `flux-scanner-result` that the VulnerabilityScan does not own is left untouched,
+and the VulnerabilityScan's `Ready` condition is `False`.
 
 ## Files of the archive
 
@@ -122,7 +110,7 @@ images/ghcr.io/nubis-weather/station/88a0bd7f3e80-linux-arm64.csv
 - [`images/**/*.csv`](#image-files): One file per image with results, including
   unsupported images, with one line per finding.
 - [`suppressed.csv`](#suppressedcsv): One line per finding that a VEX statement
-  took out. Present only when a statement matched.
+  suppressed. Present only when a statement matched.
 - [`accepted.csv`](#acceptedcsv): One line per accepted finding, with its expiry
   and reason. Present only when it has lines.
 - [`vulnerabilities.csv`](#vulnerabilitiescsv): One line per vulnerability, with
@@ -134,7 +122,7 @@ Rules common to all the files:
 - A cell never holds a line break. In free text, a line break becomes a space.
   So does any other control character, such as a tab. Spaces around the text
   of a cell are removed.
-- A cell with a comma or a quote is quoted the CSV way.
+- A cell with a comma or a quote is quoted, as in standard CSV.
 - A list inside a cell is separated by `;`, and its entries are in alphabetical order.
   The one exception is a list of severities, which goes from `critical` down to
   `unknown`.
@@ -159,16 +147,9 @@ scanner,version,severities
 grype,0.124.0,critical;high;medium;low;unknown
 ```
 
-The two engines give different counts, severities and IDs for the same image,
-so a reader has to know which one made the results. The file always names the
-engine and its version, and it says which severities were selected even when
-the archive holds no image. During an engine upgrade, if some SBOMs have been
-rescanned and others have not, `version` lists the versions that produced the
-findings, separated by `;`.
-
-The build of the vulnerability database is not in the file. A new build arrives
-about daily, and with it every artifact would get a new digest each day with
-no finding changed.
+The two engines give different counts, severities and IDs for the same image, so
+the file always names the engine and its version. During an engine upgrade,
+`version` lists the versions that produced the findings, separated by `;`.
 
 ### index.csv
 
@@ -176,8 +157,8 @@ The file has one line per image that the selected pods run, scanned or not,
 sorted by image. An image that runs on two platforms has two lines, sorted by
 operating system and then by architecture.
 
-An image is one line however the pods spell it. The `image` column holds its
-[name](#image-names), which is `<registry>/<repository>@<digest>`.
+An image has one line, whichever way the pods write its reference. The `image`
+column holds its [name](#image-names), which is `<registry>/<repository>@<digest>`.
 
 The columns of the index, in order:
 
@@ -192,7 +173,7 @@ The columns of the index, in order:
   column that is not empty.
 - `kev`: Findings in the known-exploited list; empty with Trivy.
 - `total`: Active findings of the image, excluding suppressed and accepted findings.
-- `suppressed`: Findings taken out by VEX statements.
+- `suppressed`: Findings suppressed by VEX statements.
 - `accepted`: Findings covered by accepted risks.
 - `unsupported_os`: Distribution whose OS packages the scanner could not match,
   such as `gentoo 2.14`; otherwise empty.
@@ -226,8 +207,6 @@ An image that could not be scanned has a line like the others, with three differ
 An image that could not be identified from its pod holds
 [the reason](vulnerabilityscan.md#images-that-cannot-be-scanned) in the `error`
 column, such as `container has not started`.
-Malformed references that have the same image identity after cell cleaning
-share one line with all their workloads and failure reasons.
 
 An image whose platform is not supported, whose SBOM Job failed, or whose SBOM
 the scanner engine failed on, holds
@@ -244,8 +223,8 @@ way, and its findings are in no count. The `error` column says which it is:
 - `image digest is not a sha256 or sha512 digest`: the image has a digest that
   is not one of the two, in lower-case hex and in full.
 - `image name cannot be used as a file path`: the image has a registry of more
-  than 255 characters, or one that is a registry by an upper-case letter only,
-  as `Team` in `Team/app`.
+  than 255 characters, or one that counts as a registry only because of an
+  upper-case letter, as `Team` in `Team/app`.
 - `image platform cannot be used as a file name`: the image has an operating
   system, an architecture or a variant that is not 1 to 32 lower-case letters,
   digits and `_`.
@@ -253,14 +232,10 @@ way, and its findings are in no count. The `error` column says which it is:
   image that comes before it in the index.
 
 The `image` column of a line with an error holds the name and the digest of the
-image when the digest is known, as on the other lines. That is the case of an
-image whose pod is on a node that is not known. When the digest is not known, the
-column holds the image
-of the pod's spec, with its registry and its repository written in full, such as
-`docker.io/library/git-signer:trial`. It keeps its tag, unless the spec names a
-digest, which is then written in place of the tag. An image of the spec that is
-not an image reference is written as it is. Such a line is sorted by the name of
-the image when its reference has one.
+image when the digest is known. Otherwise it holds the image of the pod's spec,
+with its registry and its repository written in full, such as
+`docker.io/library/git-signer:trial`. A digest in the spec is written in place of
+the tag.
 
 The `fixed` column counts the fixed versions and not the `fixed` state. The two
 differ when the scanner knows a fixed version and gives the finding another
@@ -291,8 +266,8 @@ reads it, and every spelling of an image gives one name,
   `ghcr.io/nubis-weather/nubis@sha256:1679b085...`
 
 - A tag is ignored. The digest names the image.
-- A reference without a registry is one of Docker Hub, `docker.io`, and an
-  official image of Docker Hub is under `library`.
+- A reference without a registry is a Docker Hub image, under `docker.io`, and
+  an official image of Docker Hub is under `library`.
 - The names `index.docker.io` and `registry-1.docker.io` are Docker Hub too,
   and are written as `docker.io`.
 - The registry is written in lower case. It is a host name or an IP address,
@@ -335,13 +310,7 @@ The file has one line per finding. `END-OF-LIFE`, when present, comes first.
 The remaining findings are ordered by risk (highest first), then by ID, package
 and version. With Trivy, which has no risk score, they are ordered by severity first.
 
-- The risk that counts is the number written in the file. Two findings whose
-  scores are written the same are ordered by ID.
-- A finding without a risk score comes after the findings that have one. The
-  findings without a score are ordered by severity, from `critical` down to
-  `unknown`, then by ID, package and version.
-- Findings that are equal in all of these are ordered by severity, then by their
-  other columns from left to right.
+A finding without a risk score comes after the findings that have one.
 
 The columns of an image's file, in order:
 
@@ -373,9 +342,7 @@ critical,not-fixed,CVE-2026-151129,,perl-base,5.40.1-6+deb13u1,,deb,0.8,,0.74,/v
 high,fixed,GO-2026-7052,CVE-2026-97047,stdlib,go1.27.4,1.27.5,golang,1.3,,0.94,/agent-sandbox-controller,Deployment/agent-sandbox-controller,2026-12-21,2026-12-26
 ```
 
-The first two lines are from the Valkey image, as its file is without the VEX
-statement of the [`suppressed.csv`](#suppressedcsv) example. The third is from an
-image of another namespace, shown here for its alias.
+The third line is from another image and shows a finding with an alias.
 
 The `epss` and `risk` columns hold a number rounded to two decimals and written
 without zeros at the end: `1.6`, `1.26`, `12` and `0`. An empty cell means that
@@ -417,7 +384,7 @@ Leaving `critical` out of `.spec.severities` excludes it from all files and coun
 
 ### suppressed.csv
 
-The file has one line per finding that a VEX statement took out, for the whole
+The file has one line per finding that a VEX statement suppressed, for the whole
 namespace. A namespace where no statement matched has no `suppressed.csv`.
 
 Findings of the severities that `.spec.severities` leaves out are not in this file
@@ -538,11 +505,8 @@ Known limits:
 - A short-lived custom resource that owns a ReplicaSet, such as an Argo Rollouts
   Experiment, is written with its name, which then changes with every experiment.
 - A ReplicaSet left behind by a deleted Deployment is still written as that Deployment.
-- The owner of a Job, and of a ReplicaSet that is not the one of a Deployment, is
-  read again when what was read is an hour old or more. A change of it, such as
-  a CronJob deleted while its Jobs are kept, shows at the first reconciliation
-  that runs an hour or more after the last read, which can be later than that
-  hour: nothing reconciles the VulnerabilityScan at that time.
+- A change of the owner of a Job or of a ReplicaSet, such as a CronJob deleted
+  while its Jobs are kept, can take more than an hour to show.
 - A pod that points at a Job or a ReplicaSet that cannot be read, because it is
   gone or because the owner reference of the pod is wrong, is written with that
   owner: `Job/name`, `ReplicaSet/name`.

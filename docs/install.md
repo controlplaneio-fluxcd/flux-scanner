@@ -81,11 +81,10 @@ spec:
 
 Run `kubectl -n flux-system get deploy flux-scanner` and look for `1/1` ready.
 
-The Deployment can be ready during the first database download. For the first
-150 seconds after controller startup, a new VulnerabilityScan waiting for the
-databases shows `Ready=Unknown`. If it is still waiting at that point, it shows
-`Ready=False` with reason `ScannerNotReady`. Scanning starts automatically
-when the databases are ready.
+The Deployment can be ready during the first database download. A
+VulnerabilityScan created before the databases are ready shows `Ready=Unknown`,
+and after 150 seconds `Ready=False` with reason `ScannerNotReady`. Scanning
+starts when the databases are ready.
 
 ### Install without Flux reconciling it
 
@@ -300,10 +299,9 @@ spec:
 ### Reading images as root
 
 Set `spec.sbom.job.runAsRoot: true` on the ScannerConfig to read package
-databases and directories closed to the default Job. Turning it on reads
-every image again, once, unless a root Job already made its SBOM. Each
-image keeps its findings until the root Job uploads its new SBOM. Turning
-the setting off reads nothing again.
+databases and directories closed to the default Job. When the setting is turned
+on, every image is read again once, and keeps its findings until its new SBOM is
+uploaded. Turning the setting off does not read the images again.
 
 The Job runs as root with one capability, `DAC_OVERRIDE`. The image volume
 stays read-only.
@@ -430,7 +428,7 @@ The [VEX guide](vex.md) covers the workflow from the pull request to the
 suppressed finding. For the other source kinds and the documents that are
 accepted, see the [VEX settings](api/v1/scannerconfig.md#vex).
 
-For findings the team will live with until a date, configure an
+To defer findings until an expiry date, configure an
 [accepted-risk source](accepted-risks.md#connect-the-source).
 
 ## Verify the release

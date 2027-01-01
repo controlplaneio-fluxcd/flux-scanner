@@ -1,8 +1,8 @@
 # Accept a risk until a date
 
 Use an accepted risk when a vulnerability affects a workload and the team
-decides to live with it for a limited time. The finding leaves the active
-counts, but the report still says who accepted it, why, and until when. Use a
+defers the fix for a limited time. The finding leaves the active counts, but
+the report still says who accepted it, why, and until when. Use a
 [VEX statement](vex.md) instead when the workload is not affected or already
 contains a fix the scanner cannot detect.
 
@@ -177,9 +177,9 @@ These findings do not count toward the active severity totals.
 ## When an acceptance ends
 
 An entry applies from its `timestamp` up to, but not including, `expires`.
-At `2027-02-01T00:00:00Z`, the Valkey finding becomes active again on its own
-if it is still present and nothing else covers it. It returns to the image's
-file with its original `first_seen`; no Git change or new image scan is needed.
+At `2027-02-01T00:00:00Z`, the Valkey finding becomes active again if it is
+still present and nothing else covers it. It returns to the image's file with
+its original `first_seen`; no Git change or new image scan is needed.
 When several entries apply, `accepted.csv` shows the one that expires last.
 A scan that is suspended, or whose `Ready` condition is not `True`, keeps its
 last report until it runs again.
