@@ -170,13 +170,13 @@ Both are claims a person signs, and the pull request is where that person
 decides. Write one for a reason the user gave or that you found, never
 without a reason. To find the reason for `not_affected` yourself, take from
 the description (`vulnerabilities.csv`) the program, module or option that
-has the flaw, and look in the report and the workload's configuration for
-whether it is absent or never used. What you know of the software in
-general is not a check, and neither is finding no evidence. A statement
-that rests on either is still worth proposing: mark it as not verified in
-the pull request, and name the check that would settle it. Do not hold a
-document back for a check you cannot make, and do not call one checked
-that was not.
+has the flaw, and check whether it is absent or never used: in the files of
+the image when you can inspect them, and in the report and the workload's
+configuration. What you know of the software in general is not a check,
+and neither is finding no evidence. A statement that rests on either is
+still worth proposing: mark it as not verified in the pull request, and
+name the check that would settle it. Do not hold a document back for a
+check you cannot make, and do not call one checked that was not.
 
 The document has that reason in one sentence and nothing about how you
 checked it: the evidence and what you did not verify go in the pull request,
