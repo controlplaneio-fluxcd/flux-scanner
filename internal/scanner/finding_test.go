@@ -5,6 +5,7 @@ package scanner
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,39 @@ import (
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 )
+
+func TestDistributionNamespace(t *testing.T) {
+	g := NewWithT(t)
+	for _, tt := range []struct{ purl, want string }{
+		{"pkg:deb/debian/tar?distro=debian-jessie", "debian"},
+		{"pkg:deb/ubuntu/tar", "ubuntu"},
+		{"pkg:deb/dhi/coreutils@9.7-3%2Bdhi3?distro=dhi-13", "dhi"},
+		{"pkg:apk/alpine/musl?distro=3.20.3", "alpine"},
+		{"pkg:apk/wolfi/musl", "wolfi"},
+		{"pkg:apk/chainguard/musl", "chainguard"},
+		{"pkg:alpm/arch/bash?distro=arch-rolling", "arch"},
+		{"pkg:rpm/redhat/bash?distro=rhel-9.4", "redhat"},
+		{"pkg:rpm/rocky/bash", "rocky"},
+		{"pkg:rpm/amzn/bash", "amzn"},
+		{"pkg:rpm/amazon/bash", "amazon"},
+		{"pkg:rpm/ol/bash", "ol"},
+		{"pkg:rpm/oracle/bash", "oracle"},
+		{"pkg:rpm/suse/bash", "suse"},
+		{"pkg:rpm/opensuse/bash", "opensuse"},
+		{"pkg:rpm/bash?distro=fedora-40", ""},
+		{"pkg:bottlerocket/glibc", ""},
+		{"pkg:golang/github.com/app", ""},
+		{"not a package URL", ""},
+	} {
+		g.Expect(DistributionNamespace([]string{tt.purl})).To(Equal(tt.want), tt.purl)
+	}
+	purls := []string{"pkg:rpm/redhat/bash", "pkg:rpm/fedora/tool", "pkg:rpm/redhat/tar"}
+	g.Expect(DistributionNamespace(purls)).To(Equal("redhat"))
+	purls = purls[:2]
+	g.Expect(DistributionNamespace(purls)).To(Equal("fedora"))
+	slices.Reverse(purls)
+	g.Expect(DistributionNamespace(purls)).To(Equal("fedora"))
+}
 
 func TestDistributionName(t *testing.T) {
 	long := strings.Repeat("x", 65)
@@ -25,6 +59,15 @@ func TestDistributionName(t *testing.T) {
 		g := NewWithT(t)
 		g.Expect(DistributionName(tt.family, tt.release)).To(Equal(tt.want))
 	}
+}
+
+func TestImageDistribution(t *testing.T) {
+	g := NewWithT(t)
+	g.Expect(ImageDistribution("archlinux", "", "arch")).To(Equal("arch"))
+	g.Expect(ImageDistribution("rockylinux", "9.4", "")).To(Equal("rockylinux 9.4"))
+	g.Expect(ImageDistribution("", "9.4", "rocky")).To(BeEmpty())
+	namespace := strings.Repeat("n", 65)
+	g.Expect(ImageDistribution("debian", "13", namespace)).To(Equal(namespace[:64] + " 13"))
 }
 
 func TestEndOfLifeFinding(t *testing.T) {

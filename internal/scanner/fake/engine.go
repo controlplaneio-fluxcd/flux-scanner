@@ -227,6 +227,7 @@ type Engine struct {
 	// unsupportedOS is the distribution that a scan says it has no
 	// advisories for.
 	unsupportedOS string
+	distribution  string
 }
 
 // NewEngine returns an engine named fake, at version 1.0.0 with SBOM and
@@ -234,8 +235,9 @@ type Engine struct {
 // published there with PublishDatabase and PublishJavaIndex.
 func NewEngine(sourceDir string) *Engine {
 	return &Engine{
-		database:  &Database{source: filepath.Join(sourceDir, store.DatabaseDir)},
-		javaIndex: &Database{source: filepath.Join(sourceDir, store.JavaIndexDir)},
+		database:     &Database{source: filepath.Join(sourceDir, store.DatabaseDir)},
+		javaIndex:    &Database{source: filepath.Join(sourceDir, store.JavaIndexDir)},
+		distribution: "debian 13",
 		info: scanner.EngineInfo{
 			Name:           "fake",
 			Version:        "1.0.0",
@@ -309,6 +311,13 @@ func (e *Engine) OnScan(fn func(ctx context.Context, sbomPath, databaseDir strin
 	e.scan = fn
 }
 
+// SetDistribution sets the image distribution returned by subsequent scans.
+func (e *Engine) SetDistribution(name string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.distribution = name
+}
+
 // SetUnsupportedOS has every scan say that the image has packages of a
 // distribution that the engine has no advisories for, with the given
 // name. Empty, which it is at first, has a scan say nothing of the kind.
@@ -356,13 +365,11 @@ func (e *Engine) CreateSBOM(ctx context.Context, req scanner.SBOMRequest) error 
 	return os.WriteFile(req.Output, data, 0o644)
 }
 
-// Scan reports the advisories of the database build in databaseDir for
-// the packages of the SBOM in sbomPath. A file that is not a made-up SBOM
-// gets scanner.ErrInvalidSBOM. The scan names the distribution that
-// SetUnsupportedOS was given.
+// Scan reports the matching advisories and configured distribution for the
+// made-up SBOM. A file that is not a made-up SBOM gets scanner.ErrInvalidSBOM.
 func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanner.EngineScan, error) {
 	e.mu.Lock()
-	hook, unsupportedOS := e.scan, e.unsupportedOS
+	hook, distribution, unsupportedOS := e.scan, e.distribution, e.unsupportedOS
 	e.mu.Unlock()
 	if hook != nil {
 		if err := hook(ctx, sbomPath, databaseDir); err != nil {
@@ -383,6 +390,7 @@ func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanne
 		return scanner.EngineScan{}, err
 	}
 	result := match(sbom.Packages, build.Advisories)
+	result.Distribution = distribution
 	result.UnsupportedOS = unsupportedOS
 	return result, nil
 }

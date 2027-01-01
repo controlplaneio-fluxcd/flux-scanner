@@ -190,7 +190,7 @@ func TestScan(t *testing.T) {
 
 	scanned, err := engine.Scan(ctx, sbomPath, dir)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(scanned).To(Equal(scanner.EngineScan{Findings: findings, Vulnerabilities: testVulnerabilities()}))
+	g.Expect(scanned).To(Equal(scanner.EngineScan{Distribution: "debian 13", Findings: findings, Vulnerabilities: testVulnerabilities()}))
 }
 
 func testVulnerabilities() []scanner.Vulnerability {
@@ -330,32 +330,46 @@ func TestScan_Distribution(t *testing.T) {
 		release      *linux.Release
 		languageOnly bool
 		unsupported  string
+		distribution string
 		osMatches    bool
 	}{
-		{"supported", &linux.Release{ID: "debian", VersionID: "13"}, false, "", true},
-		{"aliased and major fallback", &linux.Release{ID: "raspbian", VersionID: "13.2"}, false, "", true},
-		{"database ID_LIKE fallback", &linux.Release{ID: "ubuntu", IDLike: []string{"debian"}, VersionID: "13"}, false, "", true},
-		{"type from ID_LIKE", &linux.Release{ID: "derived", IDLike: []string{"debian"}, VersionID: "13"}, false, "", true},
-		{"missing parent release", &linux.Release{ID: "kali", IDLike: []string{"debian"}, VersionID: "2026.1"}, false, "kali 2026.1", false},
-		{"missing release", &linux.Release{ID: "debian", VersionID: "18"}, false, "debian 18", false},
-		{"unrecognized ID", &linux.Release{ID: long + "xxx", VersionID: long + "yyy"}, false, long + " " + long, false},
-		{"no distribution", nil, false, "unknown", false},
-		{"scratch", nil, true, "", false},
-		{"named without OS packages", &linux.Release{ID: "fedora", VersionID: "40"}, true, "", false},
+		{"supported", &linux.Release{ID: "debian", VersionID: "13"}, false, "", "debian 13", true},
+		{"aliased and major fallback", &linux.Release{ID: "raspbian", IDLike: []string{"debian"}, VersionID: "13.2"}, false, "", "raspbian 13.2", true},
+		{"database ID_LIKE fallback", &linux.Release{ID: "ubuntu", IDLike: []string{"debian"}, VersionID: "13"}, false, "", "ubuntu 13", true},
+		{"type from ID_LIKE", &linux.Release{ID: "derived", IDLike: []string{"debian"}, VersionID: "13"}, false, "", "derived 13", true},
+		{"missing parent release", &linux.Release{ID: "kali", IDLike: []string{"debian"}, VersionID: "2026.1"}, false, "kali 2026.1", "kali 2026.1", false},
+		{"missing release", &linux.Release{ID: "debian", VersionID: "18"}, false, "debian 18", "debian 18", false},
+		{"unrecognized ID", &linux.Release{ID: long + "xxx", IDLike: []string{"debian"}, VersionID: long + "yyy"}, false, long + " " + long, long + " " + long, false},
+		{"no distribution", nil, false, "unknown", "", false},
+		{"scratch", nil, true, "", "", false},
+		{"named without OS packages", &linux.Release{ID: "fedora", VersionID: "40"}, true, "", "fedora 40", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			s := testSBOM()
 			s.Artifacts.LinuxDistribution = tt.release
+			want := testFindings()
 			if tt.languageOnly {
 				s.Artifacts.Packages = syftpkg.NewCollection(s.Artifacts.Packages.Sorted(syftpkg.GoModulePkg)...)
+			} else if r := tt.release; r != nil {
+				// Syft uses the image's release even when Grype looks up Debian advisories.
+				debURL := strings.NewReplacer("pkg:deb/debian/", "pkg:deb/"+r.ID+"/",
+					"distro=debian-13", "distro="+r.ID+"-"+r.VersionID)
+				packages := s.Artifacts.Packages.Sorted()
+				for i := range packages {
+					packages[i].PURL = debURL.Replace(packages[i].PURL)
+				}
+				s.Artifacts.Packages = syftpkg.NewCollection(packages...)
+				for i := range want {
+					want[i].PURL = debURL.Replace(want[i].PURL)
+				}
 			}
 			path := filepath.Join(t.TempDir(), "sbom.json")
 			g.Expect(writeSBOM(path, &s)).To(Succeed())
 			result, err := engine.Scan(ctx, path, dir)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(result.UnsupportedOS).To(Equal(tt.unsupported))
-			want := testFindings()
+			g.Expect(result.Distribution).To(Equal(tt.distribution))
 			if !tt.osMatches {
 				want = want[len(want)-1:] // The finding of the Go module survives.
 			}
@@ -365,15 +379,57 @@ func TestScan_Distribution(t *testing.T) {
 	t.Run("supported release with no affected package", func(t *testing.T) {
 		g := NewWithT(t)
 		s := testSBOM()
-		p := syftpkg.Package{Name: "no-advisory", Type: syftpkg.DebPkg, Version: "1.0"}
+		p := syftpkg.Package{Name: "no-advisory", Type: syftpkg.DebPkg, Version: "1.0", PURL: "pkg:deb/dhi/no-advisory@1.0"}
 		p.SetID()
 		s.Artifacts.Packages = syftpkg.NewCollection(p)
 		path := filepath.Join(t.TempDir(), "sbom.json")
 		g.Expect(writeSBOM(path, &s)).To(Succeed())
 		result, err := engine.Scan(ctx, path, dir)
 		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(result).To(Equal(scanner.EngineScan{Findings: []scanner.Finding{}}))
+		g.Expect(result).To(Equal(scanner.EngineScan{Findings: []scanner.Finding{}, Distribution: "dhi 13"}))
 	})
+}
+
+func TestScan_DistributionPackageNamespaces(t *testing.T) {
+	p := newPublisher(t)
+	p.publish(built)
+	engine := newTestEngine(p)
+	dir := download(t, engine)
+
+	debs := testSBOM().Artifacts.Packages.Sorted(syftpkg.DebPkg)
+	fedoraNote := syftpkg.Package{
+		Name: "tool", Version: "1.0", Type: syftpkg.RpmPkg, PURL: "pkg:rpm/fedora/tool@1.0",
+		Metadata: syftpkg.ELFBinaryPackageNoteJSONPayload{Type: "rpm", OS: "fedora"},
+	}
+	alpine := syftpkg.Package{
+		Name: "musl", Version: "1.2.5-r0", Type: syftpkg.ApkPkg, PURL: "pkg:apk/alpine/musl@1.2.5-r0",
+		Metadata: syftpkg.ApkDBEntry{Package: "musl", Version: "1.2.5-r0"},
+	}
+	for _, tt := range []struct {
+		name     string
+		release  linux.Release
+		packages []syftpkg.Package
+		want     string
+	}{
+		{"Debian packages and a Fedora ELF note", linux.Release{ID: "debian", VersionID: "13"},
+			slices.Concat(debs, []syftpkg.Package{fedoraNote}), "debian 13"},
+		{"only a Fedora ELF note on Ubuntu", linux.Release{ID: "ubuntu", VersionID: "24.04"},
+			[]syftpkg.Package{fedoraNote}, "ubuntu 24.04"},
+		{"majority of database packages", linux.Release{ID: "raspbian", VersionID: "13"},
+			slices.Concat(debs, []syftpkg.Package{alpine}), "debian 13"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			s := testSBOM()
+			s.Artifacts.LinuxDistribution = &tt.release
+			s.Artifacts.Packages = syftpkg.NewCollection(tt.packages...)
+			path := filepath.Join(t.TempDir(), "sbom.json")
+			g.Expect(writeSBOM(path, &s)).To(Succeed())
+			result, err := engine.Scan(ctx, path, dir)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result.Distribution).To(Equal(tt.want))
+		})
+	}
 }
 
 func TestScan_ApkByCPE(t *testing.T) {

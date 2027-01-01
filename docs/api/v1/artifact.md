@@ -167,6 +167,9 @@ The columns of the index, in order:
   digest.
 - `platform`: Operating system and architecture, such as `linux/arm64`; empty
   when not known.
+- `distribution`: Linux distribution of the image and its release, such as
+  `debian 13.1`; empty when the scanner cannot name one or the image could not
+  be scanned.
 - `workloads`: The [workloads](#workloads) that run the image, separated by `;`.
 - `critical`, `high`, `medium`, `low`, `unknown`: Findings by severity.
 - `fixed`: Findings with a fixed version, which are the lines with a `fix`
@@ -180,10 +183,10 @@ The columns of the index, in order:
 - `error`: Why the image could not be scanned; empty for a scanned image.
 
 ```csv
-file,image,platform,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,accepted,unsupported_os,error
-,docker.io/library/git-signer:trial,,Deployment/git-signer,,,,,,,,,,,,image has no registry digest
-images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb99...,linux/arm64,Deployment/cache,2,68,94,69,0,21,0,233,1,1,,
-images/ghcr.io/nubis-weather/nubis/1679b085581f-linux-arm64.csv,ghcr.io/nubis-weather/nubis@sha256:1679b085...,linux/arm64,Deployment/nubis,0,9,3,0,0,12,0,12,0,0,,
+file,image,platform,distribution,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,accepted,unsupported_os,error
+,docker.io/library/git-signer:trial,,,Deployment/git-signer,,,,,,,,,,,,image has no registry digest
+images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb99...,linux/arm64,debian 13.1,Deployment/cache,2,68,94,69,0,21,0,233,1,1,,
+images/ghcr.io/nubis-weather/nubis/1679b085581f-linux-arm64.csv,ghcr.io/nubis-weather/nubis@sha256:1679b085...,linux/arm64,alpine 3.22.2,Deployment/nubis,0,9,3,0,0,12,0,12,0,0,,
 ```
 
 The digests in the example are shortened; the file holds them in full.
@@ -192,11 +195,23 @@ The columns are the same in every namespace, and a count that does not apply is
 blank, not zero. With `severities: [critical, high]` the valkey line becomes:
 
 ```csv
-images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb99...,linux/arm64,Deployment/cache,2,68,,,,6,0,70,1,1,,
+images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb99...,linux/arm64,debian 13.1,Deployment/cache,2,68,,,,6,0,70,1,1,,
 ```
 
 The three blanks are `medium`, `low` and `unknown`. The `fixed`, `kev` and `total`
 columns count the critical and high findings only.
+
+The `distribution` column holds the name and the release of the image's Linux
+distribution, as the scanner engine writes them. The name is the one in the
+package URLs of the image's OS packages, such as `debian` in
+`pkg:deb/debian/tar`, so it can be copied into a
+[VEX statement](../../vex.md) or an [accepted risk](../../accepted-risks.md).
+
+The two engines write some distributions differently: Amazon Linux is `amzn`
+with Grype and `amazon` with Trivy. The release can differ too.
+
+The column is empty for an image without a distribution, such as a static
+binary on `scratch`, and for one whose distribution the scanner cannot name.
 
 An image that could not be scanned has a line like the others, with three differences:
 

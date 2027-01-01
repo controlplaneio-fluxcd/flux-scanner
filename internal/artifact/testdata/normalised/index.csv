@@ -1,7 +1,7 @@
-file,image,platform,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,accepted,unsupported_os,error
-,Docker.io/Library/Git-Signer:trial,,Deployment/git-signer,,,,,,,,,,,,image has no registry digest
-,docker-pullable://docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000,linux/arm64,Deployment/cache,,,,,,,,,,,,image reference is not valid
-images/docker.io/library/busybox/88a0bd7f3e80-linux-arm-v7.csv,docker.io/library/busybox@sha256:88a0bd7f3e800000000000000000000000000000000000000000000000000000,linux/arm/v7,DaemonSet/tools,1,0,0,0,0,0,0,1,0,0,,
-images/docker.io/team/app/5047a8649f16-linux-arm64.csv,docker.io/team/app@sha256:5047a8649f160000000000000000000000000000000000000000000000000000,linux/arm64,Deployment/app,0,0,0,0,0,0,0,0,1,0,,
-images/ghcr.io/nubis-weather/nubis/1679b085581f-linux-arm64.csv,ghcr.io/nubis-weather/nubis@sha256:1679b085581f0000000000000000000000000000000000000000000000000000,linux/arm64,Deployment/nubis,0,1,0,0,0,1,0,1,0,0,,
-,sha256:3f1572c6bb2b0000000000000000000000000000000000000000000000000000,linux/arm64,Pod/debug,,,,,,,,,,,,image reference is not valid
+file,image,platform,distribution,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,accepted,unsupported_os,error
+,Docker.io/Library/Git-Signer:trial,,,Deployment/git-signer,,,,,,,,,,,,image has no registry digest
+,docker-pullable://docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000,linux/arm64,,Deployment/cache,,,,,,,,,,,,image reference is not valid
+images/docker.io/library/busybox/88a0bd7f3e80-linux-arm-v7.csv,docker.io/library/busybox@sha256:88a0bd7f3e800000000000000000000000000000000000000000000000000000,linux/arm/v7,,DaemonSet/tools,1,0,0,0,0,0,0,1,0,0,,
+images/docker.io/team/app/5047a8649f16-linux-arm64.csv,docker.io/team/app@sha256:5047a8649f160000000000000000000000000000000000000000000000000000,linux/arm64,,Deployment/app,0,0,0,0,0,0,0,0,1,0,,
+images/ghcr.io/nubis-weather/nubis/1679b085581f-linux-arm64.csv,ghcr.io/nubis-weather/nubis@sha256:1679b085581f0000000000000000000000000000000000000000000000000000,linux/arm64,,Deployment/nubis,0,1,0,0,0,1,0,1,0,0,,
+,sha256:3f1572c6bb2b0000000000000000000000000000000000000000000000000000,linux/arm64,,Pod/debug,,,,,,,,,,,,image reference is not valid

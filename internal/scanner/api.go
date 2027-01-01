@@ -121,6 +121,9 @@ type ScanResult struct {
 	// The end-of-life finding has no record.
 	Vulnerabilities []Vulnerability `json:"vulnerabilities,omitempty"`
 
+	// Distribution is the OS package namespace (or engine family) and release.
+	Distribution string `json:"distribution,omitempty"`
+
 	// UnsupportedOS names the distribution of the image, as its family
 	// and its release, when the image has packages of a distribution
 	// that the engine has no advisories for. Those packages can still

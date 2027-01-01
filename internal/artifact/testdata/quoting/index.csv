@@ -1,3 +1,3 @@
-file,image,platform,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,accepted,unsupported_os,error
-,"docker.io/library/bad,name:""tag""",,"Job/a,b",,,,,,,,,,,,"pull failed:  unauthorized, ""denied"""
-images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000,linux/arm64,Deployment/cache,0,1,0,1,0,1,0,2,1,1,,
+file,image,platform,distribution,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,accepted,unsupported_os,error
+,"docker.io/library/bad,name:""tag""",,,"Job/a,b",,,,,,,,,,,,"pull failed:  unauthorized, ""denied"""
+images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000,linux/arm64,,Deployment/cache,0,1,0,1,0,1,0,2,1,1,,

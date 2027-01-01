@@ -251,8 +251,7 @@ func (r *sbomReader) Seek(offset int64, whence int) (int64, error) {
 }
 
 // Scan matches the SBOM against the database with Grype's default settings.
-// It returns one finding per match, one record per matched vulnerability ID,
-// and any end-of-life finding or unsupported distribution.
+// It returns findings, vulnerability records and the image distribution.
 func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanner.EngineScan, error) {
 	if err := ctx.Err(); err != nil {
 		return scanner.EngineScan{}, err
@@ -284,6 +283,7 @@ func (e *Engine) Scan(ctx context.Context, sbomPath, databaseDir string) (scanne
 		return scanner.EngineScan{}, fmt.Errorf("failed to read the database: %w", failure)
 	}
 	build.providers.Put(lookups)
+	scanned.Distribution = pkgContext.distribution
 	return scanned, nil
 }
 
@@ -388,12 +388,12 @@ func isDistributionPackage(t syftpkg.Type) bool {
 	return false
 }
 
-// sbomContext keeps the image's own family and release alongside the
-// distribution that Grype uses for its lookups and whether its type came
-// from ID_LIKE.
+// sbomContext keeps the image distribution and its family and release
+// alongside the distribution that Grype uses for its lookups.
 type sbomContext struct {
 	grypepkg.Context
 	family, release string
+	distribution    string
 	typeFromIDLike  bool
 }
 
@@ -431,6 +431,17 @@ func loadSBOM(ctx context.Context, sbomPath string) ([]grypepkg.Package, sbomCon
 			image.family = cmp.Or(r.ID, r.Name)
 			image.release = cmp.Or(r.VersionID, r.Version, r.VersionCodename)
 		}
+	}
+	if image.family != "" {
+		var purls []string
+		for p := range sbom.Artifacts.Packages.Enumerate() {
+			// An ELF note names the binary's build distribution, which can differ from the image's.
+			if _, ok := p.Metadata.(syftpkg.ELFBinaryPackageNoteJSONPayload); ok {
+				continue
+			}
+			purls = append(purls, p.PURL)
+		}
+		image.distribution = scanner.ImageDistribution(image.family, image.release, scanner.DistributionNamespace(purls))
 	}
 	return packages, image, nil
 }
