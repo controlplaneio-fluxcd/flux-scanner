@@ -176,14 +176,14 @@ is not executed, and one vulnerability in every package of the
   "statements": [
     {
       "vulnerability": {
-        "name": "CVE-2026-119586"
+        "name": "CVE-2026-154740"
       },
       "products": [
         {
           "@id": "pkg:oci/valkey?repository_url=docker.io/valkey/valkey",
           "subcomponents": [
             {
-              "@id": "pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2"
+              "@id": "pkg:deb/debian/libsqlite3-0"
             }
           ]
         }
@@ -242,10 +242,11 @@ The products of a statement set how much it suppresses. Use the narrowest scope
 that fits:
 
 - **One package in one image (recommended):** name the image as the product and
-  the package in `subcomponents`, as in the Valkey example above. Include
-  `@<version>` on the package so the suppression stops matching automatically
-  when the package is upgraded; omit the version only when the reason holds
-  across upgrades.
+  the package in `subcomponents`, as in the Valkey example above. Leave the
+  version off the package, so the statement keeps applying when the image is
+  rebuilt. Add `@<version>` only when the statement is about that version,
+  such as a backported fix: the suppression then stops at the next upgrade of
+  the package.
 - **One image, every package:** name the image with no `subcomponents`. Use
   this when the finding applies to the image as a whole, including
   [end-of-life distribution findings](api/v1/artifact.md#end-of-life) (with
@@ -295,7 +296,7 @@ repository:
 
 ```text
 Read the VulnerabilityScan in the apps namespace and its result.
-Check whether the workloads running valkey call SQLite for CVE-2026-119586.
+Check whether the workloads running valkey call SQLite for CVE-2026-154740.
 If they are not affected, add an OpenVEX statement to security/vex/valkey.json
 and open a pull request explaining why.
 ```
@@ -311,7 +312,8 @@ each proposed statement before merging:
 
 - **Scope:** Confirm the product is as narrow as it should be. Watch for bare
   package products (which match every image in the cluster), missing
-  `subcomponents` on an image product, and omitted package versions.
+  `subcomponents` on an image product, and a package version that the reason
+  does not depend on.
 - **Evidence:** Confirm the `justification` is accurate and the
   `impact_statement` explains the reason: it is written to `suppressed.csv`
   with the finding. A statement whose `impact_statement` is longer than 1,024
@@ -336,7 +338,7 @@ A suppression can be taken back in two ways:
 ```json
 {
   "vulnerability": {
-    "name": "CVE-2026-119586"
+    "name": "CVE-2026-154740"
   },
   "timestamp": "2026-12-30T09:00:00Z",
   "products": [
@@ -344,13 +346,13 @@ A suppression can be taken back in two ways:
       "@id": "pkg:oci/valkey?repository_url=docker.io/valkey/valkey",
       "subcomponents": [
         {
-          "@id": "pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2"
+          "@id": "pkg:deb/debian/libsqlite3-0"
         }
       ]
     }
   ],
   "status": "affected",
-  "action_statement": "A module loaded into Valkey now calls SQLite; upgrade the image."
+  "action_statement": "A module loaded into Valkey now calls SQLite; remove the module."
 }
 ```
 
@@ -410,7 +412,7 @@ Server which findings are suppressed in `apps`, or unpack the
 [install guide](install.md#with-kubectl) and search `suppressed.csv`:
 
 ```sh
-grep 'CVE-2026-119586' scan-result/suppressed.csv
+grep 'CVE-2026-154740' scan-result/suppressed.csv
 ```
 
 After the header, each line in

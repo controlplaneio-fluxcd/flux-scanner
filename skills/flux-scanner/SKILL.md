@@ -171,7 +171,9 @@ every namespace of the cluster. To write one:
 
 1. Find the finding: search `images/**` for the ID, and take the image,
    package, version and workloads from its line. If it is not there, look
-   in `suppressed.csv` and `accepted.csv`: it may be decided already.
+   in `suppressed.csv` and `accepted.csv`: it may be decided already. When
+   a VEX reason is about the package and not one vulnerability, write a
+   statement for each of its findings in that image.
 2. Read the ScannerConfig for the source and `path` of the kind you need.
 3. Read the documents already there: `read_flux_artifact_files` on that
    source, with `paths` set to `**/*.json`. The answer also has the origin
@@ -256,15 +258,13 @@ of the finding: `pkg:golang/google.golang.org/grpc`, `pkg:golang/stdlib`.
 A version on the package (`pkg:apk/alpine/zlib@1.2.12-r0`) makes the
 document lapse when the package is upgraded; without one it keeps applying.
 
-- In a VEX statement, give the version: the reason was checked for that
-  one. Leave it out only when the reason holds across upgrades.
-- Copy it from the `version` column, with two exceptions. Go's standard
-  library is `stdlib@1.24.3`, without the `go` of the column. A version
-  with an epoch (`1:4.17.4-2`) is written differently by each engine:
-  leave the version out.
-- In an accepted risk, leave it out unless the decision is about that one
-  version: the entry ends on its date anyway, and with a version the
+- Leave it out, in both documents. Give it only when the decision is
+  about that version, such as a backported fix: with a version, the
   finding comes back at the first rebuild that changes the package.
+- Copy it from the `version` column, with a `+` written as `%2B`, and with
+  two exceptions. Go's standard library is `stdlib@1.24.3`, without the
+  `go` of the column. A version with an epoch (`1:4.17.4-2`) is written
+  differently by each engine: leave the version out.
 
 `vulnerability.name` takes the finding's ID or one of its aliases. Naming
 the CVE matches a finding filed under a `GO-` or `GHSA-` ID.
@@ -282,11 +282,11 @@ An OpenVEX document. Use this `@context` exactly.
   "version": 1,
   "statements": [
     {
-      "vulnerability": { "name": "CVE-2026-119586" },
+      "vulnerability": { "name": "CVE-2026-154740" },
       "products": [{
         "@id": "pkg:oci/valkey?repository_url=docker.io/valkey/valkey",
         "subcomponents": [
-          { "@id": "pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2" }
+          { "@id": "pkg:deb/debian/libsqlite3-0" }
         ]
       }],
       "status": "not_affected",

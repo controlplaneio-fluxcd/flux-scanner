@@ -128,7 +128,7 @@ Rules common to all the files:
   `unknown`.
 - Alphabetical order compares text byte by byte, here and in the order of the
   lines. An upper-case letter comes before a lower-case one, and a number is
-  compared as text: `1.26.12` comes before `1.3.0`, and `CVE-2026-119586` before
+  compared as text: `1.26.12` comes before `1.3.0`, and `CVE-2026-154740` before
   `CVE-2026-97047`. An entry is in a list once, and a `;` inside an entry is
   written as a space.
 - The order of the lines is fixed, so the same findings always give the same bytes.
@@ -352,9 +352,9 @@ The columns of an image's file, in order:
 
 ```csv
 severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,published_date,first_seen
-high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache,2026-12-08,2026-12-26
-critical,not-fixed,CVE-2026-151129,,perl-base,5.40.1-6+deb13u1,,deb,0.8,,0.74,/var/lib/dpkg/status,Deployment/cache,2026-12-14,2026-12-26
-high,fixed,GO-2026-7052,CVE-2026-97047,stdlib,go1.27.4,1.27.5,golang,1.3,,0.94,/agent-sandbox-controller,Deployment/agent-sandbox-controller,2026-12-21,2026-12-26
+critical,not-fixed,CVE-2026-151129,,perl-base,5.40.1-6+deb13u1,,deb,0.82,,0.74,/var/lib/dpkg/status,Deployment/cache,2026-12-14,2026-12-26
+high,wont-fix,CVE-2026-154740,,libsqlite3-0,3.46.1-7+deb13u2,,deb,0.55,,0.44,/var/lib/dpkg/status,Deployment/cache,2026-12-17,2026-12-26
+high,fixed,GO-2026-7052,CVE-2026-97047,stdlib,go1.24.3,1.26.12,golang,1.25,,0.94,/home/app/podinfo,Deployment/podinfo,2026-12-08,2026-12-26
 ```
 
 The third line is from another image and shows a finding with an alias.
@@ -423,7 +423,7 @@ The columns of `suppressed.csv`, in order:
 
 ```csv
 vex,justification,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,impact_statement,published_date,first_seen
-not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-119586,,libsqlite3-0,3.46.1-7+deb13u2,,deb,1.6,,1.26,/var/lib/dpkg/status,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,,Valkey does not use sqlite,2026-12-08,2026-12-26
+not_affected,vulnerable_code_not_in_execute_path,high,wont-fix,CVE-2026-154740,,libsqlite3-0,3.46.1-7+deb13u2,,deb,0.55,,0.44,/var/lib/dpkg/status,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,,Valkey does not use SQLite.,2026-12-17,2026-12-26
 ```
 
 - A suppressed line starts with `not_affected,` or `fixed,`, so it cannot match
@@ -482,8 +482,8 @@ and the score is NVD's when NVD has one, so a `low` beside a `9.8` is possible.
 
 ```csv
 id,aliases,severity,cvss,cvss_vector,title,description,url
-CVE-2026-119586,,high,7.5,CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N,,An integer overflow in the FTS5 extension of SQLite lets a crafted database read memory out of bounds.,https://nvd.nist.gov/vuln/detail/CVE-2026-119586
-GO-2026-7052,CVE-2026-97047,high,,,,Reading a crafted archive with archive/tar can exhaust memory.,https://pkg.go.dev/vuln/GO-2026-7052
+CVE-2026-154740,,high,8.5,CVSS:4.0/AV:L/AC:L/AT:N/PR:N/UI:P/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X,,"SQLite through 3.55.0 built with FTS5 contains a heap buffer overflow vulnerability in fts5MergePrefixLists() that allows attackers to write past buffer bounds by supplying crafted FTS5 indexes. Attackers can provide a malicious database file or execute SQL building a malformed index, then trigger a prefix MATCH query to achieve code execution in the host process.",https://security-tracker.debian.org/tracker/CVE-2026-154740
+GO-2026-7052,CVE-2026-97047,high,7.5,CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H,,"A malicious backend returning a very large number of trailers could cause excessive consumption in ReverseProxy, due to inefficient trailer deduplication in the net/http server. The server now handles deduplication of large numbers of trailers more efficiently.",https://go.dev/cl/862201
 ```
 
 ## Workloads
@@ -552,7 +552,7 @@ grep -r ',2026-12-26$' .
 find images -name '*.csv' -type f -exec awk -F, 'FNR > 1 && $NF < "2026-12-01"' {} +
 
 # Was a finding suppressed, and why?
-grep 'CVE-2026-119586' suppressed.csv
+grep 'CVE-2026-154740' suppressed.csv
 
 # Which accepted risks expire in February 2027?
 grep '^2027-02-' accepted.csv
