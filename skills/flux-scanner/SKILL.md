@@ -45,7 +45,7 @@ status and `index.csv`, not from counting the lines of a search.
 | `index.csv` | One line per image: its workloads, counts, and the path of its file in `file` |
 | `images/**/*.csv` | The findings of one image, most urgent first |
 | `vulnerabilities.csv` | One line per vulnerability ID: severity, CVSS score and vector, description, URL |
-| `suppressed.csv` | Findings a VEX statement took out |
+| `suppressed.csv` | Findings a VEX statement suppressed |
 | `accepted.csv` | Findings an accepted risk covers |
 
 `suppressed.csv` and `accepted.csv` exist only when something is in them.
@@ -153,8 +153,8 @@ Two documents do this, and they are not interchangeable.
 
 - **A VEX statement** says the workload is not affected, or already has a
   fix the scanner cannot see. It has no end date.
-- **An accepted risk** says the workload is affected and the team will
-  live with it until a date. It always expires.
+- **An accepted risk** says the workload is affected and the team
+  defers the fix until a date. It always expires.
 
 Both are claims a person signs. Write one only for a reason the user gave or
 that you checked. The document has that reason in one sentence and nothing

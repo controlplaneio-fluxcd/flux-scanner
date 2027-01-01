@@ -1,9 +1,8 @@
 # Suppress findings with VEX documents
 
-This guide sets up a Git-backed [OpenVEX](https://github.com/openvex/spec)
-workflow for Flux Scanner: keeping VEX documents in a Git repository, proposing
-and reviewing statements in pull requests, delivering them through a Flux source
-referenced by `ScannerConfig`, and verifying how they apply to scan results.
+This guide shows how to keep [OpenVEX](https://github.com/openvex/spec)
+documents in a Git repository, review statements in pull requests, deliver them
+to Flux Scanner through a Flux source, and verify the findings they suppress.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/vex-source-dark.png">
@@ -31,19 +30,18 @@ If the workload is affected and the team will defer the fix, record an
    document in a Git repository.
 3. **Review and merge.** The platform or security team reviews the product
    scope, justification, and evidence, then merges the pull request.
-4. **Deliver.** Flux `source-controller` fetches the repository—verifying commit
-   signatures if configured—and serves it as a source artifact.
+4. **Deliver.** Flux `source-controller` fetches the repository, verifies commit
+   signatures if configured, and serves it as a source artifact.
 5. **Apply.** Flux Scanner reads the source named in
    `ScannerConfig/flux-scanner`, downloads and verifies the artifact, and
    applies its statements to every `VulnerabilityScan` in the cluster. When the
    OpenVEX documents change, every active scan runs a new round automatically,
    reusing the findings from stored SBOMs.
 
-This repository-backed flow is for reviewed suppressions that apply across
-namespaces, and for consuming upstream OpenVEX documents. Statements that belong
-to a single namespace can also be written inline under `.spec.vex` of that
+Statements from the source apply to every namespace. Statements that belong to a
+single namespace can also be written inline under `.spec.vex` of that
 namespace's [VulnerabilityScan](api/v1/vulnerabilityscan.md#vex-statements);
-inline statements are evaluated before the cluster-wide VEX source.
+inline statements are evaluated before the VEX source.
 
 ## Set up the VEX repository
 
@@ -52,12 +50,11 @@ Keep your OpenVEX documents either in a directory of your cluster repository
 platform team. Require pull-request review on that path or repository so every
 suppression is reviewed before Flux delivers it.
 
-Flux Scanner searches the configured `path` recursively for `.json` files whose
-top-level `"@context"` starts with `https://openvex.dev/ns`. Other files—such
-as a `README.md` or unrelated JSON files—are ignored. Organizing documents by
-image, team, or upstream project (for example `security/vex/valkey.json`) keeps
-pull requests small and makes the `document` column in `suppressed.csv` easy to
-trace.
+Flux Scanner reads the `.json` files under the configured `path`, including
+subdirectories, whose top-level `"@context"` starts with
+`https://openvex.dev/ns`. Other files are ignored. Organize the documents by
+image, team or upstream project, for example `security/vex/valkey.json`: the
+path of the document is recorded with each finding it suppresses.
 
 The path can be referenced before it holds a document: a revision with no
 OpenVEX document under `path` applies nothing.
@@ -99,9 +96,9 @@ If you installed Flux Scanner without Flux reconciling it, edit
 
 ### From a dedicated GitRepository
 
-Using a separate repository lets you give it its own branch protection,
-CODEOWNERS, and commit signature verification. Create a `GitRepository` in
-`flux-system` and reference it from `ScannerConfig`:
+A separate repository can have its own branch protection, CODEOWNERS and commit
+signature verification. Create a `GitRepository` in `flux-system` and reference
+it from `ScannerConfig`:
 
 ```yaml
 apiVersion: source.toolkit.fluxcd.io/v1
@@ -150,8 +147,8 @@ Omit `path` if you want Flux Scanner to search the whole repository.
 ### Combine your repository with upstream VEX documents
 
 `ScannerConfig` references one source. To apply both your own VEX documents and
-documents published by an upstream project—such as the Flux distribution's
-per-version OpenVEX files—merge them into one `ExternalArtifact` with Flux's
+documents published by an upstream project, such as the Flux distribution's
+per-version OpenVEX files, merge them into one `ExternalArtifact` with Flux's
 `ArtifactGenerator` (from `source-watcher`) and point `ScannerConfig` at that
 `ExternalArtifact`. See
 [VEX documents from several sources](api/v1/scannerconfig.md#vex-documents-from-several-sources)
@@ -223,10 +220,8 @@ Each statement needs:
   an alias. See
   [how a vulnerability matches](api/v1/vulnerabilityscan.md#how-a-vulnerability-matches).
 - **`timestamp`** in RFC 3339 format with upper-case `T` and `Z` or a timezone
-  offset, such as `2026-12-29T11:30:00Z`. If a statement omits `timestamp` (or
-  sets it to `null`), it inherits the document's top-level `timestamp`. Do not
-  set `timestamp` to an empty string `""`: an explicit empty string does not
-  inherit the document timestamp and causes the statement to be skipped.
+  offset, such as `2026-12-29T11:30:00Z`. A statement without a `timestamp` takes
+  the document's. A statement whose `timestamp` is an empty string is skipped.
 - **`products`**, each with an `"@id"` that is a
   [package URL](https://github.com/package-url/purl-spec) (`pkg:...`).
 - **`status`**:
@@ -243,8 +238,8 @@ Each statement needs:
 
 ### Choose the right product scope
 
-A statement's products control how broadly it suppresses a finding. Prefer the
-narrowest scope that fits:
+The products of a statement set how much it suppresses. Use the narrowest scope
+that fits:
 
 - **One package in one image (recommended):** name the image as the product and
   the package in `subcomponents`, as in the Valkey example above. Include
@@ -260,7 +255,7 @@ narrowest scope that fits:
   vulnerability in every image of every namespace, use it only when you have
   verified that it holds cluster-wide.
 
-Keep these package URL rules in mind when writing statements:
+Package URL rules:
 
 - Write image products as `pkg:oci/<name>`, where `<name>` is the last segment
   of the repository. Omit `repository_url` to match the image across mirrors
@@ -312,9 +307,9 @@ each proposed statement before merging:
   package products (which match every image in the cluster), missing
   `subcomponents` on an image product, and omitted package versions.
 - **Evidence:** Confirm the `justification` is accurate and the
-  `impact_statement` explains the reason clearly—it is written to
-  `suppressed.csv` and is what auditors and agents will read later. A statement
-  whose `impact_statement` is longer than 1,024 characters is skipped.
+  `impact_statement` explains the reason: it is written to `suppressed.csv`
+  with the finding. A statement whose `impact_statement` is longer than 1,024
+  characters is skipped.
 - **Timestamp:** Confirm the document or statement has a valid RFC 3339
   timestamp, and that any statement meant to supersede an older one has a
   strictly newer timestamp.
@@ -324,8 +319,7 @@ each proposed statement before merging:
 
 ## Take back a suppression
 
-When a workload changes or an earlier assessment turns out to be wrong, you can
-undo a suppression in two ways:
+A suppression can be taken back in two ways:
 
 - **Delete the statement**, or its whole document, from your repository when
   you own the document and no other document suppresses the same finding.
@@ -358,8 +352,8 @@ Within the VEX source, the matching statement with the **newest timestamp**
 decides, regardless of whether it names an image or a package: `not_affected`
 and `fixed` suppress the finding, while `affected` and `under_investigation`
 keep it active. At equal timestamps, the statement in the document that sorts
-last by path (byte by byte) wins, and within one document the later statement
-in `statements` wins.
+last by path wins, and within one document the later statement in `statements`
+wins.
 
 Inline statements in a namespace's `VulnerabilityScan` are always checked
 before the VEX source. A `not_affected` or `fixed` statement in
@@ -420,16 +414,15 @@ source artifact (empty for inline statements) and the `impact_statement`.
 
 ## Troubleshoot skipped or rejected documents
 
-Flux Scanner isolates VEX errors from the rest of the scanner configuration:
-`Ready` on `ScannerConfig` stays `True` even if the VEX source fails.
+A failing VEX source does not change `Ready` on `ScannerConfig`.
 
 ### Skipped documents, statements, or products
 
-If one document, statement, or product breaks a rule—such as an unsupported
+If a document, statement or product breaks a rule, such as an unsupported
 `@context`, a missing timestamp, a `not_affected` statement with neither
-`justification` nor `impact_statement`, or an invalid package URL—Flux Scanner
-skips only the broken part and applies the rest. When every document is
-skipped, the revision is [rejected](#rejected-revisions-and-source-errors).
+`justification` nor `impact_statement`, or an invalid package URL, Flux Scanner
+skips it and applies the rest. When every document is skipped, the revision is
+[rejected](#rejected-revisions-and-source-errors).
 
 `VEXSourceReady` remains `True`, its message includes the skip counts (such as
 `Applied 7 documents, 31 statements; skipped 1 document, 2 statements, 1
@@ -441,9 +434,8 @@ reason. The controller log records up to the first 100 skips:
 kubectl -n flux-system logs deploy/flux-scanner -c manager | grep "Skipped VEX content"
 ```
 
-Pay attention to `VEXSkipped` warnings: if an `affected` or
-`under_investigation` statement is skipped, the older suppression it was meant
-to take back stays in force.
+If an `affected` or `under_investigation` statement is skipped, the suppression
+it was meant to take back stays in force.
 
 ### Rejected revisions and source errors
 
@@ -458,18 +450,15 @@ event when:
   or more than 100,000 products, subcomponents, and aliases combined; or
 - the documents cannot be stored on the volume of the controller.
 
-A single `.json` file larger than 8 MiB is not read. It does not reject the
-revision and is not counted among the skips: the log line `VEX candidate
-exceeds the file size limit` is its only trace.
+A single `.json` file larger than 8 MiB is not read and does not reject the
+revision.
 
-When a revision is rejected or the source cannot be fetched, **the last applied
-revision stays in force**—even across controller restarts, because Flux Scanner
-persists the verified documents on its volume. The message of `VEXSourceReady`
-says what failed. For a rejected revision or a failed download,
+When a revision is rejected or the source cannot be fetched, the last applied
+revision stays in force, also across controller restarts, and the controller
+keeps retrying. The message of `VEXSourceReady` says what failed.
 `.status.vexSource.lastAttemptedRevision` on `ScannerConfig/flux-scanner` holds
 the revision that failed and `.status.vexSource.lastAppliedRevision` the one in
-force. The controller retries with a delay that doubles from 750 ms up to
-two minutes.
+force.
 
 If you change `.spec.vex.sourceRef` to a different source or path and that new
 source fails, the statements from the previous source are cleared instead of

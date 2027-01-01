@@ -6,9 +6,9 @@
 [![slsa](https://slsa.dev/images/gh-badge-level2.svg)](https://github.com/controlplaneio-fluxcd/flux-scanner/attestations)
 
 Flux Scanner is a Kubernetes controller that scans the container images of
-running pods for known vulnerabilities and publishes the findings of each
-opted-in namespace as a Flux artifact, which lets AI agents triage the CVEs
-and patch the affected workloads.
+running pods for known vulnerabilities. It publishes a report for each
+opted-in namespace as a Flux artifact, in a format optimised for AI agents to
+triage the CVEs and patch the affected workloads.
 
 > [!WARNING]
 > Flux Scanner is experimental. Its API and the format of the published
@@ -16,21 +16,19 @@ and patch the affected workloads.
 
 ## Features
 
-- Opt in a namespace with a `VulnerabilityScan`, selecting pods by label and
-  filtering findings by severity.
-- Scan running pods as workloads change and rescan stored SBOMs when
-  vulnerability databases update.
-- Read totals from the `VulnerabilityScan` status, and per-image CSV findings
-  with a description of each vulnerability from its Flux artifact.
-- See when each finding first appeared in a namespace, across image and
-  package updates.
-- Let AI agents read the status and search the artifact through the
-  [Flux MCP Server](https://fluxoperator.dev/mcp-server/).
-- Suppress findings with OpenVEX documents from a Flux source or inline in a
-  `VulnerabilityScan`.
-- Accept a risk until a date, with a reason, in documents from a Flux source.
-- Flag distribution releases past their end of life.
-- Choose Grype or Trivy as the scanner engine.
+- Continuous vulnerability scanning of the container images running in your
+  clusters, with Grype or Trivy.
+- Vulnerability reports optimised for agentic triage and remediation, kept
+  current as workloads and vulnerability databases change.
+- Access for AI agents through the
+  [Flux MCP Server](https://fluxoperator.dev/mcp-server/), efficient even with
+  thousands of CVEs in a namespace.
+- An agent skill for triaging findings, prioritising fixes, and proposing
+  OpenVEX statements and accepted risks in Git.
+- Low overhead: images are scanned on the nodes that already run them.
+- Detection of end-of-life base images, and tracking of when each
+  vulnerability was first seen in a namespace.
+- Prometheus metrics for alerting on findings.
 
 ## Use AI agents to triage and fix vulnerabilities
 
@@ -39,22 +37,25 @@ and patch the affected workloads.
   <img alt="An AI agent greps CVEs through the Flux MCP Server, which reads the scan status from the app namespace and the CSV findings from Flux Scanner, and opens a pull request in the app repository; the fix is built and deployed to the app namespace; Flux Scanner creates an SBOM Job per app image, which mounts the image on a Kubernetes node, passes the SBOMs to the Grype or Trivy engine and publishes the result in the app namespace" src="docs/diagrams/agent-scan-results.png">
 </picture>
 
-Through the [Flux MCP Server](https://fluxoperator.dev/mcp-server/), an AI agent
-reads a namespace's scan status and searches the findings for its images. It can
-identify the affected images and workloads, inspect package and severity data,
-and see a fixed version when the scanner reports one.
+Through the [Flux MCP Server](https://fluxoperator.dev/mcp-server/), an AI
+agent reads the scan status of a namespace and searches its report. Even with
+thousands of CVEs, it reads only the findings that answer a question.
 
-Each SBOM Job mounts its image as a Kubernetes image volume, on a node that
-already runs the image when it can, so a scan usually downloads nothing.
+With the [agent skill](docs/install.md#agent-skill), published with every
+release, the agent answers questions such as:
 
-The agent triages the findings, then follows the workflow its team has defined.
-That workflow might create an issue, send a notification, or propose a fix in a
-pull request. When the changed image is deployed, Flux Scanner scans it and
-publishes the current findings.
+- What is vulnerable in the `apps` namespace?
+- Which workloads are affected by a given CVE?
+- What should we fix first, and which versions have the fix?
+- What is new since last week?
+- Which images are end of life, and which were not scanned?
 
-The [agent skill](docs/install.md#agent-skill), published with every release,
-tells an agent how to read the reports and draft VEX statements and accepted
-risks.
+The agent then proposes the fix in the app repository: a pull request that
+updates the base image or the dependency.
+
+When the new image is deployed, Flux Scanner scans it with an SBOM Job that
+mounts the image as a Kubernetes image volume, on a node that already runs it.
+The new report shows whether the finding is gone.
 
 ## Suppress findings and accept risks
 
@@ -63,18 +64,22 @@ risks.
   <img alt="An AI agent proposes a VEX statement or an accepted risk in a pull request to a Git repository that holds both kinds of documents, and the platform team reviews and merges it; Flux source-controller pulls and verifies the repository; Flux Scanner reads the references to that source from its ScannerConfig, downloads the documents and publishes the results of the app namespaces with the findings they suppress or accept" src="docs/diagrams/vex-source.png">
 </picture>
 
-[OpenVEX](https://github.com/openvex/spec) documents kept in a Git repository
-suppress findings that do not affect a workload. Accepted-risk documents, kept
-next to them, set aside findings that do affect it and that the team lives with
-until a date. An AI agent or a person proposes either one in a pull request, and
-the platform team reviews and merges it.
+A finding that is not fixed is handled with one of two documents, kept in a
+Git repository:
+
+- **[OpenVEX documents](docs/vex.md)** suppress findings that do not affect a
+  workload. They have no end date.
+- **[Accepted risks](docs/accepted-risks.md)** defer findings that affect a
+  workload, with a reason and an expiry date. When the date passes, the
+  finding is reported again.
+
+An AI agent with the agent skill, or a person, proposes either one in a pull
+request, and the platform team reviews and merges it.
 
 Flux source-controller pulls and verifies the repository, and `ScannerConfig`
 points Flux Scanner at the two directories. Flux Scanner applies the documents
 to every namespace: suppressed and accepted findings leave the severity counts
-and stay recorded with their reason, and an accepted finding comes back on its
-own when its date passes. See the [VEX guide](docs/vex.md) and the
-[accepted risks guide](docs/accepted-risks.md).
+and stay recorded with their reason.
 
 Statements for a single namespace can also be written inline in its
 `VulnerabilityScan`.

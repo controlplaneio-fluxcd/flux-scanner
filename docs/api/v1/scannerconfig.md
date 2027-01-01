@@ -10,7 +10,7 @@ the software bills of materials (SBOMs) of workload images are built and
 scanned, and where the scanner gets its vulnerability database. It can also
 supply [OpenVEX documents](#vex) and [accepted-risk documents](#accepted-risks)
 for every VulnerabilityScan. Its status shows the running engine and whether
-its databases are ready to scan with.
+its databases are ready.
 
 The object must be named `flux-scanner`. The controller reads only the object
 in its own namespace, usually `flux-system`. The install includes this object:
@@ -276,18 +276,13 @@ A missing or unusable database Secret or an unreachable scanner sets
 `Ready=False` (`ReconciliationFailed`) and `Reconciling=True`
 (`ProgressingWithRetry`). The controller retries with backoff.
 
-At startup the scanner waits for a valid ScannerConfig. While it waits, no
-database is fetched and no SBOM Job starts. On a supported cluster, a
-VulnerabilityScan reports the wait in `Reconciling`. If scanning is still
-unavailable 150 seconds after startup, including time spent waiting for the
-databases, the scan reports `Ready=False` with reason `ScannerNotReady`.
-To request the defaults, create the object with an empty spec.
+Without a valid ScannerConfig, no database is fetched and no SBOM Job starts, and
+a VulnerabilityScan reports `ScannerNotReady` after 150 seconds. To request the
+defaults, create the object with an empty spec.
 
-After a valid spec has been applied, an invalid edit or deletion of the
-ScannerConfig leaves the last applied settings in use. Deleting the ScannerConfig
-also leaves the VEX statements and accepted risks of the last applied revisions
-in force. If only the scanner restarts, the controller supplies those settings again. If the
-controller also restarts, it waits for a valid object and its database Secrets.
+After a valid spec has been applied, an invalid edit or the deletion of the
+ScannerConfig leaves the last applied settings in use, along with the VEX
+statements and accepted risks of the last applied revisions.
 
 ## ScannerConfig Status
 
@@ -326,8 +321,8 @@ to check which spec it describes.
 - `Stalled`: `True` with `InvalidSpec` when the settings cannot be applied until
   the spec is corrected, or with `ClusterNotSupported` when the settings are
   applied but the cluster does not support image volumes.
-- `DatabaseReady`: `True` (`Succeeded`) when the databases are ready to scan
-  with. `False` if a required database is missing (`DatabaseMissing`) or the
+- `DatabaseReady`: `True` (`Succeeded`) when the databases are ready.
+  `False` if a required database is missing (`DatabaseMissing`) or the
   vulnerability database exceeds `maxAge` (`DatabaseTooOld`). `Unknown`
   (`ScannerNotReady`) while the scanner is unreachable or unconfigured.
 - `DatabaseFetchFailed`: `True` (`DownloadFailed`) while a database check or
@@ -364,7 +359,7 @@ A missing index makes `DatabaseReady` false and a failed index download sets
 `Ready` does not depend on either source condition. While a source fails, the
 last applied revision of that reference stays in force. Accepted-risk entries
 still expire at their `expires` instant. The controller emits an `ArtifactFailed`
-warning event and retries with a delay that doubles from 750 ms up to two minutes.
+warning event and retries.
 
 When part of an applied revision was skipped, the condition gives the counts,
 such as `Applied 7 documents, 31 statements; skipped 1 document, 2 statements,
@@ -388,7 +383,7 @@ An event is sent when the state changes, not at every retry:
 - `Warning` `DownloadFailed`: A database check or download failed. The message
   names the database and gives the error.
 - `Normal` `Succeeded`: The download error is gone. The database can still be
-  too old to scan with, which `DatabaseReady` says.
+  too old, which `DatabaseReady` reports.
 - `Warning` `VolumeFull`: The scanner refuses SBOMs because its volume is low
   on space.
 - `Normal` `Succeeded`: The volume has room again.
