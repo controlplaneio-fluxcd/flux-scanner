@@ -153,23 +153,20 @@ func readSBOM(ctx context.Context, sbomPath string) (types.SBOM, error) {
 	return decoded, nil
 }
 
-// repositoryApplier is the applier of a scan: it gives Trivy what the
-// SBOM holds, and adds the package repositories of the image, which
-// Trivy does not read from an SBOM. Trivy then scans the SBOM with what
-// it has when it scans the image itself.
-type repositoryApplier struct {
+// distributionApplier restores the OS properties that Trivy does not decode.
+type distributionApplier struct {
 	applier.Applier
-
-	// repository is the family and the release of the package
-	// repositories of the image, and nil when the SBOM names none.
-	repository *ftypes.Repository
+	system distribution
 }
 
-// ApplyLayers returns what the SBOM holds, with the repositories.
-func (a repositoryApplier) ApplyLayers(ctx context.Context, artifactID string, blobIDs []string) (ftypes.ArtifactDetail, error) {
+// ApplyLayers restores the repository release and extended maintenance for the OS scan.
+func (a distributionApplier) ApplyLayers(ctx context.Context, artifactID string, blobIDs []string) (ftypes.ArtifactDetail, error) {
 	detail, err := a.Applier.ApplyLayers(ctx, artifactID, blobIDs)
-	if a.repository != nil {
-		detail.Repository = a.repository
+	if a.system.repository != nil {
+		detail.Repository = a.system.repository
+	}
+	if a.system.extended {
+		detail.OS.Extended = true
 	}
 	return detail, err
 }
@@ -281,7 +278,7 @@ func scanSBOM(ctx context.Context, sbomPath, databaseDir string) (scanner.Engine
 	if err != nil {
 		return scanner.EngineScan{}, err
 	}
-	layers := repositoryApplier{Applier: applier.NewApplier(memoryCache), repository: system.repository}
+	layers := distributionApplier{Applier: applier.NewApplier(memoryCache), system: system}
 	rhel := &redHatScanner{Scanner: redhat.NewScanner(), dir: databaseDir}
 	packages := &osPackageScanner{
 		Scanner: ospkg.NewScanner(ospkgdetector.WithDriver(ftypes.RedHat, rhel)),

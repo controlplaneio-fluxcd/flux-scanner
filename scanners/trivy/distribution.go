@@ -30,9 +30,10 @@ import (
 // distribution that it could not name.
 const unknownFamily = "none"
 
-// distribution holds the OS package namespace, package count and repository from the SBOM.
+// distribution holds the OS package namespace, package count and OS properties from the SBOM.
 type distribution struct {
 	namespace string
+	extended  bool
 
 	// repository is the family and the release of the package
 	// repositories of an Alpine image, as the SBOM names them in
@@ -85,8 +86,11 @@ func readDistribution(decoded types.SBOM) (distribution, error) {
 	}
 	found.namespace = scanner.DistributionNamespace(purls)
 	for _, property := range system.Properties {
-		if property.Name == alpineReleaseProperty && property.Value != "" {
+		switch {
+		case property.Name == alpineReleaseProperty && property.Value != "":
 			found.repository = &ftypes.Repository{Family: ftypes.Alpine, Release: property.Value}
+		case property.Name == extendedProperty && property.Value == "true":
+			found.extended = true
 		}
 	}
 	return found, nil

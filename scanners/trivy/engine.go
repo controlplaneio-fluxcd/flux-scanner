@@ -31,7 +31,8 @@ const (
 
 	// sbomRevision identifies the SBOMs this engine makes. Revision 3 reads
 	// the mounted filesystem and combines the surviving Red Hat build information.
-	sbomRevision = 3
+	// Revision 4 preserves extended OS maintenance.
+	sbomRevision = 4
 
 	// scanRevision is our revision of Trivy scans. Revision 7 reports the distribution's end-of-life day.
 	scanRevision = 7

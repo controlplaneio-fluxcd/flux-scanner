@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	cdx "github.com/CycloneDX/cyclonedx-go"
 	"github.com/aquasecurity/trivy/pkg/cache"
 	"github.com/aquasecurity/trivy/pkg/fanal/analyzer"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
@@ -265,6 +266,16 @@ func TestWriteSBOM(t *testing.T) {
 			g.Expect(componentsOf(t, path)).To(BeEmpty())
 		})
 	}
+}
+
+func TestSetOSProperties_PlainRelease(t *testing.T) {
+	g := NewWithT(t)
+	bom := cdx.NewBOM()
+	bom.Components = &[]cdx.Component{{Type: cdx.ComponentTypeOS, Name: "ubuntu", Version: "20.04"}}
+	before, err := json.Marshal(bom)
+	g.Expect(err).NotTo(HaveOccurred())
+	setOSProperties(bom, &ftypes.OS{Family: ftypes.Ubuntu, Name: "20.04"}, nil)
+	g.Expect(json.Marshal(bom)).To(Equal(before))
 }
 
 // The release of the package repositories of an Alpine image is in its

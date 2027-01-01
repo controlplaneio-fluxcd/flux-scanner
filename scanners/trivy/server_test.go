@@ -127,7 +127,7 @@ func TestServer(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(status.Engine).To(Equal("trivy"))
 	g.Expect(status.EngineVersion).To(Equal(s.engine.Info().Version))
-	g.Expect(status.SBOMRevision).To(Equal(3))
+	g.Expect(status.SBOMRevision).To(Equal(4))
 	g.Expect(status.ScanRevision).To(Equal(7))
 	g.Expect(status.KnownExploited).To(BeFalse())
 	g.Expect(status.Ready).To(BeTrue())
@@ -156,7 +156,7 @@ func TestServer(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.Engine).To(Equal("trivy"))
 	g.Expect(result.EngineVersion).To(Equal(s.engine.Info().Version))
-	g.Expect(result.SBOMRevision).To(Equal(3))
+	g.Expect(result.SBOMRevision).To(Equal(4))
 	g.Expect(result.Database).To(Equal(s.database))
 	g.Expect(result.Findings).To(ConsistOf(javaFindings()))
 	g.Expect(result.Vulnerabilities).To(ContainElement(And(
