@@ -236,6 +236,7 @@ func (s *Server) scanStored(ctx context.Context, key scanner.ImageKey) error {
 	scanned, err := s.engine.Scan(scanCtx, sbom.Path(), db.dir)
 	want.Findings, want.UnsupportedOS = scanned.Findings, scanned.UnsupportedOS
 	want.Vulnerabilities = scanned.Vulnerabilities
+	want.Distribution = scanned.Distribution
 	switch {
 	case errors.Is(err, scanner.ErrInvalidSBOM):
 		// Only the SBOM that was read goes, and only if it is still the

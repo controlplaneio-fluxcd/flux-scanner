@@ -5,10 +5,13 @@
 package scanner
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/package-url/packageurl-go"
 
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 )
@@ -56,10 +59,43 @@ func DistributionName(family, release string) string {
 	if family == "" {
 		return "unknown"
 	}
-	return strings.TrimSpace(cutName(family) + " " + cutName(release))
+	return ImageDistribution(family, release, "")
 }
 
-// cutName keeps at most 64 bytes of an image's family or release,
+// DistributionNamespace returns the most common OS package namespace,
+// choosing the alphabetically first on a tie. It is empty if none qualify.
+func DistributionNamespace(purls []string) string {
+	counts := make(map[string]int)
+	for _, raw := range purls {
+		p, err := packageurl.FromString(raw)
+		if err != nil || p.Namespace == "" {
+			continue
+		}
+		switch p.Type {
+		case packageurl.TypeDebian, packageurl.TypeApk, packageurl.TypeRPM, packageurl.TypeAlpm:
+			counts[p.Namespace]++
+		}
+	}
+	var namespace string
+	var most int
+	for name, count := range counts {
+		if count > most || (count == most && name < namespace) {
+			namespace, most = name, count
+		}
+	}
+	return namespace
+}
+
+// ImageDistribution names a known image distribution by its OS package namespace
+// and release, falling back to the engine's family when no package names it.
+func ImageDistribution(family, release, namespace string) string {
+	if family == "" {
+		return ""
+	}
+	return strings.TrimSpace(cutName(cmp.Or(namespace, family)) + " " + cutName(release))
+}
+
+// cutName keeps at most 64 bytes of an image's namespace, family or release,
 // leaving out a character that the cut splits.
 func cutName(name string) string {
 	const limit = 64

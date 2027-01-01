@@ -1,4 +1,4 @@
-file,image,platform,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,accepted,unsupported_os,error
-,docker.io/library/git-signer:trial,linux/arm64,Deployment/git-signer,,,,,,,,,,,,image has no registry digest
-images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000,linux/arm64,Deployment/cache,2,68,,,,6,0,70,1,0,,
-images/ghcr.io/nubis-weather/nubis/1679b085581f-linux-arm64.csv,ghcr.io/nubis-weather/nubis@sha256:1679b085581f0000000000000000000000000000000000000000000000000000,linux/arm64,Deployment/nubis,0,9,,,,9,0,9,0,0,,
+file,image,platform,distribution,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,accepted,unsupported_os,error
+,docker.io/library/git-signer:trial,linux/arm64,,Deployment/git-signer,,,,,,,,,,,,image has no registry digest
+images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000,linux/arm64,debian 13,Deployment/cache,2,68,,,,6,0,70,1,0,,
+images/ghcr.io/nubis-weather/nubis/1679b085581f-linux-arm64.csv,ghcr.io/nubis-weather/nubis@sha256:1679b085581f0000000000000000000000000000000000000000000000000000,linux/arm64,,Deployment/nubis,0,9,,,,9,0,9,0,0,,

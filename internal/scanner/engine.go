@@ -69,6 +69,9 @@ type EngineScan struct {
 	// The end-of-life finding has no record.
 	Vulnerabilities []Vulnerability `json:"vulnerabilities,omitempty"`
 
+	// Distribution is the OS package namespace (or engine family) and release.
+	Distribution string `json:"distribution,omitempty"`
+
 	// UnsupportedOS names the distribution of the image, as its family
 	// and its release such as "gentoo 2.17", when the image has packages
 	// of a distribution that the engine has no advisories for, in its

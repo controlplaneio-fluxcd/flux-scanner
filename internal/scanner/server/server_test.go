@@ -151,6 +151,7 @@ func TestServer_UploadAndFindings(t *testing.T) {
 		SBOMRevision:  1,
 		ScanRevision:  1,
 		Database:      fake.DefaultDatabaseBuild,
+		Distribution:  "debian 13",
 		Findings:      fake.Findings(imageA, linuxArm64, fake.DefaultAdvisories()),
 		Vulnerabilities: []scanner.Vulnerability{
 			{ID: "CVE-2026-0001", CVSS: new(9.8), CVSSVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"},
@@ -955,6 +956,7 @@ func TestServer_ScanRevision(t *testing.T) {
 	result, err := s.Store().ReadFindings(key)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.ScanRevision).To(BeZero())
+	g.Expect(result.Distribution).To(BeEmpty())
 	g.Expect(result.Vulnerabilities).To(BeEmpty(), "a stored result without vulnerability records still reads")
 
 	var scans atomic.Int32
@@ -982,6 +984,7 @@ func TestServer_ScanRevision(t *testing.T) {
 		result, err := s.Client.Findings(ctx, key)
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(result.ScanRevision).To(Equal(restart.revision))
+		g.Expect(result.Distribution).To(Equal("debian 13"))
 		g.Expect(result.Findings).To(Equal(fake.Findings(imageA, linuxArm64, fake.DefaultAdvisories())))
 		g.Expect(os.ReadFile(sbomFile(s, hexA, "1"))).To(Equal(sbom))
 	}

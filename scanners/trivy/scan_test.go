@@ -368,6 +368,7 @@ func TestScan_EndOfLife(t *testing.T) {
 			}
 			g.Expect(scanned.Findings).To(HaveLen(tt.others + 1))
 			g.Expect(scanned.Findings[0]).To(Equal(endOfLife))
+			g.Expect(scanned.Distribution).To(Equal("alpine 3.20.3"))
 			g.Expect(scanned.Findings[0].Validate()).To(Succeed())
 			g.Expect(scanned.Findings[1:]).ToNot(ContainElement(HaveField("ID", scanner.EndOfLifeID)))
 		})
@@ -386,16 +387,26 @@ func TestScan_UnsupportedOS(t *testing.T) {
 	tests := []struct {
 		name string
 		// image is the image whose SBOM is scanned, or sbom the SBOM.
-		image func(t *testing.T) string
-		sbom  func(t *testing.T) string
-		want  string
+		image        func(t *testing.T) string
+		sbom         func(t *testing.T) string
+		want         string
+		distribution string
 		// findings is the number of findings of the scan.
 		findings int
 	}{
 		{
-			name:  "a distribution that Trivy has no advisories for",
-			image: fedoraImage,
-			want:  "fedora 40",
+			name:         "a distribution that Trivy has no advisories for",
+			image:        fedoraImage,
+			want:         "fedora 40",
+			distribution: "fedora 40",
+		},
+		{
+			name: "package namespace differs from the family, with no findings",
+			sbom: func(t *testing.T) string {
+				return newSBOMDocument(t, ftypes.OS{Family: ftypes.SLES, Name: "99"}, rpmPackage).write(t)
+			},
+			want:         "sles 99",
+			distribution: "suse 99",
 		},
 		{
 			name: "packages of a distribution that the image does not name",
@@ -421,6 +432,7 @@ func TestScan_UnsupportedOS(t *testing.T) {
 			sbom: func(t *testing.T) string {
 				return newSBOMDocument(t, ftypes.OS{Family: ftypes.Fedora, Name: "40"}).write(t)
 			},
+			distribution: "fedora 40",
 		},
 		{
 			name: "a distribution with no packages",
@@ -429,7 +441,8 @@ func TestScan_UnsupportedOS(t *testing.T) {
 					file{"etc/fedora-release", []byte("Fedora release 40 (Forty)\n")},
 					file{widgetBinary, widget})
 			},
-			findings: 1,
+			distribution: "fedora 40",
+			findings:     1,
 		},
 		{
 			name: "no distribution and no packages of one",
@@ -455,6 +468,7 @@ func TestScan_UnsupportedOS(t *testing.T) {
 
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(scanned.UnsupportedOS).To(Equal(tt.want))
+			g.Expect(scanned.Distribution).To(Equal(tt.distribution))
 			g.Expect(scanned.Findings).To(HaveLen(tt.findings))
 			// No finding is of a package of the distribution.
 			if tt.want != "" && tt.findings > 0 {

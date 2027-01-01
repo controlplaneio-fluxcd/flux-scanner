@@ -14,9 +14,8 @@ const (
 	// the mounted image filesystem.
 	sbomRevision = 2
 
-	// scanRevision is our revision of Grype scans. Revision 4 includes
-	// CVSS vectors and base scores from matched advisories and NVD records.
-	scanRevision = 4
+	// scanRevision is our revision of Grype scans. Revision 5 reports the image distribution.
+	scanRevision = 5
 
 	// grypeModule is the path of the Go module of Grype.
 	grypeModule = "github.com/anchore/grype"

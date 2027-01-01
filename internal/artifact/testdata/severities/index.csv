@@ -1,2 +1,2 @@
-file,image,platform,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,accepted,unsupported_os,error
-images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000,linux/arm64,Deployment/cache,1,1,,,,1,1,2,1,2,,
+file,image,platform,distribution,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,accepted,unsupported_os,error
+images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,docker.io/valkey/valkey@sha256:1789cb9924bd0000000000000000000000000000000000000000000000000000,linux/arm64,,Deployment/cache,1,1,,,,1,1,2,1,2,,

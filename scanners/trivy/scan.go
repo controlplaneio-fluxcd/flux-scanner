@@ -256,7 +256,7 @@ func isKernelHeader(pkg *ftypes.Package) bool {
 }
 
 // scanSBOM scans the SBOM against the local Trivy database and returns its
-// findings, vulnerability records and any unsupported distribution. An
+// findings, vulnerability records and the image distribution. An
 // end-of-life finding precedes the package findings.
 func scanSBOM(ctx context.Context, sbomPath, databaseDir string) (scanner.EngineScan, error) {
 	decoded, err := readSBOM(ctx, sbomPath)
@@ -308,9 +308,13 @@ func scanSBOM(ctx context.Context, sbomPath, databaseDir string) (scanner.Engine
 	}
 
 	scanned := mapReport(report)
+	distribution := report.Metadata.OS
+	if distribution != nil && distribution.Family != unknownFamily {
+		scanned.Distribution = scanner.ImageDistribution(string(distribution.Family), distribution.Name, system.namespace)
+	}
 	// The fact that the trivy program warns about, and exits on with
 	// --exit-on-eol.
-	if distribution := report.Metadata.OS; distribution != nil && distribution.Eosl {
+	if distribution != nil && distribution.Eosl {
 		eol := scanner.EndOfLifeFinding(string(distribution.Family), distribution.Name)
 		scanned.Findings = append([]scanner.Finding{eol}, scanned.Findings...)
 	}

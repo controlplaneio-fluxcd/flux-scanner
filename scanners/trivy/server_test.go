@@ -128,7 +128,7 @@ func TestServer(t *testing.T) {
 	g.Expect(status.Engine).To(Equal("trivy"))
 	g.Expect(status.EngineVersion).To(Equal(s.engine.Info().Version))
 	g.Expect(status.SBOMRevision).To(Equal(3))
-	g.Expect(status.ScanRevision).To(Equal(5))
+	g.Expect(status.ScanRevision).To(Equal(6))
 	g.Expect(status.KnownExploited).To(BeFalse())
 	g.Expect(status.Ready).To(BeTrue())
 	g.Expect(status.Database.Downloaded).To(BeTrue())

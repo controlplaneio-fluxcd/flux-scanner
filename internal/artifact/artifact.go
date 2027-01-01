@@ -69,7 +69,7 @@ var (
 	vulnerabilityHeader = []string{"id", "aliases", "severity", "cvss", "cvss_vector", "title", "description", "url"}
 
 	indexHeader = []string{
-		"file", "image", "platform", "workloads", "critical", "high", "medium", "low", "unknown",
+		"file", "image", "platform", "distribution", "workloads", "critical", "high", "medium", "low", "unknown",
 		"fixed", "kev", "total", "suppressed", "accepted", "unsupported_os", "error",
 	}
 
@@ -133,6 +133,9 @@ type Image struct {
 	// Arch is the architecture of the platform, such as arm64,
 	// with its variant when it has one, such as arm/v7.
 	Arch string
+
+	// Distribution names the OS package namespace (or engine family) and release.
+	Distribution string
 
 	// Workloads names the workloads that run the image,
 	// each as Kind/name, in any order.
@@ -259,7 +262,7 @@ func Write(dir string, scan Scan, firstSeen func(image, finding int) time.Time) 
 			coverage.Scanned++
 		}
 
-		index = append(index, opts.indexRow(file, e.name.String(), platform, workloads, e.image.UnsupportedOS, c))
+		index = append(index, opts.indexRow(file, e.name.String(), platform, e.image.Distribution, workloads, e.image.UnsupportedOS, c))
 		suppressed = append(suppressed, suppressedRows...)
 		accepted = append(accepted, acceptedRows...)
 		cells := cellsOf(findings)
@@ -506,9 +509,9 @@ func countFindings(rows []findingRow) counts {
 // of a severity that is not selected is blank, and so is the count of
 // known-exploited findings when the engine has no such list. An unsupported
 // distribution is named next to the counts.
-func (o options) indexRow(file, reference, platform, workloads, unsupportedOS string, c counts) []string {
+func (o options) indexRow(file, reference, platform, distribution, workloads, unsupportedOS string, c counts) []string {
 	row := make([]string, 0, len(indexHeader))
-	row = append(row, file, reference, platform, workloads)
+	row = append(row, file, reference, platform, cleanCell(distribution), workloads)
 	for rank, count := range c.severity {
 		row = append(row, blankUnless(o.selected[rank], count))
 	}
@@ -529,7 +532,7 @@ func failedIndexRow(reference, platform, workloads, reason string) []string {
 	row := make([]string, len(indexHeader))
 	row[1] = reference
 	row[2] = platform
-	row[3] = workloads
+	row[4] = workloads
 	row[len(row)-1] = reason
 	return row
 }

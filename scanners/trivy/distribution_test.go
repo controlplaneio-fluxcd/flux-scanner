@@ -599,7 +599,7 @@ func TestReadDistribution(t *testing.T) {
 		{
 			name:     "an operating system with packages",
 			document: newSBOMDocument(t, alpine, apkPackage, ftypes.Package{Name: "other", Version: "2.0-r1"}),
-			want:     distribution{packages: 2},
+			want:     distribution{packages: 2, namespace: "alpine"},
 		},
 		{
 			name:     "an operating system with no packages",
@@ -609,6 +609,7 @@ func TestReadDistribution(t *testing.T) {
 			name:     "the package repositories of an Alpine image",
 			document: newSBOMDocument(t, alpine, apkPackage).setProperty(alpineReleaseProperty, "edge"),
 			want: distribution{
+				namespace:  "alpine",
 				packages:   1,
 				repository: &ftypes.Repository{Family: ftypes.Alpine, Release: "edge"},
 			},

@@ -33,9 +33,8 @@ const (
 	// the mounted filesystem and combines the surviving Red Hat build information.
 	sbomRevision = 3
 
-	// scanRevision is our revision of Trivy scans. Revision 5 includes
-	// the CVSS vector and its base score in vulnerability records.
-	scanRevision = 5
+	// scanRevision is our revision of Trivy scans. Revision 6 reports the image distribution.
+	scanRevision = 6
 
 	// trivyModule is the path of the Go module of Trivy.
 	trivyModule = "github.com/aquasecurity/trivy"

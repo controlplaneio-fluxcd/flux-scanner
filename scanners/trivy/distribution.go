@@ -25,9 +25,10 @@ import (
 // distribution that it could not name.
 const unknownFamily = "none"
 
-// distribution is what the SBOM of an image says of its operating system
-// that Trivy's decoder does not keep.
+// distribution holds the OS package namespace, package count and repository from the SBOM.
 type distribution struct {
+	namespace string
+
 	// repository is the family and the release of the package
 	// repositories of an Alpine image, as the SBOM names them in
 	// alpineReleaseProperty, and nil when it names none.
@@ -52,8 +53,12 @@ func readDistribution(decoded types.SBOM) (distribution, error) {
 	components := decoded.BOM.Components()
 	var system *core.Component
 	var found distribution
+	var purls []string
 	count := 0
 	for id, component := range components {
+		if p := component.PkgIdentifier.PURL; component.Type == core.TypeLibrary && p != nil {
+			purls = append(purls, p.String())
+		}
 		if component.Type != core.TypeOS {
 			continue
 		}
@@ -73,6 +78,7 @@ func readDistribution(decoded types.SBOM) (distribution, error) {
 	if system == nil {
 		return distribution{}, nil
 	}
+	found.namespace = scanner.DistributionNamespace(purls)
 	for _, property := range system.Properties {
 		if property.Name == alpineReleaseProperty && property.Value != "" {
 			found.repository = &ftypes.Repository{Family: ftypes.Alpine, Release: property.Value}

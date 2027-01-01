@@ -720,23 +720,25 @@ func TestServer_ScanNamesTheImage(t *testing.T) {
 	g.Expect(<-keys).To(Equal(keyA))
 }
 
-// An engine says when an image has packages of a distribution that it has
-// no advisories for. The scanner writes the name of the distribution
-// into the findings file and serves it, and leaves it out of both when
-// the engine names none.
-func TestServer_UnsupportedOS(t *testing.T) {
+// Distribution and unsupportedOS are stored and served independently of findings.
+func TestServer_DistributionAndUnsupportedOS(t *testing.T) {
 	g := NewWithT(t)
 	s := fake.Start(t)
-
+	s.Engine.SetDistribution("")
 	key := s.Upload(imageA, linuxArm64)
 	result, err := s.Client.Findings(ctx, key)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.UnsupportedOS).To(BeEmpty())
-	g.Expect(readFindingsFile(t, s, hexA)).ToNot(ContainSubstring("unsupportedOS"))
+	g.Expect(result.Distribution).To(BeEmpty())
+	file := readFindingsFile(t, s, hexA)
+	g.Expect(file).ToNot(ContainSubstring(`"unsupportedOS"`))
+	g.Expect(file).ToNot(ContainSubstring(`"distribution"`))
 	want := *result
-	want.UnsupportedOS = "gentoo 2.17"
+	want.Distribution = "rocky 9.4"
+	want.UnsupportedOS = "rockylinux 9.4"
 
-	s.Engine.SetUnsupportedOS("gentoo 2.17")
+	s.Engine.SetDistribution(want.Distribution)
+	s.Engine.SetUnsupportedOS(want.UnsupportedOS)
 	sbom, err := fake.CompressedSBOM(imageA, linuxArm64)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(put(s, key, sbom)).To(Succeed())
@@ -745,14 +747,17 @@ func TestServer_UnsupportedOS(t *testing.T) {
 	result, err = s.Client.Findings(ctx, key)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(*result).To(Equal(want))
-	g.Expect(readFindingsFile(t, s, hexA)).To(ContainSubstring(`"unsupportedOS":"gentoo 2.17"`))
+	file = readFindingsFile(t, s, hexA)
+	g.Expect(file).To(ContainSubstring(`"distribution":"rocky 9.4"`))
+	g.Expect(file).To(ContainSubstring(`"unsupportedOS":"rockylinux 9.4"`))
 
 	// The file is what a scanner serves after a restart, with no scan.
 	s.Engine.SetUnsupportedOS("")
+	s.Engine.SetDistribution("")
 	s.Restart()
 	result, err = s.Client.Findings(ctx, key)
 	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(result.UnsupportedOS).To(Equal("gentoo 2.17"))
+	g.Expect(*result).To(Equal(want))
 }
 
 // readFindingsFile returns the findings file of an image as it is on the
