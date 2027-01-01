@@ -4,17 +4,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	trivydb "github.com/aquasecurity/trivy-db/pkg/db"
 	dbtypes "github.com/aquasecurity/trivy-db/pkg/types"
 	"github.com/aquasecurity/trivy-db/pkg/vulnsrc/bucket"
 	oval "github.com/aquasecurity/trivy-db/pkg/vulnsrc/redhat-oval"
+	"github.com/aquasecurity/trivy/pkg/clock"
 	"github.com/aquasecurity/trivy/pkg/detector/ospkg/coreos"
 	ftypes "github.com/aquasecurity/trivy/pkg/fanal/types"
 	"github.com/aquasecurity/trivy/pkg/purl"
@@ -25,6 +29,92 @@ import (
 
 	"github.com/controlplaneio-fluxcd/flux-scanner/internal/scanner"
 )
+
+func TestDistributionEOL(t *testing.T) {
+	restoreProcess(t)
+	var stderr bytes.Buffer
+	quietTrivy(&stderr)
+	ctx := clock.With(t.Context(), time.Date(2027, 5, 1, 12, 0, 0, 0, time.UTC))
+	for _, tt := range []struct {
+		name   string
+		system ftypes.OS
+		eosl   bool
+		want   string
+	}{
+		{"last supported day", ftypes.OS{Family: ftypes.Alpine, Name: "3.22.1"}, false, "2027-05-01"},
+		{"expired Alpine", ftypes.OS{Family: ftypes.Alpine, Name: "3.21"}, true, "2026-11-01"},
+		{"supported Debian", ftypes.OS{Family: ftypes.Debian, Name: "12.6"}, false, "2028-06-10"},
+		{"expired Debian", ftypes.OS{Family: ftypes.Debian, Name: "11"}, true, "2026-08-14"},
+		{"expired Ubuntu", ftypes.OS{Family: ftypes.Ubuntu, Name: "20.04"}, true, "2025-05-31"},
+		{"supported Ubuntu ESM", ftypes.OS{Family: ftypes.Ubuntu, Name: "20.04", Extended: true}, false, "2030-04-30"},
+		{"unlisted Ubuntu ESM", ftypes.OS{Family: ftypes.Ubuntu, Name: "22.04", Extended: true}, false, ""},
+		{"supported Rocky", ftypes.OS{Family: ftypes.Rocky, Name: "9.4"}, false, "2032-05-31"},
+		{"expired RHEL", ftypes.OS{Family: ftypes.RedHat, Name: "6.10"}, true, "2024-06-30"},
+		{"supported Amazon", ftypes.OS{Family: ftypes.Amazon, Name: "2023"}, false, "2028-03-15"},
+		{"expired Amazon", ftypes.OS{Family: ftypes.Amazon, Name: "2"}, true, "2026-06-30"},
+		{"supported by supplier", ftypes.OS{Family: ftypes.Alpine, Name: "3.21"}, false, ""},
+		{"unlisted release", ftypes.OS{Family: ftypes.Alpine, Name: "99.99"}, false, ""},
+		{"rolling release", ftypes.OS{Family: ftypes.Wolfi}, false, ""},
+		{"no OS", ftypes.OS{}, false, ""},
+		{"unknown family", ftypes.OS{Family: unknownFamily}, false, ""},
+		{"family without OS packages", ftypes.OS{Family: ftypes.ActiveState}, false, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			date, err := distributionEOL(ctx, tt.system, tt.eosl)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(date).To(Equal(tt.want))
+			g.Expect(stderr.String()).To(BeEmpty())
+		})
+	}
+	t.Run("family without a detector", func(t *testing.T) {
+		g := NewWithT(t)
+		date, err := distributionEOL(ctx, ftypes.OS{Family: ftypes.Fedora, Name: "40"}, false)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(date).To(BeEmpty())
+	})
+}
+
+func TestFindEOLDate(t *testing.T) {
+	g := NewWithT(t)
+	for _, want := range []time.Time{
+		time.Date(2040, 2, 29, 23, 59, 59, 0, time.UTC),
+		time.Date(2100, 1, 1, 23, 59, 59, 0, time.UTC),
+	} {
+		calls := 0
+		date, err := findEOLDate(func(at time.Time) (bool, error) {
+			calls++
+			return !at.Before(want), nil
+		})
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(date).To(Equal(want))
+		g.Expect(calls).To(BeNumerically("<=", 17))
+	}
+
+	calls := 0
+	date, err := findEOLDate(func(time.Time) (bool, error) {
+		calls++
+		return false, nil
+	})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(date.IsZero()).To(BeTrue())
+	g.Expect(calls).To(Equal(1))
+
+	wantErr := errors.New("end-of-life lookup failed")
+	for _, failAt := range []int{1, 2} {
+		calls := 0
+		date, err := findEOLDate(func(time.Time) (bool, error) {
+			calls++
+			if calls == failAt {
+				return false, wantErr
+			}
+			return true, nil
+		})
+		g.Expect(err).To(MatchError(wantErr))
+		g.Expect(date.IsZero()).To(BeTrue())
+		g.Expect(calls).To(Equal(failAt))
+	}
+}
 
 // sbomDocument is the SBOM of an image that a test writes by hand, as
 // CycloneDX JSON in the form that Trivy writes: the tests of the scan

@@ -4,11 +4,16 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	trivydb "github.com/aquasecurity/trivy-db/pkg/db"
 	"github.com/aquasecurity/trivy-db/pkg/vulnsrc/bucket"
+	"github.com/aquasecurity/trivy/pkg/clock"
+	ospkgdetector "github.com/aquasecurity/trivy/pkg/detector/ospkg"
 	"github.com/aquasecurity/trivy/pkg/detector/ospkg/rapidfort"
 	"github.com/aquasecurity/trivy/pkg/detector/ospkg/rootio"
 	"github.com/aquasecurity/trivy/pkg/detector/ospkg/seal"
@@ -25,9 +30,10 @@ import (
 // distribution that it could not name.
 const unknownFamily = "none"
 
-// distribution holds the OS package namespace, package count and repository from the SBOM.
+// distribution holds the OS package namespace, package count and OS properties from the SBOM.
 type distribution struct {
 	namespace string
+	extended  bool
 
 	// repository is the family and the release of the package
 	// repositories of an Alpine image, as the SBOM names them in
@@ -80,8 +86,11 @@ func readDistribution(decoded types.SBOM) (distribution, error) {
 	}
 	found.namespace = scanner.DistributionNamespace(purls)
 	for _, property := range system.Properties {
-		if property.Name == alpineReleaseProperty && property.Value != "" {
+		switch {
+		case property.Name == alpineReleaseProperty && property.Value != "":
 			found.repository = &ftypes.Repository{Family: ftypes.Alpine, Release: property.Value}
+		case property.Name == extendedProperty && property.Value == "true":
+			found.extended = true
 		}
 	}
 	return found, nil
@@ -95,6 +104,65 @@ func distributionName(family ftypes.OSType, release string) string {
 		family = ""
 	}
 	return scanner.DistributionName(string(family), release)
+}
+
+// distributionEOL returns the distribution driver's end-of-life day, unless
+// it has passed and the driver used by the real scan still reports support.
+func distributionEOL(ctx context.Context, system ftypes.OS, eosl bool) (string, error) {
+	if !system.Detected() || system.Family == unknownFamily || !system.Family.HasOSPackages() {
+		return "", nil
+	}
+	// ospkg.Scan adds this suffix before choosing a driver. Leave the supplier
+	// and packages off the target so the distribution itself answers.
+	release := system.Name
+	if system.Extended {
+		release += "-ESM"
+	}
+	detector, err := ospkgdetector.NewDetector(types.ScanTarget{OS: ftypes.OS{Family: system.Family, Name: release}})
+	if errors.Is(err, ospkgdetector.ErrUnsupportedOS) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to create the end-of-life detector for %s %s: %w", system.Family, release, err)
+	}
+	date, err := findEOLDate(func(at time.Time) (bool, error) {
+		_, ended, err := detector.Detect(clock.With(ctx, at))
+		return ended, err
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to find the end of life of %s %s: %w", system.Family, release, err)
+	}
+	if date.IsZero() || (!eosl && !clock.Now(ctx).Before(date)) {
+		return "", nil
+	}
+	return date.Format(time.DateOnly), nil
+}
+
+// findEOLDate finds the first UTC day on which support ends in Trivy's date
+// tables. Releases still supported at the upper bound have no known date.
+func findEOLDate(ended func(time.Time) (bool, error)) (time.Time, error) {
+	const day = 24 * time.Hour
+	// The lower bound predates the tables. The upper bound excludes placeholder
+	// dates such as Debian 13's year 3000. Trivy compares at 23:59:59 UTC.
+	low := time.Date(1970, 1, 1, 23, 59, 59, 0, time.UTC)
+	high := time.Date(2100, 1, 1, 23, 59, 59, 0, time.UTC)
+	if expired, err := ended(high); err != nil || !expired {
+		return time.Time{}, err
+	}
+	for high.Sub(low) > day {
+		days := int(high.Sub(low) / day)
+		mid := low.AddDate(0, 0, days/2)
+		expired, err := ended(mid)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if expired {
+			high = mid
+		} else {
+			low = mid
+		}
+	}
+	return high, nil
 }
 
 // suppliedBy says whether Trivy matches the packages of an image with

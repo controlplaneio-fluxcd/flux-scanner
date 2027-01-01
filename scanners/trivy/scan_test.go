@@ -312,15 +312,18 @@ func TestScan_EndOfLife(t *testing.T) {
 		others int
 		// unsupported is the name of a distribution without advisories.
 		unsupported string
+		date        string
 	}{
 		{
 			name:   "a release that gets security updates",
+			date:   "2026-04-01",
 			now:    beforeEndOfLife,
 			image:  func(t *testing.T) string { return alpineImage(t, "v3.20") },
 			others: 1,
 		},
 		{
 			name:   "a release past its end of life",
+			date:   "2026-04-01",
 			now:    afterEndOfLife,
 			image:  func(t *testing.T) string { return alpineImage(t, "v3.20") },
 			want:   true,
@@ -331,6 +334,7 @@ func TestScan_EndOfLife(t *testing.T) {
 			// package repositories, which the test database has no
 			// advisories for.
 			name:        "a release past its end of life with the package repositories of edge",
+			date:        "2026-04-01",
 			now:         afterEndOfLife,
 			image:       func(t *testing.T) string { return alpineImage(t, "edge") },
 			want:        true,
@@ -361,6 +365,7 @@ func TestScan_EndOfLife(t *testing.T) {
 
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(scanned.UnsupportedOS).To(Equal(tt.unsupported))
+			g.Expect(scanned.DistributionEOL).To(Equal(tt.date))
 			if !tt.want {
 				g.Expect(scanned.Findings).To(HaveLen(tt.others))
 				g.Expect(scanned.Findings).ToNot(ContainElement(HaveField("ID", scanner.EndOfLifeID)))
@@ -371,6 +376,55 @@ func TestScan_EndOfLife(t *testing.T) {
 			g.Expect(scanned.Distribution).To(Equal("alpine 3.20.3"))
 			g.Expect(scanned.Findings[0].Validate()).To(Succeed())
 			g.Expect(scanned.Findings[1:]).ToNot(ContainElement(HaveField("ID", scanner.EndOfLifeID)))
+		})
+	}
+}
+
+func TestScan_UbuntuEndOfLife(t *testing.T) {
+	const esmAdvisory = "CVE-2099-0001"
+	database := newDatabase(t)
+	putAdvisory(t, database, bucket.NewUbuntu("20.04-ESM").Name(), "flux-pkg", esmAdvisory, &dbtypes.Advisory{FixedVersion: "2"})
+	endOfLife := scanner.EndOfLifeFinding("ubuntu", "20.04")
+	esmFinding := HaveField("ID", esmAdvisory)
+	afterESM := time.Date(2030, 5, 1, 0, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name     string
+		version  string
+		extended bool
+		now      time.Time
+		date     string
+		findings []any
+	}{
+		{"plain", "1.0-1", false, afterEndOfLife, "2025-05-31", []any{endOfLife}},
+		{"ESM attached", "1.0-1", true, afterEndOfLife, "2030-04-30", []any{esmFinding}},
+		{"ESM expired", "1.0-1", true, afterESM, "2030-04-30", []any{endOfLife, esmFinding}},
+		{"Root.io package", "1.0-1.root.io.1", false, afterEndOfLife, "", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			engine := newEngine(t, Options{Now: at(tt.now)})
+			root := imageRoot(t,
+				file{"etc/lsb-release", []byte("DISTRIB_ID=Ubuntu\nDISTRIB_RELEASE=20.04\n")},
+				file{"var/lib/dpkg/status", []byte(debianPackage("flux-pkg", "flux-pkg", tt.version, "amd64"))},
+			)
+			if tt.extended {
+				writeFiles(t, root, file{"var/lib/ubuntu-advantage/status.json", []byte(`{"services":[{"name":"esm-infra","status":"enabled"}]}`)})
+			}
+			sbom := sbomOf(t, engine, root)
+			for _, c := range componentsOf(t, sbom) {
+				value, found := c.property(extendedProperty)
+				if tt.extended && c.Type == "operating-system" {
+					g.Expect(value).To(Equal("true"))
+				} else {
+					g.Expect(found).To(BeFalse())
+				}
+			}
+
+			scanned, err := engine.Scan(ctx, sbom, database)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(scanned.Distribution).To(Equal("ubuntu 20.04"))
+			g.Expect(scanned.DistributionEOL).To(Equal(tt.date))
+			g.Expect(scanned.Findings).To(HaveExactElements(tt.findings...))
 		})
 	}
 }
@@ -469,6 +523,7 @@ func TestScan_UnsupportedOS(t *testing.T) {
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(scanned.UnsupportedOS).To(Equal(tt.want))
 			g.Expect(scanned.Distribution).To(Equal(tt.distribution))
+			g.Expect(scanned.DistributionEOL).To(BeEmpty())
 			g.Expect(scanned.Findings).To(HaveLen(tt.findings))
 			// No finding is of a package of the distribution.
 			if tt.want != "" && tt.findings > 0 {

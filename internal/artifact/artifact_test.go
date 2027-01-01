@@ -160,13 +160,14 @@ func specExample() Scan {
 		KnownExploited: true,
 		Images: []Image{
 			{
-				Reference:    valkeyImage,
-				OS:           "linux",
-				Arch:         "arm64",
-				Distribution: "debian 13",
-				Workloads:    []string{cacheDeploy},
-				Findings:     valkey,
-				Suppressed:   []Suppressed{sqliteSuppressed()},
+				Reference:       valkeyImage,
+				OS:              "linux",
+				Arch:            "arm64",
+				Distribution:    "debian 13",
+				DistributionEOL: "2027-05-01",
+				Workloads:       []string{cacheDeploy},
+				Findings:        valkey,
+				Suppressed:      []Suppressed{sqliteSuppressed()},
 			},
 			{
 				Reference: nubisImage,
@@ -1694,11 +1695,11 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 			var images []string
 			for _, cells := range records(g, tree[IndexFile], indexHeader) {
 				images = append(images, cells[1])
-				if cells[16] != "" {
+				if cells[17] != "" {
 					failed++
 					g.Expect(cells[0]).To(BeEmpty())
-					g.Expect(cells[3]).To(BeEmpty())
-					g.Expect(cells[5:16]).To(HaveEach(BeEmpty()))
+					g.Expect(cells[3:5]).To(HaveEach(BeEmpty()))
+					g.Expect(cells[6:17]).To(HaveEach(BeEmpty()))
 					continue
 				}
 				scanned++
@@ -1715,7 +1716,7 @@ func TestWrite_CountsMatchFiles(t *testing.T) {
 					strconv.Itoa(suppressed[cells[0]]),
 					strconv.Itoa(accepted[cells[0]]),
 				)
-				g.Expect(cells[5:15]).To(Equal(wantCells), cells[0])
+				g.Expect(cells[6:16]).To(Equal(wantCells), cells[0])
 			}
 			g.Expect(got.Coverage).To(Equal(fluxcdv1.Coverage{Scanned: scanned, Failed: failed}))
 			g.Expect(scanned).To(Equal(len(perFile)))
@@ -1827,13 +1828,14 @@ func TestWrite_UnsafeReferences(t *testing.T) {
 			g := NewWithT(t)
 
 			image := Image{
-				Reference:    tt.reference,
-				OS:           "linux",
-				Arch:         "arm64",
-				Distribution: "debian 13",
-				Workloads:    []string{cacheDeploy},
-				Findings:     []scanner.Finding{perlFinding()},
-				Suppressed:   []Suppressed{sqliteSuppressed()},
+				Reference:       tt.reference,
+				OS:              "linux",
+				Arch:            "arm64",
+				Distribution:    "debian 13",
+				DistributionEOL: "2027-05-01",
+				Workloads:       []string{cacheDeploy},
+				Findings:        []scanner.Finding{perlFinding()},
+				Suppressed:      []Suppressed{sqliteSuppressed()},
 			}
 			if tt.platform != nil {
 				image.OS, image.Arch = tt.platform[0], tt.platform[1]
@@ -1858,8 +1860,8 @@ func TestWrite_UnsafeReferences(t *testing.T) {
 			if image.OS != "" && image.Arch != "" {
 				want[2] = image.OS + "/" + image.Arch
 			}
-			want[4] = cacheDeploy
-			want[16] = tt.wantError
+			want[5] = cacheDeploy
+			want[17] = tt.wantError
 			g.Expect(index[0]).To(Equal(want))
 		})
 	}
@@ -1953,7 +1955,7 @@ func TestWrite_Registries(t *testing.T) {
 	tree := readTree(t, dir)
 	g.Expect(fileNames(tree)).To(ConsistOf(file, IndexFile, ScanFile, VulnerabilitiesFile))
 	g.Expect(lines(tree[IndexFile])).To(Equal([]string{
-		file + "," + registry + "/team/app@" + digest("5047a8649f16") + ",linux/amd64,,Deployment/app,1,0,0,0,0,0,,1,0,0,,",
+		file + "," + registry + "/team/app@" + digest("5047a8649f16") + ",linux/amd64,,,Deployment/app,1,0,0,0,0,0,,1,0,0,,",
 	}))
 }
 

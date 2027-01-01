@@ -65,6 +65,9 @@ const (
 	// place. A scan of an SBOM without it gives other fixed versions than
 	// Trivy gives for the image.
 	alpineReleaseProperty = "flux-scanner:alpine:repository-release"
+
+	// extendedProperty records extended OS maintenance, which Trivy's SBOM decoder omits.
+	extendedProperty = "flux-scanner:os:extended"
 )
 
 // disabledAnalyzers follows Trivy's image SBOM settings in pkg/commands/artifact/run.go.
@@ -202,18 +205,15 @@ func (r *repositoryRecorder) ApplyLayers(ctx context.Context, artifactID string,
 	return detail, err
 }
 
-// writeSBOM writes the report of Trivy as CycloneDX to a file, as the
-// trivy program writes it (pkg/report/cyclonedx), with the release of the
-// package repositories of an Alpine image as one more property. A file
-// that could not be written whole is removed, and so is one that was
-// written when ctx had ended: the caller gave up on it.
+// writeSBOM writes Trivy's CycloneDX report with the OS properties needed
+// to scan it. An incomplete or cancelled write leaves no file.
 func writeSBOM(ctx context.Context, path string, report types.Report, repository *ftypes.Repository) (err error) {
 	marshaler := cyclonedx.NewMarshaler(trivyVersion())
 	bom, err := marshaler.MarshalReport(ctx, report)
 	if err != nil {
 		return fmt.Errorf("failed to make the SBOM: %w", err)
 	}
-	setAlpineRelease(bom, repository)
+	setOSProperties(bom, report.Metadata.OS, repository)
 
 	file, err := os.Create(path)
 	if err != nil {
@@ -236,12 +236,17 @@ func writeSBOM(ctx context.Context, path string, report types.Report, repository
 	return nil
 }
 
-// setAlpineRelease writes the release of the package repositories of an
-// Alpine image into the operating system component of its SBOM, as the
-// property alpineReleaseProperty. The properties of a component stay in
-// the order of their names, as Trivy writes them.
-func setAlpineRelease(bom *cdx.BOM, repository *ftypes.Repository) {
-	if repository == nil || repository.Family != ftypes.Alpine || repository.Release == "" || bom.Components == nil {
+// setOSProperties preserves the Alpine repository release and extended
+// maintenance on the OS component, in Trivy's property order.
+func setOSProperties(bom *cdx.BOM, system *ftypes.OS, repository *ftypes.Repository) {
+	var extra []cdx.Property
+	if repository != nil && repository.Family == ftypes.Alpine && repository.Release != "" {
+		extra = append(extra, cdx.Property{Name: alpineReleaseProperty, Value: repository.Release})
+	}
+	if system != nil && system.Extended {
+		extra = append(extra, cdx.Property{Name: extendedProperty, Value: "true"})
+	}
+	if len(extra) == 0 || bom.Components == nil {
 		return
 	}
 	for i := range *bom.Components {
@@ -253,7 +258,7 @@ func setAlpineRelease(bom *cdx.BOM, repository *ftypes.Repository) {
 		if component.Properties != nil {
 			properties = *component.Properties
 		}
-		properties = append(properties, cdx.Property{Name: alpineReleaseProperty, Value: repository.Release})
+		properties = append(properties, extra...)
 		slices.SortStableFunc(properties, func(a, b cdx.Property) int { return strings.Compare(a.Name, b.Name) })
 		component.Properties = &properties
 	}

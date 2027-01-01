@@ -34,8 +34,9 @@ Update in the same pull request:
 - `docs/api/v1/artifact.md` for the files of the artifact
 - `docs/monitoring.md` for the metrics and their labels
 - `internal/scanner/server/doc.go` for the scanner API
-- `skills/flux-scanner/SKILL.md` for the files of the artifact, the VEX and
-  accepted-risks formats, and how a product or a vulnerability matches
+- `skills/flux-scanner/SKILL.md` for the files of the artifact, and
+  `skills/flux-scanner/references/documents.md` for the VEX and
+  accepted-risks formats and how a product or a vulnerability matches
 
 ## Upgrading an engine
 

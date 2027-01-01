@@ -446,9 +446,9 @@ func loadSBOM(ctx context.Context, sbomPath string) ([]grypepkg.Package, sbomCon
 	return packages, image, nil
 }
 
-// findMatches returns the package findings and their vulnerability records
-// from this build, in ID order. For images with packages, any
-// end-of-life finding for the image's own release comes first.
+// findMatches returns the distribution's end-of-life day, package findings
+// and vulnerability records. An end-of-life finding comes first and only
+// applies to images with packages.
 func (provider *skippedLookups) findMatches(ctx context.Context, packages []grypepkg.Package, pkgContext sbomContext) (scanner.EngineScan, error) {
 	ignoreRules := slices.Clone(ignoreLinuxKernelHeaders)
 	vexProcessor, err := vex.NewProcessor(vex.ProcessorOptions{IgnoreRules: ignoreRules})
@@ -480,20 +480,24 @@ func (provider *skippedLookups) findMatches(ctx context.Context, packages []gryp
 	}
 	eolPackages := vulnerabilityMatcher.EOLDistroPackages()
 	findings := make([]scanner.Finding, 0, len(sorted)+min(1, len(eolPackages)))
-	if d := pkgContext.Distro; d != nil && len(packages) > 0 {
+	var distributionEOL string
+	if d := pkgContext.Distro; d != nil {
+		date, _, err := provider.GetOperatingSystemEOL(d)
+		if err != nil {
+			return scanner.EngineScan{}, fmt.Errorf("failed to read the database: end of life of %s: %w", d, err)
+		}
+		date = cmp.Or(date, d.SupportEnd)
+		if date != nil {
+			distributionEOL = date.UTC().Format(time.DateOnly)
+		}
 		imageRelease := func(p grypepkg.Package) bool {
 			return p.Distro != nil && p.Distro.Type == d.Type && p.Distro.Version == d.Version && p.Distro.Codename == d.Codename
 		}
 		eol := slices.ContainsFunc(eolPackages, imageRelease)
 		if !eol && d.MinorVersion() != "" && !slices.ContainsFunc(packages, imageRelease) {
-			date, _, err := provider.GetOperatingSystemEOL(d)
-			if err != nil {
-				return scanner.EngineScan{}, fmt.Errorf("failed to read the end of life of %s: %w", d, err)
-			}
-			date = cmp.Or(date, d.SupportEnd)
 			eol = date != nil && date.Before(time.Now())
 		}
-		if eol {
+		if len(packages) > 0 && eol {
 			findings = append(findings, scanner.EndOfLifeFinding(pkgContext.family, pkgContext.release))
 		}
 	}
@@ -506,7 +510,11 @@ func (provider *skippedLookups) findMatches(ctx context.Context, packages []gryp
 	if err := fillFromNVD(ctx, provider.distribution.GetDB(), findings, byID, candidates); err != nil {
 		return scanner.EngineScan{}, err
 	}
-	return scanner.EngineScan{Findings: findings, Vulnerabilities: scanner.VulnerabilityList(byID, candidates)}, nil
+	return scanner.EngineScan{
+		DistributionEOL: distributionEOL,
+		Findings:        findings,
+		Vulnerabilities: scanner.VulnerabilityList(byID, candidates),
+	}, nil
 }
 
 // addMatchRecord considers the matched advisory's text and keeps its CVSS candidates.
