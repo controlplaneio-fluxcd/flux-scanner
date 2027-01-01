@@ -30,9 +30,10 @@ Without them you have the counts of the status and no findings.
 ## Read a report
 
 Start with the status of the VulnerabilityScan, then read only the files the
-question needs. `read_flux_artifact_files` takes several `paths` and a
-`grep` expression, so search the image files instead of reading them whole.
-Set `context` to 0, or each match brings the lines around it.
+question needs from the ExternalArtifact. `read_flux_artifact_files` takes
+several `paths` and a `grep` expression, so search the image files instead of
+reading them whole. With `grep`, set `context` to 0, or each match brings the
+lines around it.
 
 An answer holds about 32 KiB. When it reports `truncated` or `omitted` it
 is not complete: narrow `paths` or the expression. Take totals from the
@@ -156,10 +157,11 @@ Two documents do this, and they are not interchangeable.
   live with it until a date. It always expires.
 
 Both are claims a person signs. Write one only for a reason the user gave or
-that you checked, put that reason in the document, and say which part you
-did not verify. The `author` is whoever owns the decision, and it is shown
-in the report. Use the name the user gave, or the author of the existing
-documents, and say it has to be confirmed. With neither, write
+that you checked. The document has that reason in one sentence and nothing
+about how you checked it: the evidence and what you did not verify go in the
+pull request, in brief. The `author` is whoever owns the decision, and it is
+shown in the report. Use the name the user gave, or the author of the
+existing documents, and say it has to be confirmed. With neither, write
 `OWNER-TO-CONFIRM` and say the document cannot be merged like that. Do not
 take a name or an email from your session or from Git.
 
