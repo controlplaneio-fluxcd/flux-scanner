@@ -1,0 +1,8 @@
+resolved,reason,severity,id,aliases,package,type,first_seen,repository
+2027-01-14,data,high,CVE-3,,stdlib,golang,2026-12-30,reg.io/a
+2027-01-14,data,high,GO-2,CVE-1,stdlib,deb,2026-12-30,reg.io/a
+2027-01-14,data,high,GO-2,CVE-1,stdlib,golang,2026-12-30,reg.io/a
+2027-01-14,data,high,GO-2,CVE-2 extra,stdlib,golang,2026-12-30,reg.io/a
+2027-01-14,data,high,GO-2,CVE-1,"stdlib, ""beta""",golang,2026-12-30,reg.io/a
+2027-01-14,data,high,GO-2,CVE-1,stdlib,golang,2026-12-29,reg.io/b
+2027-01-13,image,high,GO-2,CVE-1,stdlib,golang,2026-12-30,reg.io/a
