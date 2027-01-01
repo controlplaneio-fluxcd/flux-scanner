@@ -312,15 +312,18 @@ func TestScan_EndOfLife(t *testing.T) {
 		others int
 		// unsupported is the name of a distribution without advisories.
 		unsupported string
+		date        string
 	}{
 		{
 			name:   "a release that gets security updates",
+			date:   "2026-04-01",
 			now:    beforeEndOfLife,
 			image:  func(t *testing.T) string { return alpineImage(t, "v3.20") },
 			others: 1,
 		},
 		{
 			name:   "a release past its end of life",
+			date:   "2026-04-01",
 			now:    afterEndOfLife,
 			image:  func(t *testing.T) string { return alpineImage(t, "v3.20") },
 			want:   true,
@@ -331,6 +334,7 @@ func TestScan_EndOfLife(t *testing.T) {
 			// package repositories, which the test database has no
 			// advisories for.
 			name:        "a release past its end of life with the package repositories of edge",
+			date:        "2026-04-01",
 			now:         afterEndOfLife,
 			image:       func(t *testing.T) string { return alpineImage(t, "edge") },
 			want:        true,
@@ -361,6 +365,7 @@ func TestScan_EndOfLife(t *testing.T) {
 
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(scanned.UnsupportedOS).To(Equal(tt.unsupported))
+			g.Expect(scanned.DistributionEOL).To(Equal(tt.date))
 			if !tt.want {
 				g.Expect(scanned.Findings).To(HaveLen(tt.others))
 				g.Expect(scanned.Findings).ToNot(ContainElement(HaveField("ID", scanner.EndOfLifeID)))
@@ -469,6 +474,7 @@ func TestScan_UnsupportedOS(t *testing.T) {
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(scanned.UnsupportedOS).To(Equal(tt.want))
 			g.Expect(scanned.Distribution).To(Equal(tt.distribution))
+			g.Expect(scanned.DistributionEOL).To(BeEmpty())
 			g.Expect(scanned.Findings).To(HaveLen(tt.findings))
 			// No finding is of a package of the distribution.
 			if tt.want != "" && tt.findings > 0 {

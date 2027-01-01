@@ -124,6 +124,9 @@ type ScanResult struct {
 	// Distribution is the OS package namespace (or engine family) and release.
 	Distribution string `json:"distribution,omitempty"`
 
+	// DistributionEOL is the UTC day the release reaches end of life (YYYY-MM-DD), when known.
+	DistributionEOL string `json:"distributionEOL,omitempty"`
+
 	// UnsupportedOS names the distribution of the image, as its family
 	// and its release, when the image has packages of a distribution
 	// that the engine has no advisories for. Those packages can still

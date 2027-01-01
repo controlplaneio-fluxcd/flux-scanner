@@ -215,12 +215,15 @@ func TestScan_EndOfLife(t *testing.T) {
 		date       *time.Time
 		supportEnd string
 		family     string
+		wantDate   string
 		eol        bool
 	}{
-		{"past", new(time.Date(1990, 1, 1, 0, 0, 0, 0, time.UTC)), "", "debian", true},
-		{"future overrides os-release", new(time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC)), "1990-01-01", "debian", false},
-		{"os-release only", nil, "1990-01-01", "debian", true},
-		{"derivative with SUPPORT_END", nil, "1990-01-01", "derived", true},
+		{"past", new(time.Date(1990, 1, 1, 0, 0, 0, 0, time.UTC)), "", "debian", "1990-01-01", true},
+		{"database date in UTC+2", new(time.Date(1990, 1, 1, 1, 0, 0, 0, time.FixedZone("UTC+2", 2*60*60))), "", "debian", "1989-12-31", true},
+		{"future overrides os-release", new(time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC)), "1990-01-01", "debian", "2200-01-01", false},
+		{"os-release only", nil, "1990-01-01", "debian", "1990-01-01", true},
+		{"derivative with SUPPORT_END", nil, "1990-01-01", "derived", "1990-01-01", true},
+		{"no date", nil, "", "debian", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
@@ -244,6 +247,7 @@ func TestScan_EndOfLife(t *testing.T) {
 				})
 			}
 			g.Expect(rounded(got.Findings)).To(Equal(want))
+			g.Expect(got.DistributionEOL).To(Equal(tt.wantDate))
 			g.Expect(got.UnsupportedOS).To(BeEmpty())
 		})
 	}
@@ -268,21 +272,21 @@ func TestScan_EndOfLifeMajorRelease(t *testing.T) {
 	t.Cleanup(func() { _ = engine.Database().Close(dir) })
 
 	for _, tt := range []struct {
-		name, family, version, codename, supportEnd string
-		eol                                         bool
+		name, family, version, codename, supportEnd, wantDate string
+		eol                                                   bool
 	}{
-		{"expired major", "debian", "10.13", "", "", true},
-		{"expired major with matching codename", "debian", "10.13", "buster", "", true},
-		{"major with different codename", "debian", "10.13", "echo", "", false},
-		{"derivative with own codename", "parrot", "7.0", "echo", "", false},
-		{"derivative without codename", "parrot", "7.0", "", "", false},
-		{"derivative with future SUPPORT_END", "parrot", "7.0", "echo", "2200-01-01", false},
-		{"supported major", "debian", "11.1", "", "", false},
-		{"minor date wins", "debian", "10.12", "", "1990-01-01", false},
-		{"minor record without a date", "debian", "10.11", "", "", false},
-		{"unknown minor", "alpine", "3.24", "", "", false},
-		{"no database alias", "raspbian", "10.13", "", "", false},
-		{"already expired by SUPPORT_END", "debian", "11.1", "", "1990-01-01", true},
+		{"expired major", "debian", "10.13", "", "", "2024-06-30", true},
+		{"expired major with matching codename", "debian", "10.13", "buster", "", "2024-06-30", true},
+		{"major with different codename", "debian", "10.13", "echo", "", "", false},
+		{"derivative with own codename", "parrot", "7.0", "echo", "", "", false},
+		{"derivative without codename", "parrot", "7.0", "", "", "", false},
+		{"derivative with future SUPPORT_END", "parrot", "7.0", "echo", "2200-01-01", "2200-01-01", false},
+		{"supported major", "debian", "11.1", "", "", "2200-01-01", false},
+		{"minor date wins", "debian", "10.12", "", "1990-01-01", "2200-01-01", false},
+		{"minor record without a date", "debian", "10.11", "", "", "", false},
+		{"unknown minor", "alpine", "3.24", "", "", "", false},
+		{"no database alias", "raspbian", "10.13", "", "", "", false},
+		{"already expired by SUPPORT_END", "debian", "11.1", "", "1990-01-01", "1990-01-01", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
@@ -295,13 +299,14 @@ func TestScan_EndOfLifeMajorRelease(t *testing.T) {
 			s.Artifacts.Packages = syftpkg.NewCollection(s.Artifacts.Packages.Sorted(syftpkg.GoModulePkg)...)
 			path := filepath.Join(t.TempDir(), "sbom.json")
 			g.Expect(writeSBOM(path, &s)).To(Succeed())
-			findings, err := engine.scan(ctx, path, dir)
+			result, err := engine.Scan(ctx, path, dir)
 			g.Expect(err).NotTo(HaveOccurred())
 			want := []scanner.Finding{testFindings()[4]} // The Go module.
 			if tt.eol {
 				want = slices.Insert(want, 0, scanner.EndOfLifeFinding(tt.family, tt.version))
 			}
-			g.Expect(rounded(findings)).To(Equal(want))
+			g.Expect(rounded(result.Findings)).To(Equal(want))
+			g.Expect(result.DistributionEOL).To(Equal(tt.wantDate))
 		})
 	}
 	for _, version := range []string{"10", "10.13"} {
@@ -312,9 +317,10 @@ func TestScan_EndOfLifeMajorRelease(t *testing.T) {
 			s.Artifacts.Packages = syftpkg.NewCollection()
 			path := filepath.Join(t.TempDir(), "sbom.json")
 			g.Expect(writeSBOM(path, &s)).To(Succeed())
-			findings, err := engine.scan(ctx, path, dir)
+			result, err := engine.Scan(ctx, path, dir)
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(findings).To(BeEmpty())
+			g.Expect(result.Findings).To(BeEmpty())
+			g.Expect(result.DistributionEOL).To(Equal("2024-06-30"))
 		})
 	}
 }

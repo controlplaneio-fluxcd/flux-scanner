@@ -14,8 +14,8 @@ const (
 	// the mounted image filesystem.
 	sbomRevision = 2
 
-	// scanRevision is our revision of Grype scans. Revision 5 reports the image distribution.
-	scanRevision = 5
+	// scanRevision is our revision of Grype scans. Revision 6 reports the distribution's end-of-life day.
+	scanRevision = 6
 
 	// grypeModule is the path of the Go module of Grype.
 	grypeModule = "github.com/anchore/grype"

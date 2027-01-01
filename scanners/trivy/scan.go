@@ -174,10 +174,8 @@ func (a repositoryApplier) ApplyLayers(ctx context.Context, artifactID string, b
 	return detail, err
 }
 
-// osPackageScanner is Trivy's scanner of the packages of a distribution,
-// which also remembers when the packages of the image have no advisories
-// to be matched with. Trivy reports nothing for those packages then, as
-// it does for an image without a vulnerability.
+// osPackageScanner records the distribution's end-of-life day and whether
+// its packages have advisories while Trivy scans them.
 type osPackageScanner struct {
 	ospkg.Scanner
 
@@ -188,11 +186,14 @@ type osPackageScanner struct {
 	// unsupported is the name of the distribution without advisories,
 	// when the image has packages of it.
 	unsupported string
+
+	// eol is the end-of-life day of the image's distribution, when known.
+	eol string
 }
 
-// Scan scans the OS packages, leaves out kernel-header findings and
-// remembers distributions whose packages have no advisories. An image
-// with no OS packages is never marked unsupported.
+// Scan scans the OS packages, leaves out kernel-header findings and records
+// the distribution's end-of-life day. It marks a distribution unsupported
+// only when the image has packages without advisories.
 func (s *osPackageScanner) Scan(ctx context.Context, target types.ScanTarget, options types.ScanOptions) (types.Result, bool, error) {
 	found, endOfLife, err := s.Scanner.Scan(ctx, target, options)
 	switch {
@@ -211,6 +212,9 @@ func (s *osPackageScanner) Scan(ctx context.Context, target types.ScanTarget, op
 		// Trivy's next step looks up advisory details and can log a
 		// warning for each vulnerability whose details are missing.
 		dropKernelHeaderFindings(&found)
+	}
+	if err == nil {
+		s.eol, err = distributionEOL(ctx, target.OS, endOfLife)
 	}
 	return found, endOfLife, err
 }
@@ -311,6 +315,7 @@ func scanSBOM(ctx context.Context, sbomPath, databaseDir string) (scanner.Engine
 	distribution := report.Metadata.OS
 	if distribution != nil && distribution.Family != unknownFamily {
 		scanned.Distribution = scanner.ImageDistribution(string(distribution.Family), distribution.Name, system.namespace)
+		scanned.DistributionEOL = packages.eol
 	}
 	// The fact that the trivy program warns about, and exits on with
 	// --exit-on-eol.

@@ -720,24 +720,27 @@ func TestServer_ScanNamesTheImage(t *testing.T) {
 	g.Expect(<-keys).To(Equal(keyA))
 }
 
-// Distribution and unsupportedOS are stored and served independently of findings.
+// Distribution, its end-of-life date and unsupportedOS are stored and served independently of findings.
 func TestServer_DistributionAndUnsupportedOS(t *testing.T) {
 	g := NewWithT(t)
 	s := fake.Start(t)
-	s.Engine.SetDistribution("")
+	s.Engine.SetDistribution("", "")
 	key := s.Upload(imageA, linuxArm64)
 	result, err := s.Client.Findings(ctx, key)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.UnsupportedOS).To(BeEmpty())
 	g.Expect(result.Distribution).To(BeEmpty())
+	g.Expect(result.DistributionEOL).To(BeEmpty())
 	file := readFindingsFile(t, s, hexA)
 	g.Expect(file).ToNot(ContainSubstring(`"unsupportedOS"`))
 	g.Expect(file).ToNot(ContainSubstring(`"distribution"`))
+	g.Expect(file).ToNot(ContainSubstring(`"distributionEOL"`))
 	want := *result
 	want.Distribution = "rocky 9.4"
+	want.DistributionEOL = "2032-05-31"
 	want.UnsupportedOS = "rockylinux 9.4"
 
-	s.Engine.SetDistribution(want.Distribution)
+	s.Engine.SetDistribution(want.Distribution, want.DistributionEOL)
 	s.Engine.SetUnsupportedOS(want.UnsupportedOS)
 	sbom, err := fake.CompressedSBOM(imageA, linuxArm64)
 	g.Expect(err).ToNot(HaveOccurred())
@@ -749,11 +752,12 @@ func TestServer_DistributionAndUnsupportedOS(t *testing.T) {
 	g.Expect(*result).To(Equal(want))
 	file = readFindingsFile(t, s, hexA)
 	g.Expect(file).To(ContainSubstring(`"distribution":"rocky 9.4"`))
+	g.Expect(file).To(ContainSubstring(`"distributionEOL":"2032-05-31"`))
 	g.Expect(file).To(ContainSubstring(`"unsupportedOS":"rockylinux 9.4"`))
 
 	// The file is what a scanner serves after a restart, with no scan.
 	s.Engine.SetUnsupportedOS("")
-	s.Engine.SetDistribution("")
+	s.Engine.SetDistribution("", "")
 	s.Restart()
 	result, err = s.Client.Findings(ctx, key)
 	g.Expect(err).ToNot(HaveOccurred())

@@ -115,6 +115,7 @@
 //	     Grype can still find NVD records for apk packages by CPE.
 //	     The field is left out otherwise.
 //	     When known, distribution gives the OS package namespace (or engine family) and release.
+//	     distributionEOL gives the release's end-of-life day in UTC (YYYY-MM-DD), when known.
 //	     An image whose distribution is past its end of life has one
 //	     finding with the ID END-OF-LIFE (scanner.EndOfLifeID), next to
 //	     the findings of its packages.

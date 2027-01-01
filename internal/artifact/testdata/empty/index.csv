@@ -1,1 +1,1 @@
-file,image,platform,distribution,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,accepted,unsupported_os,error
+file,image,platform,distribution,distribution_eol,workloads,critical,high,medium,low,unknown,fixed,kev,total,suppressed,accepted,unsupported_os,error
