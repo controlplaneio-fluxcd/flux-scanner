@@ -506,6 +506,41 @@ func TestWrite_EndOfLifeOnly(t *testing.T) {
 	g.Expect(tree).NotTo(HaveKey(VulnerabilitiesFile))
 }
 
+func TestWrite_Resolved(t *testing.T) {
+	g := NewWithT(t)
+	base := Resolved{
+		Resolved: time.Date(2027, 1, 13, 23, 30, 0, 0, time.FixedZone("UTC-2", -2*3600)),
+		Reason:   "data", Severity: "high", ID: "GO-2", Alias: "CVE-1", Package: "stdlib", Type: "golang", Repository: "reg.io/a",
+		FirstSeen: time.Date(2026, 12, 31, 1, 0, 0, 0, time.FixedZone("UTC+2", 2*3600)),
+	}
+	older, otherRepo, otherID, otherPackage, otherType, otherAlias, low := base, base, base, base, base, base, base
+	older.Resolved, older.Reason = base.Resolved.AddDate(0, 0, -1), "image"
+	otherRepo.Repository, otherRepo.Resolved = "reg.io/b", base.Resolved.Add(time.Hour)
+	otherRepo.FirstSeen = base.FirstSeen.AddDate(0, 0, -1)
+	otherID.ID, otherID.Alias = " CVE-3\t", ""
+	otherPackage.Package = "stdlib,\r\n\"beta\""
+	otherType.Type = "deb"
+	otherAlias.Alias = "CVE-2;extra"
+	low.Severity, low.ID = "Negligible", "GO-low"
+	scan := Scan{Scanner: "grype", Version: "1", Severities: []fluxcdv1.Severity{"high"},
+		Resolved: []Resolved{older, otherRepo, otherType, otherPackage, otherID, otherAlias, base, low}}
+	golden, err := os.ReadFile(filepath.Join("testdata", "resolved", ResolvedFile))
+	g.Expect(err).NotTo(HaveOccurred())
+	for range 2 {
+		dir := t.TempDir()
+		result, err := Write(dir, scan, firstSeen)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result.Findings.High).To(Equal(&fluxcdv1.SeverityFindings{}))
+		g.Expect(os.ReadFile(filepath.Join(dir, ResolvedFile))).To(Equal(golden))
+		slices.Reverse(scan.Resolved)
+	}
+	scan.Severities = []fluxcdv1.Severity{"critical"}
+	dir := t.TempDir()
+	_, err = Write(dir, scan, firstSeen)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(readTree(t, dir)).NotTo(HaveKey(ResolvedFile))
+}
+
 func TestWrite_LatestFirstSeen(t *testing.T) {
 	g := NewWithT(t)
 	start := firstSeenTime.Time

@@ -1,6 +1,6 @@
 ---
 name: flux-scanner
-description: Answer questions about the vulnerabilities of the container images running in a Kubernetes cluster from the Flux Scanner reports, read through the Flux MCP Server, and write the OpenVEX statements and accepted risks that change what a report counts. Use for any security question about what is deployed, such as what is vulnerable in a cluster or a namespace, which workloads have a CVE, what to patch first, what is new since last week, or which images are end of life or were not scanned, and whenever a finding on a running image should be ignored, suppressed, accepted until a date or counted again, even when Flux Scanner is not named. Also use for the VulnerabilityScan and ScannerConfig kinds. Not for auditing the dependencies of a source repository (npm audit, govulncheck), explaining a CVE with no cluster in question, or debugging Flux itself.
+description: Answer questions about the vulnerabilities of the container images running in a Kubernetes cluster from the Flux Scanner reports, read through the Flux MCP Server, and write the OpenVEX statements and accepted risks that change what a report counts. Use for any security question about what is deployed, such as what is vulnerable in a cluster or a namespace, which workloads have a CVE, what to patch first, what is new or was fixed since last week, or which images are end of life or were not scanned, and whenever a finding on a running image should be ignored, suppressed, accepted until a date or counted again, even when Flux Scanner is not named. Also use for the VulnerabilityScan and ScannerConfig kinds. Not for auditing the dependencies of a source repository (npm audit, govulncheck), explaining a CVE with no cluster in question, or debugging Flux itself.
 license: AGPL-3.0
 compatibility: Requires flux-operator-mcp v0.66 or later, running in the cluster
 ---
@@ -48,12 +48,14 @@ status and `index.csv`, not from counting the lines of a search.
 | `vulnerabilities.csv` | One line per vulnerability ID: severity, CVSS score and vector, description, URL |
 | `suppressed.csv` | Findings a VEX statement suppressed |
 | `accepted.csv` | Findings an accepted risk covers |
+| `resolved.csv` | Findings that are no longer found: the day, and whether the image changed or only the scanner's data |
 
-`suppressed.csv` and `accepted.csv` exist only when something is in them.
-Each line has its decision: the status, justification and impact statement
-of the VEX statement, or the author, time, reason and end date of the
-accepted risk, and the path of the document. Open a document only for the
-author and the time of a VEX statement: the report has the rest.
+These last three files exist only when something is in them. Each line of
+`suppressed.csv` and `accepted.csv` has its decision: the status,
+justification and impact statement of the VEX statement, or the author,
+time, reason and end date of the accepted risk, and the path of the
+document. Open a document only for the author and the time of a VEX
+statement: the report has the rest.
 
 A finding line starts with `severity,state,id,aliases,package,version,fix`,
 so the common searches are prefixes over `images/**`: `^critical,fixed,`
@@ -92,8 +94,24 @@ this needs neither the ScannerConfig nor its documents.
 `.status.findings` says whether anything is. To list it, search `images/**`
 for the days at the end of the line: `,2026-12-(2[5-9]|3[01])$`. When
 almost every line has the same day, that is the day the history began, not
-the day the findings appeared. The report holds the present findings only:
-it cannot tell what was fixed or went away.
+the day the findings appeared.
+
+**What was fixed.** `resolved.csv` has the findings no longer found in any
+running image of their repository, newest first. Search `^2027-01-` for a
+month and `^[0-9-]+,image,` for those that went away when the images
+changed: an update, or an image that no longer runs. `data` means the same
+images run and the scanner's database or engine changed: do not report
+that as a fix. A line is about one package in one repository: the same CVE
+can be open elsewhere, and an `END-OF-LIFE` line only says the image left
+that release. `vulnerabilities.csv` does not describe an ID that is only
+here.
+
+To check that an update landed, search `images/**`, `suppressed.csv`,
+`accepted.csv` and `resolved.csv` for the ID and its CVE. It landed when
+the repository has an `image` line in `resolved.csv` and no line in the
+others. With no line anywhere, do not conclude: in `index.csv`, a
+repository that is missing does not run, and one with an `error` or
+`unsupported_os` is not fully scanned. Say which it is.
 
 ## What the values mean
 
@@ -170,13 +188,13 @@ Both are claims a person signs, and the pull request is where that person
 decides. Write one for a reason the user gave or that you found, never
 without a reason. To find the reason for `not_affected` yourself, take from
 the description (`vulnerabilities.csv`) the program, module or option that
-has the flaw, and look in the report and the workload's configuration for
-whether it is absent or never used. What you know of the software in
-general is not a check, and neither is finding no evidence. A statement
-that rests on either is still worth proposing: mark it as not verified in
-the pull request, and name the check that would settle it. Do not hold a
-document back for a check you cannot make, and do not call one checked
-that was not.
+has the flaw, and check whether it is absent or never used: in the files of
+the image when you can inspect them, and in the report and the workload's
+configuration. What you know of the software in general is not a check,
+and neither is finding no evidence. A statement that rests on either is
+still worth proposing: mark it as not verified in the pull request, and
+name the check that would settle it. Do not hold a document back for a
+check you cannot make, and do not call one checked that was not.
 
 The document has that reason in one sentence and nothing about how you
 checked it: the evidence and what you did not verify go in the pull request,

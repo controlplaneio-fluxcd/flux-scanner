@@ -3,7 +3,7 @@
 
 // Package artifact writes the files of the archive that a VulnerabilityScan
 // publishes as an ExternalArtifact: scan.csv, index.csv, one file per scanned
-// image, suppressed.csv, accepted.csv and vulnerabilities.csv. See docs/api/v1/artifact.md.
+// image, suppressed.csv, accepted.csv, resolved.csv and vulnerabilities.csv. See docs/api/v1/artifact.md.
 //
 // The package fills a directory and counts what it wrote. It does not make
 // the archive, name it or serve it.
@@ -38,6 +38,9 @@ const (
 	// AcceptedFile lists the findings covered by accepted risks.
 	AcceptedFile = "accepted.csv"
 
+	// ResolvedFile lists findings no longer found in their repository.
+	ResolvedFile = "resolved.csv"
+
 	// VulnerabilitiesFile describes the vulnerabilities in the finding files.
 	VulnerabilitiesFile = "vulnerabilities.csv"
 
@@ -67,6 +70,8 @@ var (
 	scanHeader = []string{"scanner", "version", "severities"}
 
 	vulnerabilityHeader = []string{"id", "aliases", "severity", "cvss", "cvss_vector", "title", "description", "url"}
+
+	resolvedHeader = []string{"resolved", "reason", "severity", "id", "aliases", "package", "type", "first_seen", "repository"}
 
 	indexHeader = []string{
 		"file", "image", "platform", "distribution", "distribution_eol", "workloads", "critical", "high", "medium", "low", "unknown",
@@ -110,6 +115,9 @@ type Scan struct {
 	// Images lists the images that the selected pods run, in any order.
 	// An image is listed once per platform.
 	Images []Image
+
+	// Resolved holds the findings still marked gone in the namespace's history.
+	Resolved []Resolved
 
 	// OnFailure, when set, receives the index in Images and the error cell
 	// of each failed row, in the order of index.csv.
@@ -197,6 +205,19 @@ type Accepted struct {
 	Reason    string
 }
 
+// Resolved is a finding last seen under ID, with Alias set when the history used another ID.
+type Resolved struct {
+	Resolved   time.Time
+	Reason     string
+	Severity   fluxcdv1.Severity
+	ID         string
+	Alias      string
+	Package    string
+	Type       string
+	Repository string
+	FirstSeen  time.Time
+}
+
 // Result holds the coverage and findings reported in the scan status.
 type Result struct {
 	// Coverage counts the lines of the index: the images with
@@ -282,6 +303,9 @@ func Write(dir string, scan Scan, firstSeen func(image, finding int) time.Time) 
 	}
 	if len(accepted) > 0 {
 		tables = append(tables, table{name: AcceptedFile, header: acceptedHeader, rows: accepted})
+	}
+	if rows := opts.resolvedRows(scan.Resolved); len(rows) > 0 {
+		tables = append(tables, table{name: ResolvedFile, header: resolvedHeader, rows: rows})
 	}
 	if len(vulnerabilities.selected) > 0 {
 		tables = append(tables, table{name: VulnerabilitiesFile, header: vulnerabilityHeader, rows: vulnerabilities.cells()})
@@ -438,6 +462,32 @@ func selectSeverities(list []fluxcdv1.Severity) [5]bool {
 		selected[rank] = len(list) == 0 || slices.Contains(list, severity)
 	}
 	return selected
+}
+
+// SeverityRank orders a normalized severity from critical (zero) to unknown.
+func SeverityRank(severity fluxcdv1.Severity) int {
+	return slices.Index(severities, severity)
+}
+
+// resolvedRows returns distinct rows ordered by UTC day, repository, ID, package and type.
+func (o options) resolvedRows(findings []Resolved) [][]string {
+	var rows [][]string
+	for _, f := range findings {
+		severity := scanner.ParseSeverity(string(f.Severity))
+		if o.selected[SeverityRank(severity)] {
+			rows = append(rows, []string{
+				f.Resolved.UTC().Format(time.DateOnly), cleanCell(f.Reason), string(severity), cleanCell(f.ID),
+				listEntry(f.Alias), cleanCell(f.Package), cleanCell(f.Type), f.FirstSeen.UTC().Format(time.DateOnly), cleanCell(f.Repository),
+			})
+		}
+	}
+	slices.SortFunc(rows, func(a, b []string) int {
+		const day, id, pkg, typ, repo = 0, 3, 5, 6, 8
+		// Different history keys can have the same displayed ID or differ only in the omitted release.
+		return cmp.Or(strings.Compare(b[day], a[day]), strings.Compare(a[repo], b[repo]), strings.Compare(a[id], b[id]),
+			strings.Compare(a[pkg], b[pkg]), strings.Compare(a[typ], b[typ]), slices.Compare(a, b))
+	})
+	return slices.CompactFunc(rows, slices.Equal[[]string])
 }
 
 // scanRow returns the one line of scan.csv.

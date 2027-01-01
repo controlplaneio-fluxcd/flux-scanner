@@ -27,7 +27,7 @@ triage the CVEs and patch the affected workloads.
   OpenVEX statements and accepted risks in Git.
 - Low overhead: images are scanned on the nodes that already run them.
 - Detection of end-of-life base images, and tracking of when each
-  vulnerability was first seen in a namespace.
+  vulnerability was first seen in a namespace and when it was resolved.
 - Prometheus metrics for alerting on findings.
 
 ## Use AI agents to triage and fix vulnerabilities
