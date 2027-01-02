@@ -214,11 +214,11 @@ kubectl -n flux-system describe scannerconfig flux-scanner
   the `AcceptedRisksSkipped` warning event for the file and field to correct.
   Invalid JSON skips a document; a bad entry or product can be skipped while
   the rest applies. If the path has no `.json` files, nothing is accepted.
-- **`False` (`ArtifactFailed`):** read the condition message. If every
-  document is skipped or a source limit is exceeded, the revision is rejected.
-  The last applied revision of the same source and path stays in force, but
-  its entries still expire. The controller log names the file and the field
-  of each skip:
+- **`False` (`ArtifactFailed`):** read the condition message. Either the source
+  is missing or cannot be fetched, or the revision is rejected because every
+  document is skipped or a source limit is exceeded. The last applied
+  revision of the same source and path stays in force, but its entries still
+  expire. The controller log names the file and the field of each skip:
 
   ```sh
   kubectl -n flux-system logs deploy/flux-scanner -c manager | grep "Skipped accepted-risk content"

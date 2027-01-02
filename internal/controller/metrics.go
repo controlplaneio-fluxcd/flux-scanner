@@ -22,7 +22,7 @@ var (
 		"Current status of the VulnerabilityScan.", infoLabels, nil)}
 	configInfo = infoGauge{desc: prometheus.NewDesc("flux_scannerconfig_info",
 		"Current status of the ScannerConfig.",
-		append(infoLabels, "engine", "database_ready", "database_fetch_failed", "disk_pressure", "vex_source_ready"), nil)}
+		append(infoLabels, "engine", "database_ready", "database_fetch_failed", "disk_pressure", "vex_source_ready", "accepted_risks_source_ready"), nil)}
 
 	scanImages         = scanGauge("images", "Images by scan state.", "state")
 	scanFindings       = scanGauge("findings", "Reported findings by severity.", "severity")
@@ -106,7 +106,8 @@ func recordConfigMetrics(obj *fluxcdv1.ScannerConfig) {
 		conditionLabel(obj, fluxcdv1.DatabaseReadyCondition, metav1.ConditionUnknown),
 		conditionLabel(obj, fluxcdv1.DatabaseFetchFailedCondition, metav1.ConditionFalse),
 		conditionLabel(obj, fluxcdv1.DiskPressureCondition, metav1.ConditionFalse),
-		conditionLabel(obj, fluxcdv1.VEXSourceReadyCondition, metav1.ConditionUnknown))
+		conditionLabel(obj, fluxcdv1.VEXSourceReadyCondition, metav1.ConditionUnknown),
+		conditionLabel(obj, fluxcdv1.AcceptedRisksSourceReadyCondition, metav1.ConditionUnknown))
 	configInfo.set(client.ObjectKeyFromObject(obj), labels)
 }
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/fluxcd/pkg/apis/meta"
 	"github.com/fluxcd/pkg/runtime/conditions"
+	"github.com/fluxcd/pkg/testserver"
 	. "github.com/onsi/gomega"
 	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -182,7 +183,8 @@ func TestMetricsScannerConfig(t *testing.T) {
 	info := gaugeSample{"flux_scannerconfig_info", prometheus.Labels{
 		"kind": "ScannerConfig", "name": s.obj.Name, "exported_namespace": s.Namespace, "uid": string(s.obj.UID),
 		"suspended": "False", "ready": "Unknown", "reason": "", "engine": "",
-		"database_ready": "Unknown", "database_fetch_failed": "False", "disk_pressure": "False", "vex_source_ready": "Unknown",
+		"database_ready": "Unknown", "database_fetch_failed": "False", "disk_pressure": "False",
+		"vex_source_ready": "Unknown", "accepted_risks_source_ready": "Unknown",
 	}, 1}
 	g.Expect(samples()).To(ConsistOf(info))
 
@@ -205,6 +207,7 @@ func TestMetricsScannerConfig(t *testing.T) {
 
 	s.refresh(ctx, g)
 	s.obj.Spec.VEX = &fluxcdv1.VEXConfig{SourceRef: &fluxcdv1.VEXSourceReference{Kind: "GitRepository", Name: "missing"}}
+	s.obj.Spec.AcceptedRisks = &fluxcdv1.AcceptedRisksConfig{SourceRef: &fluxcdv1.DocumentSourceReference{Kind: "GitRepository", Name: "risks"}}
 	g.Expect(testClient.Update(ctx, s.obj)).To(Succeed())
 	configInfo.series.Delete(client.ObjectKeyFromObject(s.obj))
 	g.Expect(samples()).To(BeEmpty())
@@ -216,7 +219,13 @@ func TestMetricsScannerConfig(t *testing.T) {
 	s.Client = testClient
 	_, err = s.reconcile(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
-	info.labels["vex_source_ready"] = "False"
+	info.labels["vex_source_ready"], info.labels["accepted_risks_source_ready"] = "False", "False"
+	g.Expect(samples()).To(ConsistOf(info))
+
+	s.publishRisks(t, "r1", testserver.File{Name: "risks.json", Body: riskDoc})
+	_, err = s.reconcile(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	info.labels["accepted_risks_source_ready"] = "True"
 	g.Expect(samples()).To(ConsistOf(info))
 
 	g.Expect(testClient.Delete(ctx, s.obj)).To(Succeed())
