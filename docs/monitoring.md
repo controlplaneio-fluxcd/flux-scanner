@@ -143,7 +143,8 @@ Metrics:
 
 ```text
 flux_scannerconfig_info{uid, kind, name, exported_namespace, ready, reason, suspended,
-  engine, database_ready, database_fetch_failed, disk_pressure, vex_source_ready}
+  engine, database_ready, database_fetch_failed, disk_pressure, vex_source_ready,
+  accepted_risks_source_ready}
 ```
 
 Labels:
@@ -167,6 +168,8 @@ Labels:
   SBOMs, otherwise `False`.
 - `vex_source_ready`: The status of the `VEXSourceReady` condition. `Unknown`
   when no VEX source is set.
+- `accepted_risks_source_ready`: The status of the `AcceptedRisksSourceReady`
+  condition. `Unknown` when no accepted-risk source is set.
 
 ### Scanner Metrics
 
@@ -307,6 +310,13 @@ spec:
             severity: warning
           annotations:
             summary: The VEX source of the ScannerConfig is failing.
+        - alert: FluxScannerAcceptedRisksSourceFailed
+          expr: max(flux_scannerconfig_info{accepted_risks_source_ready="False"}) == 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: The accepted-risk source of the ScannerConfig is failing.
         - alert: FluxScannerVolumeNearlyFull
           expr: |
             flux_scanner_volume_available_bytes
