@@ -17,7 +17,7 @@ the severity counts and the image's CSV file, counts it under
 reason and the path of the document that suppressed it.
 
 If the workload is affected and the team will defer the fix, record an
-[accepted risk](accepted-risks.md) with a reason and an expiry.
+[accepted risk](accepted-risks.md) with a reason and an expiry date.
 
 ## How the workflow fits together
 
@@ -63,42 +63,29 @@ OpenVEX document under `path` applies nothing.
 
 `ScannerConfig/flux-scanner` points Flux Scanner at a Flux source in its own
 namespace (`flux-system`) through `.spec.vex.sourceRef`. The source can be a
-`GitRepository`, `OCIRepository`, `Bucket`, or `ExternalArtifact`. Flux
-Scanner's default Role in `flux-system` already allows reading all four kinds.
+`GitRepository`, `OCIRepository`, `Bucket`, or `ExternalArtifact`.
 
 ### From the cluster's GitRepository
 
 If your documents live under `security/vex/` in the `flux-system` repository,
-add a patch to the `flux-scanner` Flux Kustomization from the
+set the source in the `flux-scanner` HelmRelease from the
 [install guide](install.md#install):
 
 ```yaml
 spec:
-  patches:
-    - target:
-        kind: ScannerConfig
-        name: flux-scanner
-      patch: |
-        apiVersion: fluxcd.controlplane.io/v1
-        kind: ScannerConfig
-        metadata:
-          name: flux-scanner
-        spec:
-          vex:
-            sourceRef:
-              kind: GitRepository
-              name: flux-system
-              path: security/vex
+  values:
+    config:
+      vex:
+        sourceRef:
+          kind: GitRepository
+          name: flux-system
+          path: security/vex
 ```
-
-If you installed Flux Scanner without Flux reconciling it, edit
-`ScannerConfig/flux-scanner` in your `install.yaml` and apply the file again.
 
 ### From a dedicated GitRepository
 
 A separate repository can have its own branch protection, CODEOWNERS and commit
-signature verification. Create a `GitRepository` in `flux-system` and reference
-it from `ScannerConfig`:
+signature verification. Create a `GitRepository` in `flux-system`:
 
 ```yaml
 apiVersion: source.toolkit.fluxcd.io/v1
@@ -121,25 +108,17 @@ spec:
 commit signature against the PGP (`.asc`) or SSH (`.sshpub`) public keys in the
 referenced Secret. For a private repository, also set `spec.secretRef`.
 
-Then patch `ScannerConfig/flux-scanner` to read from `vex-policies`:
+Then set it as the source in the `flux-scanner` HelmRelease:
 
 ```yaml
 spec:
-  patches:
-    - target:
-        kind: ScannerConfig
-        name: flux-scanner
-      patch: |
-        apiVersion: fluxcd.controlplane.io/v1
-        kind: ScannerConfig
-        metadata:
-          name: flux-scanner
-        spec:
-          vex:
-            sourceRef:
-              kind: GitRepository
-              name: vex-policies
-              path: vex
+  values:
+    config:
+      vex:
+        sourceRef:
+          kind: GitRepository
+          name: vex-policies
+          path: vex
 ```
 
 Omit `path` if you want Flux Scanner to search the whole repository.

@@ -54,25 +54,17 @@ and the [ScannerConfig events](api/v1/scannerconfig.md#scannerconfig-events).
 The controller exports metrics in the Prometheus format on port `8080` of its
 pod, at `/metrics`.
 
-On clusters where the Prometheus Operator is installed, the metrics can be
-scraped by creating a `PodMonitor` as follows:
+On clusters where the Prometheus Operator is installed, set these values in the
+`flux-scanner` HelmRelease to create a `PodMonitor`, with the labels your
+Prometheus selects:
 
 ```yaml
-apiVersion: monitoring.coreos.com/v1
-kind: PodMonitor
-metadata:
-  name: flux-scanner
-  namespace: flux-system
-  labels:
-    release: kube-prometheus-stack
 spec:
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: flux-scanner
-  podMetricsEndpoints:
-    - port: http-metrics
-      path: /metrics
-      interval: 30s
+  values:
+    podMonitor:
+      create: true
+      labels:
+        release: kube-prometheus-stack
 ```
 
 On clusters with Prometheus auto-discovery enabled, the metrics are scraped
@@ -136,7 +128,7 @@ until the first round of a scan has completed.
 ### ScannerConfig Metrics
 
 The controller exports the state of the
-[ScannerConfig](api/v1/scannerconfig.md), with its conditions as labels. The
+[ScannerConfig](api/v1/scannerconfig.md), with most of its conditions as labels. The
 metric has no series when there is no ScannerConfig.
 
 Metrics:

@@ -13,32 +13,24 @@ Keep accepted-risk documents in a directory of their own, such as
 subdirectories. Require pull-request review on that path: an entry applies to
 matching findings in every namespace.
 
-If the directory is in the cluster's `flux-system` GitRepository, add this
-patch to the Flux Kustomization that [installs the scanner](install.md#install):
+If the directory is in the cluster's `flux-system` GitRepository, set it in the
+`flux-scanner` HelmRelease that [installs the scanner](install.md#install):
 
 ```yaml
 spec:
-  patches:
-    - target:
-        kind: ScannerConfig
-        name: flux-scanner
-      patch: |
-        apiVersion: fluxcd.controlplane.io/v1
-        kind: ScannerConfig
-        metadata:
-          name: flux-scanner
-        spec:
-          acceptedRisks:
-            sourceRef:
-              kind: GitRepository
-              name: flux-system
-              path: security/accepted-risks
+  values:
+    config:
+      acceptedRisks:
+        sourceRef:
+          kind: GitRepository
+          name: flux-system
+          path: security/accepted-risks
 ```
 
 Use a `GitRepository`, `OCIRepository`, `Bucket` or `ExternalArtifact` in the
 ScannerConfig's namespace. To give the security team its own repository, follow
 the [dedicated GitRepository example](vex.md#from-a-dedicated-gitrepository)
-and reference it under `.spec.acceptedRisks.sourceRef`.
+and set it under `config.acceptedRisks.sourceRef` in the values.
 
 ## Write a document
 
@@ -58,7 +50,7 @@ phpMyAdmin while it prepares to move off Debian 11:
     {
       "vulnerability": { "name": "CVE-2026-148636" },
       "products": [{
-        "@id": "pkg:oci/valkey?repository_url=public.ecr.aws/valkey/valkey",
+        "@id": "pkg:oci/valkey?repository_url=docker.io/valkey/valkey",
         "subcomponents": [{ "@id": "pkg:deb/debian/perl-base" }]
       }],
       "reason": "Debian 13 has no fixed perl-base yet.",
@@ -139,7 +131,7 @@ To have an agent propose the change, give it access to the
 
 ```text
 Read the VulnerabilityScan in apps and its flux-scanner-result artifact.
-Check CVE-2026-148636 in perl-base in public.ecr.aws/valkey/valkey.
+Check CVE-2026-148636 in perl-base in docker.io/valkey/valkey.
 If Debian 13 still has no fixed perl-base, propose accepting just that
 package in that image until 2027-02-01T00:00:00Z. Add the entry to
 security/accepted-risks/apps.json and open a pull request with the evidence.
@@ -163,7 +155,7 @@ stays in `suppressed.csv`. If nothing is accepted, there is no `accepted.csv`.
 
 ```csv
 expires,severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,file,document,author,timestamp,reason,published_date,first_seen
-2027-02-01T00:00:00Z,high,not-fixed,CVE-2026-148636,,perl-base,5.40.1-6+deb13u1,,deb,1.1,,0.83,/var/lib/dpkg/status,Deployment/cache,images/public.ecr.aws/valkey/valkey/1789cb9924bd-linux-arm64.csv,security/accepted-risks/apps.json,platform-team@example.org,2026-12-31T10:00:00Z,Debian 13 has no fixed perl-base yet.,2026-12-09,2026-12-26
+2027-02-01T00:00:00Z,high,not-fixed,CVE-2026-148636,,perl-base,5.40.1-6+deb13u1,,deb,1.1,,0.83,/var/lib/dpkg/status,Deployment/cache,images/docker.io/valkey/valkey/1789cb9924bd-linux-arm64.csv,security/accepted-risks/apps.json,platform-team@example.org,2026-12-31T10:00:00Z,Debian 13 has no fixed perl-base yet.,2026-12-09,2026-12-26
 ```
 
 To find the decision after [unpacking the result](install.md#with-kubectl):
