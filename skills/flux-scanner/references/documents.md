@@ -40,15 +40,19 @@ every namespace of the cluster. To write one:
 
 When the ScannerConfig names no source for the kind you need, the document
 has no effect until one is connected. Draft that change too, and say it is
-needed. `path` goes inside `sourceRef`:
+needed. The Helm chart owns the ScannerConfig and overwrites other changes to
+it: its spec is the `config` value of the `flux-scanner` HelmRelease, so the
+change goes there. `path` goes inside `sourceRef`:
 
 ```yaml
 spec:
-  acceptedRisks: # or vex
-    sourceRef:
-      kind: GitRepository # or OCIRepository, Bucket, ExternalArtifact
-      name: flux-system # in the ScannerConfig's namespace
-      path: security/accepted-risks
+  values:
+    config:
+      acceptedRisks: # or vex
+        sourceRef:
+          kind: GitRepository # or OCIRepository, Bucket, ExternalArtifact
+          name: flux-system # in the ScannerConfig's namespace
+          path: security/accepted-risks
 ```
 
 Use a source that `get_kubernetes_resources` shows in that namespace. When
@@ -194,8 +198,8 @@ errors.
 - An entry applies from its timestamp, so one dated in the future accepts
   nothing until then. When you do not know the current time, do not guess
   it: use the start of the day of the report
-  (`.status.artifact.lastUpdateTime` of the VulnerabilityScan), in UTC
-  (`T00:00:00Z`). Your own date can be a day ahead of UTC.
+  (`.status.artifact.lastUpdateTime` of the `flux-scanner-result`
+  ExternalArtifact), in UTC (`T00:00:00Z`). Your own date can be a day ahead of UTC.
 - `reason` goes into the report: not blank, at most 1,024 characters.
 - `expires` is an RFC 3339 instant with a time and a zone, after the
   entry's timestamp (the document's when the entry has none) and at most

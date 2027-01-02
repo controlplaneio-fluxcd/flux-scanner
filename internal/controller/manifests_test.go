@@ -33,8 +33,10 @@ import (
 	fluxcdv1 "github.com/controlplaneio-fluxcd/flux-scanner/api/v1"
 )
 
-// installNamespace is the namespace of the manifests under config.
+// installNamespace is the namespace in the generated manager Role.
 const installNamespace = "flux-system"
+
+const chartDir = "../../charts/flux-scanner"
 
 // readManifests reads the objects of a YAML stream.
 func readManifests(g *WithT, data []byte) []*unstructured.Unstructured {
@@ -53,43 +55,46 @@ func readManifests(g *WithT, data []byte) []*unstructured.Unstructured {
 	}
 }
 
-// trackManifestInputs reads the files used by make or kustomize because the
+// trackManifestInputs reads the files used by Helm because the
 // Go test cache does not track files opened by child processes.
-func trackManifestInputs(g *WithT, paths ...string) {
-	for _, path := range paths {
-		err := filepath.WalkDir(filepath.Join("..", "..", path), func(path string, entry os.DirEntry, err error) error {
-			if err != nil || entry.IsDir() {
-				return err
-			}
-			_, err = os.ReadFile(path)
+func trackManifestInputs(g *WithT) {
+	err := filepath.WalkDir(chartDir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
 			return err
-		})
-		g.Expect(err).ToNot(HaveOccurred())
-	}
+		}
+		_, err = os.ReadFile(path)
+		return err
+	})
+	g.Expect(err).ToNot(HaveOccurred())
 }
 
-// kustomizeBuild tracks the inputs under config and builds the given directory
-// with the kustomize that 'make test' gives in KUSTOMIZE. The test is skipped
-// without it.
-func kustomizeBuild(t *testing.T, g *WithT, dir string) []byte {
+// helmTemplate renders the chart with the Helm binary provided by 'make test'.
+func helmTemplate(t *testing.T, release, namespace string, args ...string) ([]byte, error) {
 	t.Helper()
-	kustomize := os.Getenv("KUSTOMIZE")
-	if kustomize == "" {
-		t.Skip("KUSTOMIZE is not set: run the test with 'make test'")
+	helm := os.Getenv("HELM")
+	if helm == "" {
+		t.Skip("HELM is not set: run the test with 'make test'")
 	}
-	trackManifestInputs(g, "config")
-	return buildKustomization(g, kustomize, filepath.Join("..", "..", "config", dir))
+	trackManifestInputs(NewWithT(t))
+	cmd := append([]string{"template", release, chartDir, "--namespace", namespace, "--include-crds", "--kube-version", "1.35.0"}, args...)
+	return exec.CommandContext(t.Context(), helm, cmd...).CombinedOutput()
 }
 
-// buildKustomization renders the resources in dir with the given kustomize binary.
-func buildKustomization(g *WithT, kustomize, dir string) []byte {
-	cmd := exec.Command(kustomize, "build", ".")
-	cmd.Dir = dir
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	g.Expect(err).ToNot(HaveOccurred(), stderr.String())
-	return out
+// chartManifests returns the rendered objects and checks their namespace.
+func chartManifests(t *testing.T, g *WithT, namespace, values string) []*unstructured.Unstructured {
+	t.Helper()
+	out, err := helmTemplate(t, "flux-scanner", namespace, "--set", values)
+	g.Expect(err).ToNot(HaveOccurred(), string(out))
+	objects := readManifests(g, out)
+	for _, obj := range objects {
+		switch obj.GetKind() {
+		case "CustomResourceDefinition", "ClusterRole", "ClusterRoleBinding":
+			g.Expect(obj.GetNamespace()).To(BeEmpty(), obj.GetName())
+		default:
+			g.Expect(obj.GetNamespace()).To(Equal(namespace), obj.GetKind()+"/"+obj.GetName())
+		}
+	}
+	return objects
 }
 
 // findManifest returns the object of a kind and a name of a build, as the
@@ -152,52 +157,51 @@ func TestManifests_Validation(t *testing.T) {
 	}
 }
 
-// Each overlay in config/install selects a scanner for the engine-neutral
-// base. A plain 'kustomize build' names the local :devel images, has what
-// the SBOM Jobs need, and agrees with the names that the controller uses.
-// The probes run the scanner image's entrypoint. The archive port has its
-// own ingress rule and the two containers mount separate directories of the claim.
-func TestManifests_Overlays(t *testing.T) {
-	tests := []struct {
-		engine      string
-		wantImage   string
-		wantStorage string
-	}{
-		{
-			engine:      "grype",
-			wantImage:   "flux-scanner-grype:devel",
-			wantStorage: "30Gi",
-		},
-		{
-			engine:      "trivy",
-			wantImage:   "flux-scanner-trivy:devel",
-			wantStorage: "30Gi",
-		},
+// Both engines get the images, permissions and pod configuration that the
+// controller and its SBOM Jobs need.
+func TestManifests_Chart(t *testing.T) {
+	g := NewWithT(t)
+	var chart struct {
+		AppVersion string `json:"appVersion"`
 	}
+	data, err := os.ReadFile(filepath.Join(chartDir, "Chart.yaml"))
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(yaml.Unmarshal(data, &chart)).To(Succeed())
+	g.Expect(chart.AppVersion).NotTo(BeEmpty())
 
+	data, err = os.ReadFile(filepath.Join("..", "..", "config", "rbac", "role.yaml"))
+	g.Expect(err).ToNot(HaveOccurred())
+	roles := readManifests(g, data)
+	paths, err := filepath.Glob("../../config/crd/bases/fluxcd.controlplane.io_*.yaml")
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(paths).To(HaveLen(2))
+	wantCRDs := make([]*unstructured.Unstructured, 0, len(paths))
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		g.Expect(err).ToNot(HaveOccurred())
+		wantCRDs = append(wantCRDs, readManifests(g, data)...)
+	}
 	strictClient := client.WithFieldValidation(testClient, metav1.FieldValidationStrict)
 
-	for _, tt := range tests {
-		t.Run(tt.engine, func(t *testing.T) {
+	for _, engine := range []string{"grype", "trivy"} {
+		t.Run(engine, func(t *testing.T) {
 			g := NewWithT(t)
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 
-			objects := readManifests(g, kustomizeBuild(t, g, filepath.Join("install", tt.engine)))
+			ns, err := testEnv.CreateNamespace(ctx, "scanner")
+			g.Expect(err).ToNot(HaveOccurred())
+			objects := chartManifests(t, g, ns.Name, "engine="+engine)
 
-			// The namespace is not created, and everything that has a
-			// namespace is in the one of Flux.
-			kinds := make(map[string]int)
+			var crds []*unstructured.Unstructured
 			for _, obj := range objects {
-				kinds[obj.GetKind()]++
-				if obj.GetNamespace() != "" {
-					g.Expect(obj.GetNamespace()).To(Equal(installNamespace), obj.GetKind()+"/"+obj.GetName())
+				g.Expect(obj.GetKind()).NotTo(Equal("Namespace"))
+				if obj.GetKind() == "CustomResourceDefinition" {
+					crds = append(crds, obj)
 				}
 			}
-			g.Expect(kinds).ToNot(HaveKey("Namespace"))
-			g.Expect(kinds).To(HaveKeyWithValue("CustomResourceDefinition", 2))
+			g.Expect(crds).To(ConsistOf(wantCRDs))
 			settings := findManifest[fluxcdv1.ScannerConfig](g, objects, fluxcdv1.ScannerConfigKind, fluxcdv1.ScannerConfigName)
-			g.Expect(settings.Namespace).To(Equal(installNamespace))
 			g.Expect(settings.Spec).To(Equal(fluxcdv1.ScannerConfigSpec{}))
 
 			// The scanner is the one of the engine, next to the controller.
@@ -207,16 +211,17 @@ func TestManifests_Overlays(t *testing.T) {
 			g.Expect(pod.Containers).To(HaveLen(2))
 			manager, scannerContainer := pod.Containers[0], pod.Containers[1]
 			g.Expect(manager.Name).To(Equal("manager"))
-			g.Expect(manager.Image).To(Equal("flux-scanner:devel"))
+			const repository = "ghcr.io/controlplaneio-fluxcd/flux-scanner"
+			g.Expect(manager.Image).To(Equal(repository + ":" + chart.AppVersion))
 			g.Expect(scannerContainer.Name).To(Equal(ScannerContainerName))
-			g.Expect(scannerContainer.Image).To(Equal(tt.wantImage))
+			g.Expect(scannerContainer.Image).To(Equal(repository + "-" + engine + ":" + chart.AppVersion))
 			g.Expect(scannerContainer.Args).To(Equal([]string{"serve"}))
 
 			// The probes of the scanner run the health command of its
 			// program, by the path that the program has in the image of
 			// every engine: the path and the command are what the
 			// manifest and the images agree on.
-			dockerfile, err := os.ReadFile(filepath.Join("..", "..", "scanners", tt.engine, "Dockerfile"))
+			dockerfile, err := os.ReadFile(filepath.Join("..", "..", "scanners", engine, "Dockerfile"))
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(strings.Split(string(dockerfile), "\n")).To(ContainElement(`ENTRYPOINT ["/scanner"]`))
 			health := corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"/scanner", "health"}}}
@@ -245,9 +250,14 @@ func TestManifests_Overlays(t *testing.T) {
 			g.Expect(manager.LivenessProbe.HTTPGet.Path).To(Equal("/healthz"))
 			g.Expect(manager.ReadinessProbe.HTTPGet.Path).To(Equal("/readyz"))
 			g.Expect(manager.StartupProbe).To(BeNil())
-			g.Expect(*scannerContainer.SecurityContext.ReadOnlyRootFilesystem).To(BeTrue())
-			g.Expect(*scannerContainer.SecurityContext.AllowPrivilegeEscalation).To(BeFalse())
-			g.Expect(scannerContainer.SecurityContext.Capabilities.Drop).To(Equal([]corev1.Capability{"ALL"}))
+			for _, container := range pod.Containers {
+				sc := container.SecurityContext
+				g.Expect(sc.RunAsNonRoot).To(HaveValue(BeTrue()))
+				g.Expect(sc.ReadOnlyRootFilesystem).To(HaveValue(BeTrue()))
+				g.Expect(sc.AllowPrivilegeEscalation).To(HaveValue(BeFalse()))
+				g.Expect(sc.Capabilities.Drop).To(Equal([]corev1.Capability{"ALL"}))
+				g.Expect(sc.SeccompProfile.Type).To(Equal(corev1.SeccompProfileTypeRuntimeDefault))
+			}
 			g.Expect(scannerContainer.Resources.Limits).To(HaveKey(corev1.ResourceMemory))
 			g.Expect(pod.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
 			g.Expect(scannerContainer.VolumeMounts).To(ConsistOf(
@@ -293,7 +303,7 @@ func TestManifests_Overlays(t *testing.T) {
 
 			// The volume of the scanner.
 			claim := findManifest[corev1.PersistentVolumeClaim](g, objects, "PersistentVolumeClaim", "flux-scanner")
-			g.Expect(claim.Spec.Resources.Requests.Storage().String()).To(Equal(tt.wantStorage))
+			g.Expect(claim.Spec.Resources.Requests.Storage().String()).To(Equal("30Gi"))
 			g.Expect(claim.Spec.AccessModes).To(Equal([]corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}))
 
 			// The service account of the SBOM Jobs.
@@ -310,18 +320,24 @@ func TestManifests_Overlays(t *testing.T) {
 				rbacv1.PolicyRule{APIGroups: configGroup, Resources: []string{"scannerconfigs/status"}, Verbs: []string{"get", "patch"}},
 				rbacv1.PolicyRule{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"create", "delete", "get", "list", "watch"}},
 			))
-			binding := findManifest[rbacv1.RoleBinding](g, objects, "RoleBinding", "flux-scanner-manager-rolebinding")
-			g.Expect(binding.RoleRef).To(Equal(rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "flux-scanner-manager-role"}))
-			g.Expect(binding.Subjects).To(ConsistOf(
-				rbacv1.Subject{Kind: "ServiceAccount", Name: pod.ServiceAccountName, Namespace: installNamespace}))
+			subject := rbacv1.Subject{Kind: "ServiceAccount", Name: pod.ServiceAccountName, Namespace: ns.Name}
+			for _, name := range []string{"flux-scanner-manager-role", "flux-scanner-leader-election-role"} {
+				binding := findManifest[rbacv1.RoleBinding](g, objects, "RoleBinding", name+"binding")
+				g.Expect(binding.RoleRef).To(Equal(rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}))
+				g.Expect(binding.Subjects).To(ConsistOf(subject))
+			}
+			clusterBinding := findManifest[rbacv1.ClusterRoleBinding](g, objects, "ClusterRoleBinding", "flux-scanner-manager-rolebinding")
+			g.Expect(clusterBinding.Subjects).To(ConsistOf(subject))
 			clusterRole := findManifest[rbacv1.ClusterRole](g, objects, "ClusterRole", "flux-scanner-manager-role")
+			g.Expect(role.Rules).To(ConsistOf(findManifest[rbacv1.Role](g, roles, "Role", "manager-role").Rules))
+			g.Expect(clusterRole.Rules).To(ConsistOf(findManifest[rbacv1.ClusterRole](g, roles, "ClusterRole", "manager-role").Rules))
 			var artifacts []rbacv1.PolicyRule
 			for _, rule := range clusterRole.Rules {
 				if slices.Contains(rule.APIGroups, "source.toolkit.fluxcd.io") {
 					artifacts = append(artifacts, rule)
 				}
 			}
-			for _, name := range []string{clusterRole.Name, "flux-scanner-vulnerabilityscan-editor-role", "flux-scanner-vulnerabilityscan-viewer-role"} {
+			for _, name := range []string{clusterRole.Name, "flux-scanner-edit", "flux-scanner-view"} {
 				for _, rule := range findManifest[rbacv1.ClusterRole](g, objects, "ClusterRole", name).Rules {
 					for _, res := range rule.Resources {
 						g.Expect(res).NotTo(BeElementOf("*", "secrets"))
@@ -378,18 +394,12 @@ func TestManifests_Overlays(t *testing.T) {
 			g.Expect(archive.Ports[0].Port.String()).To(Equal("http-artifacts"))
 			g.Expect(archive.From).To(ConsistOf(networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{}}))
 
-			// The API server accepts every object, with strict field
-			// validation. The objects are not created: a cluster-scoped one
-			// gets a name of its own, and the others a namespace.
-			ns, err := testEnv.CreateNamespace(ctx, "test")
-			g.Expect(err).ToNot(HaveOccurred())
+			// Cluster-scoped objects need a name of their own for the dry run.
 			for _, obj := range objects {
 				if obj.GetKind() == "CustomResourceDefinition" {
 					continue
 				}
-				if obj.GetNamespace() != "" {
-					obj.SetNamespace(ns.Name)
-				} else {
+				if obj.GetNamespace() == "" {
 					obj.SetName(obj.GetName() + "-" + ns.Name)
 				}
 				g.Expect(strictClient.Create(ctx, obj, client.DryRunAll)).To(Succeed(), obj.GetKind()+"/"+obj.GetName())
@@ -398,47 +408,110 @@ func TestManifests_Overlays(t *testing.T) {
 	}
 }
 
-// The release artifact has versioned images for both engines and an upload TLS
-// component that mounts the serving certificate only in the manager.
-func TestManifests_Release(t *testing.T) {
-	kustomize := os.Getenv("KUSTOMIZE")
-	if kustomize == "" {
-		t.Skip("KUSTOMIZE is not set: run the test with 'make test'")
-	}
+// Chart overrides reach the ScannerConfig, the SBOM Job account and the volume claim.
+func TestManifests_ChartOverrides(t *testing.T) {
 	g := NewWithT(t)
-	trackManifestInputs(g, "Makefile", "config")
-	bin := t.TempDir()
-	const version = "v0.0.0-rc.1"
-	cmd := exec.Command("make", "build-manifests", "VERSION="+version, "LOCALBIN="+bin, "KUSTOMIZE="+kustomize)
-	cmd.Dir = filepath.Join("..", "..")
-	out, err := cmd.CombinedOutput()
-	g.Expect(err).ToNot(HaveOccurred(), string(out))
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
+	ns, err := testEnv.CreateNamespace(ctx, "scanner")
+	g.Expect(err).ToNot(HaveOccurred())
+	objects := chartManifests(t, g, ns.Name, "engine=grype,config.sbom.job.runAsRoot=true,config.scan.concurrency=3"+
+		",config.vex.sourceRef.kind=GitRepository,config.vex.sourceRef.name=vex-docs,sbom.imagePullSecrets[0].name=sbom-pull"+
+		`,storage.size=50Gi,storage.className=fast,storage.annotations.helm\.sh/resource-policy=keep`)
 
-	manifests := filepath.Join(bin, "manifests")
-	g.Expect(filepath.Join(manifests, "components", "upload-tls")).To(BeADirectory())
-	for _, engine := range []string{"grype", "trivy"} {
-		t.Run(engine, func(t *testing.T) {
+	settings := findManifest[fluxcdv1.ScannerConfig](g, objects, fluxcdv1.ScannerConfigKind, fluxcdv1.ScannerConfigName)
+	g.Expect(settings.Spec).To(Equal(fluxcdv1.ScannerConfigSpec{
+		SBOM: &fluxcdv1.SBOMConfig{Job: &fluxcdv1.SBOMJobConfig{RunAsRoot: true}},
+		Scan: &fluxcdv1.ScanConfig{Concurrency: new(int32(3))},
+		VEX:  &fluxcdv1.VEXConfig{SourceRef: &fluxcdv1.VEXSourceReference{Kind: "GitRepository", Name: "vex-docs"}},
+	}))
+	// The typed conversion would discard unknown fields before strict validation.
+	strictClient := client.WithFieldValidation(testClient, metav1.FieldValidationStrict)
+	for _, obj := range objects {
+		if obj.GetKind() == fluxcdv1.ScannerConfigKind {
+			g.Expect(strictClient.Create(ctx, obj, client.DryRunAll)).To(Succeed())
+		}
+	}
+
+	secret := corev1.LocalObjectReference{Name: "sbom-pull"}
+	sbom := findManifest[corev1.ServiceAccount](g, objects, "ServiceAccount", SBOMJobName)
+	controller := findManifest[corev1.ServiceAccount](g, objects, "ServiceAccount", "flux-scanner")
+	g.Expect(sbom.ImagePullSecrets).To(ConsistOf(secret))
+	g.Expect(controller.ImagePullSecrets).NotTo(ContainElement(secret))
+
+	claim := findManifest[corev1.PersistentVolumeClaim](g, objects, "PersistentVolumeClaim", "flux-scanner")
+	g.Expect(claim.Spec.Resources.Requests.Storage().String()).To(Equal("50Gi"))
+	g.Expect(claim.Spec.StorageClassName).To(HaveValue(Equal("fast")))
+	g.Expect(claim.Annotations).To(HaveKeyWithValue("helm.sh/resource-policy", "keep"))
+}
+
+// OpenShift assigns the pod's default group but honors a configured group.
+func TestManifests_OpenShiftFSGroup(t *testing.T) {
+	for _, tt := range []struct {
+		name, values string
+		want         OmegaMatcher
+	}{
+		{"default", "engine=grype", Not(HaveKey("fsGroup"))},
+		{"override", "engine=grype,podSecurityContext.fsGroup=1234", HaveKeyWithValue("fsGroup", BeNumerically("==", 1234))},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
-			dir := filepath.Join(manifests, engine)
-			data, err := os.ReadFile(filepath.Join(dir, "install.yaml"))
+			out, err := helmTemplate(t, "flux-scanner", installNamespace, "--set", tt.values,
+				"--api-versions", "security.openshift.io/v1", "--show-only", "templates/deployment.yaml")
+			g.Expect(err).ToNot(HaveOccurred(), string(out))
+			objects := readManifests(g, out)
+			g.Expect(objects).To(HaveLen(1))
+			sc, found, err := unstructured.NestedMap(objects[0].Object, "spec", "template", "spec", "securityContext")
 			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(string(data)).ToNot(ContainSubstring(":devel"))
-			deployment := findManifest[appsv1.Deployment](g, readManifests(g, data), "Deployment", "flux-scanner")
-			containers := deployment.Spec.Template.Spec.Containers
-			g.Expect(containers).To(HaveLen(2))
-			const image = "ghcr.io/controlplaneio-fluxcd/flux-scanner"
-			g.Expect(containers[0].Name).To(Equal("manager"))
-			g.Expect(containers[0].Image).To(Equal(image + ":" + version))
-			g.Expect(containers[1].Name).To(Equal(ScannerContainerName))
-			g.Expect(containers[1].Image).To(Equal(image + "-" + engine + ":" + version))
+			g.Expect(found).To(BeTrue())
+			g.Expect(sc).To(HaveKeyWithValue("fsGroupChangePolicy", string(corev1.FSGroupChangeOnRootMismatch)))
+			g.Expect(sc).To(tt.want)
+		})
+	}
+}
 
-			const overlay = `apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources: [install.yaml]
-components: [../components/upload-tls]
-`
-			g.Expect(os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(overlay), 0o600)).To(Succeed())
-			objects := readManifests(g, buildKustomization(g, kustomize, dir))
+// Extra namespaces can read artifacts under the same rule as pods in the release namespace.
+func TestManifests_NetworkPolicyIngressNamespaces(t *testing.T) {
+	g := NewWithT(t)
+	base := chartManifests(t, g, installNamespace, "engine=grype")
+	defaultIngress := findManifest[networkingv1.NetworkPolicy](g, base, "NetworkPolicy", "flux-scanner").Spec.Ingress
+	objects := chartManifests(t, g, installNamespace, "engine=grype,networkPolicy.ingress.namespaces={apps,monitoring}")
+	ingress := findManifest[networkingv1.NetworkPolicy](g, objects, "NetworkPolicy", "flux-scanner").Spec.Ingress
+	g.Expect(defaultIngress).To(HaveLen(3))
+	g.Expect(ingress).To(HaveLen(3))
+	g.Expect(ingress[:2]).To(Equal(defaultIngress[:2]))
+	g.Expect(ingress[2].Ports).To(ConsistOf(networkingv1.NetworkPolicyPort{
+		Port: new(intstr.FromString("http-artifacts")), Protocol: new(corev1.ProtocolTCP),
+	}))
+	namespaces := []string{"apps", "monitoring"}
+	peers := make([]networkingv1.NetworkPolicyPeer, 0, 1+len(namespaces))
+	peers = append(peers, networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{}})
+	for _, ns := range namespaces {
+		peers = append(peers, networkingv1.NetworkPolicyPeer{NamespaceSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{corev1.LabelMetadataName: ns},
+		}})
+	}
+	g.Expect(ingress[2].From).To(ConsistOf(peers))
+}
+
+// Upload TLS uses the chart's CA or an existing issuer. Only the manager
+// mounts the serving certificate.
+func TestManifests_UploadTLS(t *testing.T) {
+	for _, tt := range []struct{ engine, values string }{
+		{"grype", ""},
+		{"trivy", ",uploadTLS.issuerRef.name=test-issuer,uploadTLS.issuerRef.kind=ClusterIssuer"},
+	} {
+		t.Run(tt.engine, func(t *testing.T) {
+			g := NewWithT(t)
+			const namespace = "scanner-tls"
+			values := "engine=" + tt.engine + ",image.repository=flux-scanner,image.tag=devel" +
+				",scanner.image.repository=flux-scanner-" + tt.engine + ",scanner.image.tag=devel"
+			base := chartManifests(t, g, namespace, values)
+			containers := findManifest[appsv1.Deployment](g, base, "Deployment", "flux-scanner").Spec.Template.Spec.Containers
+			g.Expect(containers).To(HaveLen(2))
+			g.Expect(containers[0].Image).To(Equal("flux-scanner:devel"))
+			g.Expect(containers[1].Image).To(Equal("flux-scanner-" + tt.engine + ":devel"))
+			objects := chartManifests(t, g, namespace, values+",uploadTLS.enabled=true,podMonitor.create=true"+tt.values)
 			pod := findManifest[appsv1.Deployment](g, objects, "Deployment", "flux-scanner").Spec.Template.Spec
 			g.Expect(pod.Containers).To(HaveLen(2))
 			manager := pod.Containers[0]
@@ -448,37 +521,47 @@ components: [../components/upload-tls]
 			g.Expect(manager.VolumeMounts).To(ContainElement(corev1.VolumeMount{Name: "upload-tls", MountPath: tlsDir, ReadOnly: true}))
 			g.Expect(pod.Volumes).To(ContainElement(corev1.Volume{Name: "upload-tls",
 				Secret: &corev1.SecretVolumeSource{SecretName: "flux-scanner-upload-tls"}}))
-			sidecar := pod.Containers[1]
-			g.Expect(sidecar.Name).To(Equal(ScannerContainerName))
-			g.Expect(sidecar.Args).NotTo(ContainElement(HavePrefix("--upload-tls-dir")))
-			g.Expect(sidecar.VolumeMounts).NotTo(ContainElement(HaveField("Name", "upload-tls")))
+			g.Expect(pod.Containers[1]).To(Equal(containers[1]))
+
+			specs := make(map[string]any)
+			for _, obj := range objects {
+				if obj.GetAPIVersion() == "cert-manager.io/v1" {
+					specs[obj.GetKind()+"/"+obj.GetName()] = obj.Object["spec"]
+				}
+			}
+			issuer := map[string]any{"name": "flux-scanner-ca"}
+			if tt.values == "" {
+				g.Expect(specs).To(HaveLen(4))
+				g.Expect(specs["Issuer/flux-scanner-selfsigned"]).To(HaveKeyWithValue("selfSigned", map[string]any{}))
+				g.Expect(specs["Certificate/flux-scanner-ca"]).To(And(
+					HaveKeyWithValue("isCA", true), HaveKeyWithValue("secretName", "flux-scanner-ca"),
+					HaveKeyWithValue("issuerRef", map[string]any{"name": "flux-scanner-selfsigned"})))
+				g.Expect(specs["Issuer/flux-scanner-ca"]).To(HaveKeyWithValue("ca", map[string]any{"secretName": "flux-scanner-ca"}))
+			} else {
+				g.Expect(specs).To(HaveLen(1))
+				issuer = map[string]any{"name": "test-issuer", "kind": "ClusterIssuer"}
+			}
+			g.Expect(specs["Certificate/flux-scanner-upload"]).To(And(
+				HaveKeyWithValue("secretName", "flux-scanner-upload-tls"), HaveKeyWithValue("issuerRef", issuer),
+				HaveKeyWithValue("dnsNames", ConsistOf("flux-scanner."+namespace+".svc"))))
 		})
 	}
 }
 
-// The base install names no engine outside the ScannerConfig schema.
-// Each overlay replaces the base's placeholder scanner image.
-func TestManifests_BaseNamesNoEngine(t *testing.T) {
-	g := NewWithT(t)
-
-	base := kustomizeBuild(t, g, "default")
-	objects := readManifests(g, base)
-	deployment := findManifest[appsv1.Deployment](g, objects, "Deployment", "flux-scanner")
-	g.Expect(deployment.Spec.Template.Spec.Containers[1].Image).To(Equal("scanner.invalid/flux-scanner-engine:devel"))
-
-	for _, obj := range objects {
-		// The ScannerConfig schema describes the settings of both engines.
-		if obj.GetKind() == "CustomResourceDefinition" && obj.GetName() == "scannerconfigs.fluxcd.controlplane.io" {
-			obj = obj.DeepCopy()
-			spec := obj.Object["spec"].(map[string]any)
-			for _, version := range spec["versions"].([]any) {
-				delete(version.(map[string]any), "schema")
-			}
-		}
-		data, err := yaml.Marshal(obj.Object)
-		g.Expect(err).NotTo(HaveOccurred())
-		for _, engine := range []string{"grype", "trivy"} {
-			g.Expect(strings.ToLower(string(data))).ToNot(ContainSubstring(engine))
-		}
+func TestManifests_InvalidRelease(t *testing.T) {
+	for _, tt := range []struct {
+		release string
+		args    []string
+		want    string
+	}{
+		{"another-scanner", []string{"--set", "engine=grype"}, "the release must be named flux-scanner"},
+		{"flux-scanner", nil, "engine"},
+	} {
+		t.Run(tt.release, func(t *testing.T) {
+			g := NewWithT(t)
+			out, err := helmTemplate(t, tt.release, installNamespace, tt.args...)
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(string(out)).To(ContainSubstring(tt.want))
+		})
 	}
 }

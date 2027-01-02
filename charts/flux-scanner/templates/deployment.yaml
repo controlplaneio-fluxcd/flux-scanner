@@ -1,0 +1,188 @@
+{{- if ne .Release.Name "flux-scanner" }}
+{{- fail (printf "the release must be named flux-scanner, not %s" .Release.Name) }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flux-scanner
+  namespace: {{ .Release.Namespace | quote }}
+  {{- include "flux-scanner.metadata" (dict "root" .) | nindent 2 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: flux-scanner
+  replicas: 1
+  # The volume is mounted by one pod at a time, and one scanner writes to it.
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      {{- $scrape := dict "prometheus.io/scrape" "true" "prometheus.io/port" "8080" "prometheus.io/path" "/metrics" }}
+      {{- include "flux-scanner.metadata" (dict "root" . "annotations" $scrape) | nindent 6 }}
+    spec:
+      serviceAccountName: flux-scanner
+      # Only the manager gets the token: the scanner reads SBOMs of untrusted images.
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 10
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- $podSecurityContext := default dict .Values.podSecurityContext }}
+      {{- if and (.Capabilities.APIVersions.Has "security.openshift.io/v1") (eq (int64 $podSecurityContext.fsGroup) 65532) }}
+      {{- /* OpenShift refuses the default group and assigns one of the namespace's range. */}}
+      {{- $podSecurityContext = omit $podSecurityContext "fsGroup" }}
+      {{- end }}
+      {{- with $podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      containers:
+        - name: manager
+          image: {{ printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args:
+            - --storage-path=/data
+            - --state-path=/state
+            - --storage-addr=:9091
+            - --storage-adv-addr=flux-scanner.$(RUNTIME_NAMESPACE).svc.cluster.local.
+            {{- if .Values.uploadTLS.enabled }}
+            - --upload-tls-dir=/etc/flux-scanner/upload-tls
+            {{- end }}
+            {{- with .Values.logLevel }}
+            - --log-level={{ . }}
+            {{- end }}
+            {{- with .Values.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+              subPath: artifacts
+            - name: data
+              mountPath: /state
+              subPath: state
+            - name: tmp
+              mountPath: /tmp
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            {{- if .Values.uploadTLS.enabled }}
+            - name: upload-tls
+              mountPath: /etc/flux-scanner/upload-tls
+              readOnly: true
+            {{- end }}
+          env:
+            - name: RUNTIME_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          securityContext:
+            {{- include "flux-scanner.containerSecurityContext" . | nindent 12 }}
+          ports:
+            - containerPort: 8080
+              name: http-metrics
+              protocol: TCP
+            - containerPort: 8081
+              name: http
+              protocol: TCP
+            - containerPort: 9292
+              name: http-upload
+              protocol: TCP
+            - containerPort: 9091
+              name: http-artifacts
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+        - name: scanner
+          {{- $repository := default (printf "ghcr.io/controlplaneio-fluxcd/flux-scanner-%s" .Values.engine) .Values.scanner.image.repository }}
+          image: {{ printf "%s:%s" $repository (default .Chart.AppVersion .Values.scanner.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args:
+            - serve
+          # The kubelet cannot probe the loopback address on which the scanner listens.
+          # Allow 150 seconds at startup while a previous scanner releases the data directory.
+          startupProbe:
+            exec:
+              command: ["/scanner", "health"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            exec:
+              command: ["/scanner", "health"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command: ["/scanner", "health"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            {{- include "flux-scanner.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.scanner.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+              subPath: scanner
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: kube-api-access
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3607
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+        - name: data
+          persistentVolumeClaim:
+            claimName: flux-scanner
+        {{- if .Values.uploadTLS.enabled }}
+        - name: upload-tls
+          secret:
+            secretName: flux-scanner-upload-tls
+        {{- end }}

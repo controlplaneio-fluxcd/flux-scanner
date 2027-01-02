@@ -1,0 +1,54 @@
+{{- if .Values.uploadTLS.enabled }}
+{{- if .Values.uploadTLS.issuerRef }}
+{{- $_ := required "uploadTLS.issuerRef.name is required" .Values.uploadTLS.issuerRef.name }}
+{{- else }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: flux-scanner-selfsigned
+  namespace: {{ .Release.Namespace | quote }}
+  {{- include "flux-scanner.metadata" (dict "root" .) | nindent 2 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: flux-scanner-ca
+  namespace: {{ .Release.Namespace | quote }}
+  {{- include "flux-scanner.metadata" (dict "root" .) | nindent 2 }}
+spec:
+  isCA: true
+  commonName: flux-scanner-ca
+  # The CA must outlive the certificates it signs.
+  duration: 87600h
+  secretName: flux-scanner-ca
+  issuerRef:
+    name: flux-scanner-selfsigned
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: flux-scanner-ca
+  namespace: {{ .Release.Namespace | quote }}
+  {{- include "flux-scanner.metadata" (dict "root" .) | nindent 2 }}
+spec:
+  ca:
+    secretName: flux-scanner-ca
+---
+{{- end }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: flux-scanner-upload
+  namespace: {{ .Release.Namespace | quote }}
+  {{- include "flux-scanner.metadata" (dict "root" .) | nindent 2 }}
+spec:
+  secretName: flux-scanner-upload-tls
+  dnsNames:
+    - flux-scanner.{{ .Release.Namespace }}.svc
+  usages:
+    - server auth
+  issuerRef:
+    {{- default (dict "name" "flux-scanner-ca") .Values.uploadTLS.issuerRef | toYaml | nindent 4 }}
+{{- end }}

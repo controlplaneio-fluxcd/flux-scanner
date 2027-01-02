@@ -1,0 +1,115 @@
+# -- Choose the scanner engine, `grype` or `trivy`. Required.
+engine: "" # @schema required: true; enum: [grype, trivy]
+
+image: # @schema additionalProperties: false
+  # -- Set the controller image repository.
+  repository: ghcr.io/controlplaneio-fluxcd/flux-scanner # @schema minLength: 1
+  # -- Override the controller image tag, which defaults to the chart's app version.
+  tag: ""
+
+scanner: # @schema additionalProperties: false
+  image: # @schema additionalProperties: false
+    # -- Override the scanner image repository, which defaults to `ghcr.io/controlplaneio-fluxcd/flux-scanner-<engine>`.
+    repository: ""
+    # -- Override the scanner image tag, which defaults to the chart's app version.
+    tag: ""
+  # -- Set the resource requests and limits for the scanner container.
+  resources:
+    limits:
+      cpu: 2000m # @schema type: [string, number]
+      memory: 2Gi # @schema type: [string, number]
+    requests:
+      cpu: 100m # @schema type: [string, number]
+      memory: 512Mi # @schema type: [string, number]
+
+# -- Set the image pull policy for the controller, scanner and SBOM Jobs.
+imagePullPolicy: IfNotPresent # @schema enum: [Always, IfNotPresent, Never]
+
+# -- Use these Secrets to pull images for the controller pod.
+imagePullSecrets: [] # @schema item: object; itemRequired: [name]
+
+sbom: # @schema additionalProperties: false
+  # -- Use these Secrets to pull images for SBOM Jobs.
+  imagePullSecrets: [] # @schema item: object; itemRequired: [name]
+
+# -- Set the cluster-wide scanning settings in the ScannerConfig spec.
+config: {} # @schema type: object; additionalProperties: true
+
+storage: # @schema additionalProperties: false
+  # -- Request this much storage for the scanner volume.
+  size: 30Gi
+  # -- Select a storage class for the scanner volume or leave it unset for the cluster default.
+  className: null # @schema type: [string, null]
+  # -- Annotate the volume claim, for example with `helm.sh/resource-policy: keep` to keep it on uninstall.
+  annotations: {} # @schema additionalProperties: {type: string}
+
+uploadTLS: # @schema additionalProperties: false
+  # -- Secure SBOM uploads with TLS using cert-manager.
+  enabled: false
+  # -- Choose an existing certificate issuer or leave this empty to create a self-signed CA.
+  issuerRef: {}
+
+rbac: # @schema additionalProperties: false
+  # -- Grant the Kubernetes view, edit and admin roles access to VulnerabilityScans.
+  createAggregation: true
+
+networkPolicy: # @schema additionalProperties: false
+  # -- Create a NetworkPolicy that controls access to the controller pod.
+  create: true
+  ingress: # @schema additionalProperties: false
+    # -- Allow pods in these namespaces to read the scan results, in addition to the release namespace.
+    namespaces: [] # @schema item: string ; uniqueItems: true
+
+podMonitor: # @schema additionalProperties: false
+  # -- Create a PodMonitor for Prometheus to scrape controller metrics.
+  create: false
+  # -- Set how often Prometheus scrapes controller metrics.
+  interval: 30s
+  # -- Label the PodMonitor so your Prometheus instance can select it.
+  labels: {} # @schema additionalProperties: {type: string}
+
+# -- Set the resource requests and limits for the controller container.
+resources:
+  limits:
+    cpu: 2000m # @schema type: [string, number]
+    memory: 1Gi # @schema type: [string, number]
+  requests:
+    cpu: 10m # @schema type: [string, number]
+    memory: 64Mi # @schema type: [string, number]
+
+# -- Set the security context for the controller pod. On OpenShift, the default `fsGroup` is left out.
+podSecurityContext:
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+
+# -- Place the controller pod on nodes with these labels.
+nodeSelector: {} # @schema additionalProperties: {type: string}
+
+# -- Allow the controller pod to run on nodes with matching taints.
+tolerations: [] # @schema item: object
+
+# -- Set affinity rules for scheduling the controller pod.
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/os
+              operator: In
+              values:
+                - linux
+
+# -- Assign a priority class to the controller pod.
+priorityClassName: ""
+
+# -- Override the controller log level, which defaults to `info`.
+logLevel: "" # @schema enum: ["", trace, debug, info, error]
+
+# -- Pass additional command-line arguments to the controller.
+extraArgs: [] # @schema item: string
+
+# -- Add labels to chart resources and the controller pod, except for the CRDs.
+commonLabels: {} # @schema additionalProperties: {type: string}
+
+# -- Add annotations to chart resources and the controller pod, except for the CRDs.
+commonAnnotations: {} # @schema additionalProperties: {type: string}

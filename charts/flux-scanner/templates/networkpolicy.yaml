@@ -1,0 +1,35 @@
+{{- if .Values.networkPolicy.create }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: flux-scanner
+  namespace: {{ .Release.Namespace | quote }}
+  {{- include "flux-scanner.metadata" (dict "root" .) | nindent 2 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: flux-scanner
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: flux-scanner-sbom
+      ports:
+        - port: http-upload
+          protocol: TCP
+    - ports:
+        - port: http-metrics
+          protocol: TCP
+    - from:
+        - podSelector: {}
+        {{- range .Values.networkPolicy.ingress.namespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: http-artifacts
+          protocol: TCP
+{{- end }}

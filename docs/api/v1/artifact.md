@@ -65,8 +65,7 @@ status:
 - When the VulnerabilityScan is deleted, its ExternalArtifact and its archives are
   deleted with it.
 - `.status.artifact.url` is the address the archive is downloaded from, inside
-  the cluster. The host is the service of the controller; the one in the example
-  is illustrative.
+  the cluster. The host is the service of the controller.
 - `.status.artifact.path` is the path of the archive in the controller's storage,
   `.status.artifact.size` its size in bytes and `.status.artifact.lastUpdateTime`
   the time it was published.
@@ -80,8 +79,8 @@ status:
   the CSV contents before compression. Use `.status.artifact.digest` to verify a download.
 
 The `flux-scanner` Service serves the archive on port 80, without authentication.
-The install allows archive reads from the controller's namespace. If the UI or the
-MCP server runs elsewhere, add its namespace to the artifact ingress rule.
+Only pods in the controller's namespace can read it, unless you
+[allow other namespaces](../../install.md#access-from-other-namespaces).
 
 A `flux-scanner-result` that the VulnerabilityScan does not own is left untouched,
 and the VulnerabilityScan's `Ready` condition is `False`.
@@ -374,11 +373,10 @@ The columns of an image's file, in order:
 ```csv
 severity,state,id,aliases,package,version,fix,type,epss,kev,risk,location,workloads,published_date,first_seen
 critical,not-fixed,CVE-2026-151129,,perl-base,5.40.1-6+deb13u1,,deb,0.82,,0.74,/var/lib/dpkg/status,Deployment/cache,2026-12-14,2026-12-26
-high,wont-fix,CVE-2026-154740,,libsqlite3-0,3.46.1-7+deb13u2,,deb,0.55,,0.44,/var/lib/dpkg/status,Deployment/cache,2026-12-17,2026-12-26
 high,fixed,GO-2026-7052,CVE-2026-97047,stdlib,go1.24.3,1.26.12,golang,1.25,,0.94,/home/app/podinfo,Deployment/podinfo,2026-12-08,2026-12-26
 ```
 
-The third line is from another image and shows a finding with an alias.
+The second line is from another image and shows a finding with an alias.
 
 The `epss` and `risk` columns hold a number rounded to two decimals and written
 without zeros at the end: `1.6`, `1.26`, `12` and `0`. An empty cell means that

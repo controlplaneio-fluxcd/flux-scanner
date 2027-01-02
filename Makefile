@@ -46,11 +46,32 @@ all: test lint build ## Run all build and test targets.
 # controller-gen walks into nested Go modules when given './...', unlike the
 # go command, so the paths name the directories of the root module.
 GENERATE_PATHS = ./api/...;./cmd/...;./internal/...
+CHART_DIR = charts/flux-scanner
 
 .PHONY: generate
-generate: controller-gen ## Generate deep copies, CRDs and RBAC from API types.
+generate: controller-gen helm-values-schema-json helm-docs ## Generate deep copies, CRDs, RBAC and chart files.
 	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="$(GENERATE_PATHS)"
 	$(CONTROLLER_GEN) rbac:roleName=manager-role crd paths="$(GENERATE_PATHS)" output:crd:artifacts:config=config/crd/bases
+	mkdir -p $(CHART_DIR)/crds
+	cp config/crd/bases/fluxcd.controlplane.io_*.yaml $(CHART_DIR)/crds/
+	$(HELM_VALUES_SCHEMA_JSON) -f $(CHART_DIR)/values.yaml -o $(CHART_DIR)/values.schema.json \
+		--draft 2019 --use-helm-docs --schema-root.additional-properties=false
+	$(HELM_DOCS) --chart-search-root=$(CHART_DIR) --template-files=helmdocs.gotmpl
+
+.PHONY: chart-lint
+chart-lint: helm flux-schema ## Lint and validate the Helm chart for both engines.
+	go mod download $(FLUX_SCHEMA_MODULE)@$(FLUX_SCHEMA_VERSION)
+	@set -e; \
+	catalog="$$(go env GOMODCACHE)/$(FLUX_SCHEMA_MODULE)@$(FLUX_SCHEMA_VERSION)/catalog/latest"; \
+	validate() { \
+		$(HELM) template flux-scanner $(CHART_DIR) --include-crds --kube-version 1.35.0 "$$@" | \
+			$(FLUX_SCHEMA) validate --schema-location "$$catalog" --skip-missing-schemas --verbose; \
+	}; \
+	for engine in grype trivy; do \
+		$(HELM) lint $(CHART_DIR) --kube-version 1.35.0 --set engine=$$engine; \
+		validate --set engine=$$engine; \
+		validate --set engine=$$engine --set uploadTLS.enabled=true,podMonitor.create=true; \
+	done
 
 .PHONY: fix
 fix: ## Run go fix against code until it makes no changes.
@@ -74,8 +95,8 @@ tidy: ## Run go mod tidy.
 	go mod tidy
 
 .PHONY: test
-test: tidy generate fmt vet envtest kustomize download-crd-deps ## Run all unit tests.
-	KUSTOMIZE="$(KUSTOMIZE)" KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./... -race $(GO_TEST_ARGS) -coverprofile cover.out
+test: tidy generate fmt vet envtest helm download-crd-deps ## Run all unit tests.
+	HELM="$(HELM)" KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./... -race $(GO_TEST_ARGS) -coverprofile cover.out
 
 .PHONY: lint
 lint: fix golangci-lint ## Run go fix and golangci linters.
@@ -214,10 +235,17 @@ ifndef ignore-not-found
   ignore-not-found = false
 endif
 
-# The scanner engine to deploy, grype or trivy. There is no default:
-# the install has one overlay per engine under config/install.
+# The scanner engine to deploy, grype or trivy. There is no default.
 SCANNER ?=
 SCANNER_IMG ?= flux-scanner-$(SCANNER):devel
+SCANNER_CRDS = $(wildcard config/crd/bases/fluxcd.controlplane.io_*.yaml)
+
+# Helm acts on the context that KUBECTL selects, such as with KUBECTL="kubectl --context=<name>".
+KUBE_CONTEXT = $(shell $(KUBECTL) config view --minify -o jsonpath='{.current-context}')
+
+# A colon before the last slash belongs to the registry, not the tag.
+image-tag = $(if $(findstring :,$(notdir $(1))),$(lastword $(subst :, ,$(1))),latest)
+image-repository = $(patsubst %:$(call image-tag,$(1)),%,$(1))
 
 .PHONY: require-scanner
 require-scanner:
@@ -227,46 +255,24 @@ require-scanner:
 	fi
 
 .PHONY: install
-install: generate kustomize ## Install CRDs into the K8s cluster specified in ~/.kube/config.
-	$(KUSTOMIZE) build config/crd | $(KUBECTL) apply -f -
+install: generate ## Install CRDs into the K8s cluster specified in ~/.kube/config.
+	$(KUBECTL) apply --server-side $(addprefix -f ,$(SCANNER_CRDS))
 
 .PHONY: uninstall
-uninstall: generate kustomize ## Uninstall CRDs from the K8s cluster specified in ~/.kube/config.
-	$(KUSTOMIZE) build config/crd | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
-
-# Build a scratch copy of an overlay with the given controller and scanner
-# images. The copy needs the same relative path to the default base.
-define render-install
-(cd "$(1)" && "$(KUSTOMIZE)" edit set image \
-	"flux-scanner=$(2)" "scanner.invalid/flux-scanner-engine=$(3)" && \
-	"$(KUSTOMIZE)" build .)
-endef
-
-.PHONY: build-manifests
-build-manifests: kustomize ## Package both engines' install manifests and components in bin/manifests with VERSION=<version>.
-	@test -n "$$VERSION" || { echo "VERSION is required: make build-manifests VERSION=<version>" >&2; exit 1; }
-	@tmp=$$(mktemp -d /tmp/flux-scanner-manifests.XXXXXX); \
-	trap 'rm -rf "$$tmp"' EXIT; \
-	cp -R config "$$tmp/"; \
-	image=ghcr.io/controlplaneio-fluxcd/flux-scanner; \
-	for engine in grype trivy; do \
-		mkdir -p "$$tmp/manifests/$$engine"; \
-		$(call render-install,$$tmp/config/install/$$engine,$$image:$$VERSION,$$image-$$engine:$$VERSION) > "$$tmp/manifests/$$engine/install.yaml"; \
-	done; \
-	cp -R "$$tmp/config/components" "$$tmp/manifests/"; \
-	rm -rf "$(LOCALBIN)/manifests"; \
-	mv "$$tmp/manifests" "$(LOCALBIN)/manifests"
+uninstall: generate ## Uninstall CRDs from the K8s cluster specified in ~/.kube/config.
+	$(KUBECTL) delete --ignore-not-found=$(ignore-not-found) $(addprefix -f ,$(SCANNER_CRDS))
 
 .PHONY: deploy
-deploy: require-scanner generate kustomize ## Deploy flux-scanner with SCANNER=grype or SCANNER=trivy to the K8s cluster specified in ~/.kube/config.
-	rm -rf config/dev && mkdir -p config/dev && cp -R config/install/$(SCANNER) config/dev/
-	$(call render-install,config/dev/$(SCANNER),$(IMG),$(SCANNER_IMG)) | $(KUBECTL) apply -f -
-	rm -rf config/dev
+deploy: require-scanner helm install ## Deploy flux-scanner with SCANNER=grype or SCANNER=trivy to the K8s cluster specified in ~/.kube/config.
+	$(HELM) upgrade --install flux-scanner $(CHART_DIR) --kube-context "$(KUBE_CONTEXT)" --namespace flux-system --skip-crds \
+		--set-string engine="$(SCANNER)" \
+		--set-string image.repository="$(call image-repository,$(IMG))",image.tag="$(call image-tag,$(IMG))" \
+		--set-string scanner.image.repository="$(call image-repository,$(SCANNER_IMG))",scanner.image.tag="$(call image-tag,$(SCANNER_IMG))"
 	$(KUBECTL) -n flux-system rollout restart deployment/flux-scanner
 
 .PHONY: undeploy
-undeploy: require-scanner kustomize ## Delete flux-scanner with SCANNER=grype or SCANNER=trivy from the K8s cluster specified in ~/.kube/config.
-	$(KUSTOMIZE) build config/install/$(SCANNER) | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
+undeploy: helm ## Uninstall the flux-scanner release from the K8s cluster specified in ~/.kube/config.
+	$(HELM) uninstall flux-scanner --kube-context "$(KUBE_CONTEXT)" --namespace flux-system --ignore-not-found=$(ignore-not-found)
 
 ##@ Dependencies
 
@@ -277,21 +283,28 @@ $(LOCALBIN):
 
 ## Tool Binaries
 KUBECTL ?= kubectl
-KUSTOMIZE ?= $(LOCALBIN)/kustomize-$(KUSTOMIZE_VERSION)
+HELM ?= $(LOCALBIN)/helm-$(HELM_VERSION)
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen-$(CONTROLLER_TOOLS_VERSION)
 ENVTEST ?= $(LOCALBIN)/setup-envtest-$(ENVTEST_VERSION)
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint-$(GOLANGCI_LINT_VERSION)
+HELM_VALUES_SCHEMA_JSON ?= $(LOCALBIN)/helm-values-schema-json-$(HELM_VALUES_SCHEMA_JSON_VERSION)
+HELM_DOCS ?= $(LOCALBIN)/helm-docs-$(HELM_DOCS_VERSION)
+FLUX_SCHEMA ?= $(LOCALBIN)/flux-schema-$(FLUX_SCHEMA_VERSION)
 
 ## Tool Versions
-KUSTOMIZE_VERSION ?= v5.8.2
+HELM_VERSION ?= v4.3.3
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
 ENVTEST_VERSION ?= $(shell go list -m -f "{{ .Version }}" sigs.k8s.io/controller-runtime | awk -F'[v.]' '{printf "release-%d.%d", $$2, $$3}')
 GOLANGCI_LINT_VERSION ?= v2.16.0
+HELM_VALUES_SCHEMA_JSON_VERSION ?= v2.6.1
+HELM_DOCS_VERSION ?= v1.16.1
+FLUX_SCHEMA_VERSION ?= v0.18.1
+FLUX_SCHEMA_MODULE = github.com/fluxcd/flux-schema
 
-.PHONY: kustomize
-kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
-$(KUSTOMIZE): $(LOCALBIN)
-	$(call go-install-tool,$(KUSTOMIZE),sigs.k8s.io/kustomize/kustomize/v5,$(KUSTOMIZE_VERSION))
+.PHONY: helm
+helm: $(HELM) ## Download Helm locally if necessary.
+$(HELM): | $(LOCALBIN)
+	$(call go-install-tool,$(HELM),helm.sh/helm/v4/cmd/helm,$(HELM_VERSION))
 
 .PHONY: controller-gen
 controller-gen: $(CONTROLLER_GEN) ## Download controller-gen locally if necessary.
@@ -307,6 +320,21 @@ $(ENVTEST): $(LOCALBIN)
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
 $(GOLANGCI_LINT): $(LOCALBIN)
 	$(call go-install-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
+
+.PHONY: helm-values-schema-json
+helm-values-schema-json: $(HELM_VALUES_SCHEMA_JSON) ## Download helm-values-schema-json locally if necessary.
+$(HELM_VALUES_SCHEMA_JSON): | $(LOCALBIN)
+	$(call go-install-tool,$(HELM_VALUES_SCHEMA_JSON),github.com/losisin/helm-values-schema-json/v2,$(HELM_VALUES_SCHEMA_JSON_VERSION))
+
+.PHONY: helm-docs
+helm-docs: $(HELM_DOCS) ## Download helm-docs locally if necessary.
+$(HELM_DOCS): | $(LOCALBIN)
+	$(call go-install-tool,$(HELM_DOCS),github.com/norwoodj/helm-docs/cmd/helm-docs,$(HELM_DOCS_VERSION))
+
+.PHONY: flux-schema
+flux-schema: $(FLUX_SCHEMA) ## Download flux-schema locally if necessary.
+$(FLUX_SCHEMA): | $(LOCALBIN)
+	$(call go-install-tool,$(FLUX_SCHEMA),$(FLUX_SCHEMA_MODULE)/cmd/flux-schema,$(FLUX_SCHEMA_VERSION))
 
 ## CRDs of source-controller, downloaded for the tests at the version
 ## of the source-controller API in go.mod.

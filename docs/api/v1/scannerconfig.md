@@ -13,7 +13,11 @@ for every VulnerabilityScan. Its status shows the running engine and whether
 its databases are ready.
 
 The object must be named `flux-scanner`. The controller reads only the object
-in its own namespace, usually `flux-system`. The install includes this object:
+in its own namespace, usually `flux-system`.
+
+The Helm chart creates this object, and its spec is the `config` value of the
+`flux-scanner` HelmRelease. Change it there: an upgrade overwrites a spec that was
+applied in any other way. By default the spec is empty:
 
 ```yaml
 apiVersion: fluxcd.controlplane.io/v1
@@ -76,9 +80,9 @@ in progress finish.
 
 ### Database
 
-The `.spec.database` settings apply to database updates. The install selects
-the engine. Set at most one of `grype` and `trivy`, and only the one for the
-running engine.
+The `.spec.database` settings apply to database updates. The `engine` value of
+the chart selects the engine. Set at most one of `grype` and `trivy`, and only the
+one for the running engine.
 
 - `interval` (default `2h`): At least `1m`. Time to wait after a successful
   check for a newer database. A failed check retries sooner.
@@ -277,8 +281,7 @@ A missing or unusable database Secret or an unreachable scanner sets
 (`ProgressingWithRetry`). The controller retries with backoff.
 
 Without a valid ScannerConfig, no database is fetched and no SBOM Job starts, and
-a VulnerabilityScan reports `ScannerNotReady` after 150 seconds. To request the
-defaults, create the object with an empty spec.
+a VulnerabilityScan reports `ScannerNotReady` after 150 seconds.
 
 After a valid spec has been applied, an invalid edit or the deletion of the
 ScannerConfig leaves the last applied settings in use, along with the VEX
@@ -308,8 +311,8 @@ build's age in the `DATABASE` column and the status of `VEXSourceReady` in the
 ### Conditions
 
 `Ready` answers whether the current settings were applied and the cluster
-supports image volumes. A Flux Kustomization can wait for `Ready=True`
-without waiting for the first database download.
+supports image volumes. `Ready=True` does not wait for the first database
+download.
 Compare the `Ready` condition's `observedGeneration` with `.metadata.generation`
 to check which spec it describes.
 
@@ -401,33 +404,38 @@ report it with `ScannerNotReady` after 150 seconds.
 
 ## Examples
 
+The examples set the spec in the values of the `flux-scanner` HelmRelease from the
+[install guide](../../install.md#install).
+
 ### Grype with a database mirror
 
 This configuration is for a cluster without direct internet access. The Grype
-database comes from an HTTPS mirror. The status shows the build in use:
+database comes from an HTTPS mirror:
 
 ```yaml
-apiVersion: fluxcd.controlplane.io/v1
-kind: ScannerConfig
-metadata:
-  name: flux-scanner
-  namespace: flux-system
 spec:
-  sbom:
-    concurrency: 6
-    job:
-      memoryLimit: 4Gi
-      tempLimit: 2Gi
-      timeout: 20m
-  scan:
-    concurrency: 2
-  database:
-    interval: 4h
-    maxAge: 168h
-    certSecretRef:
-      name: database-mirror-tls
-    grype:
-      url: https://mirror.internal/grype/databases
+  values:
+    config:
+      sbom:
+        concurrency: 6
+        job:
+          memoryLimit: 4Gi
+          tempLimit: 2Gi
+          timeout: 20m
+      scan:
+        concurrency: 2
+      database:
+        interval: 4h
+        maxAge: 168h
+        certSecretRef:
+          name: database-mirror-tls
+        grype:
+          url: https://mirror.internal/grype/databases
+```
+
+The status of the ScannerConfig shows the build in use:
+
+```yaml
 status:
   conditions:
     - type: Ready
@@ -457,16 +465,18 @@ its index of Java archives:
 
 ```yaml
 spec:
-  database:
-    certSecretRef:
-      name: database-mirror-tls
-    trivy:
-      repositories:
-        - registry.internal/aquasec/trivy-db:2
-        - mirror.gcr.io/aquasec/trivy-db:2
-      javaRepositories:
-        - registry.internal/aquasec/trivy-java-db:1
-        - mirror.gcr.io/aquasec/trivy-java-db:1
+  values:
+    config:
+      database:
+        certSecretRef:
+          name: database-mirror-tls
+        trivy:
+          repositories:
+            - registry.internal/aquasec/trivy-db:2
+            - mirror.gcr.io/aquasec/trivy-db:2
+          javaRepositories:
+            - registry.internal/aquasec/trivy-java-db:1
+            - mirror.gcr.io/aquasec/trivy-java-db:1
 ```
 
 ### VEX documents from a GitRepository
@@ -486,18 +496,19 @@ spec:
   url: https://github.com/controlplaneio-fluxcd/distribution
   ref:
     branch: main
----
-apiVersion: fluxcd.controlplane.io/v1
-kind: ScannerConfig
-metadata:
-  name: flux-scanner
-  namespace: flux-system
+```
+
+Then set it as the source:
+
+```yaml
 spec:
-  vex:
-    sourceRef:
-      kind: GitRepository
-      name: distribution
-      path: vex/v2.7.json
+  values:
+    config:
+      vex:
+        sourceRef:
+          kind: GitRepository
+          name: distribution
+          path: vex/v2.7.json
 ```
 
 ### VEX documents from several sources
@@ -528,41 +539,16 @@ spec:
           to: "@artifact/cluster/"
         - from: "@distribution/vex/v2.7.json"
           to: "@artifact/flux/v2.7.json"
----
-apiVersion: fluxcd.controlplane.io/v1
-kind: ScannerConfig
-metadata:
-  name: flux-scanner
-  namespace: flux-system
-spec:
-  vex:
-    sourceRef:
-      kind: ExternalArtifact
-      name: vex
 ```
 
-### Flux Kustomization patch
-
-Use `.spec.patches` on the Flux Kustomization that installs the scanner. This
-patch raises the memory and temp limits of SBOM Jobs and limits the scanner
-to two scans at once:
+Then set it as the source:
 
 ```yaml
 spec:
-  patches:
-    - target:
-        kind: ScannerConfig
-        name: flux-scanner
-      patch: |
-        apiVersion: fluxcd.controlplane.io/v1
-        kind: ScannerConfig
-        metadata:
-          name: flux-scanner
-        spec:
-          sbom:
-            job:
-              memoryLimit: 4Gi
-              tempLimit: 2Gi
-          scan:
-            concurrency: 2
+  values:
+    config:
+      vex:
+        sourceRef:
+          kind: ExternalArtifact
+          name: vex
 ```

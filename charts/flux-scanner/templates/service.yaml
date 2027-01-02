@@ -1,11 +1,9 @@
----
-# The published archives and the upload endpoint for SBOM Jobs.
 apiVersion: v1
 kind: Service
 metadata:
-  labels:
-    app.kubernetes.io/name: flux-scanner
   name: flux-scanner
+  namespace: {{ .Release.Namespace | quote }}
+  {{- include "flux-scanner.metadata" (dict "root" .) | nindent 2 }}
 spec:
   type: ClusterIP
   selector:

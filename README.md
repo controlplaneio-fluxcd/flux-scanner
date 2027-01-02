@@ -86,7 +86,7 @@ Statements for a single namespace can also be written inline in its
 
 ## Get started
 
-Flux Scanner requires Kubernetes 1.35 or later, Flux v2.8 or later and one
+Flux Scanner requires Kubernetes 1.35 or later, Flux v2.10 or later and one
 scanner engine: Grype or Trivy.
 Follow the [install guide](docs/install.md) to run your first scan.
 
@@ -94,7 +94,7 @@ Follow the [install guide](docs/install.md) to run your first scan.
 
 - [Install guide](docs/install.md): install and configure Flux Scanner.
 - [VEX guide](docs/vex.md): keep OpenVEX documents in Git and apply them to every namespace.
-- [Accepted risks guide](docs/accepted-risks.md): accept a vulnerability until a date, with a reason.
+- [Accepted risks guide](docs/accepted-risks.md): defer a finding until an expiry date, with a reason.
 - [Monitoring guide](docs/monitoring.md): check status, scrape metrics and alert on findings.
 - [VulnerabilityScan API](docs/api/v1/vulnerabilityscan.md): scan spec and status.
 - [ScannerConfig API](docs/api/v1/scannerconfig.md): SBOM Jobs, databases, the VEX source and accepted risks.
@@ -103,7 +103,8 @@ Follow the [install guide](docs/install.md) to run your first scan.
 ## Development
 
 Run `make test` for the controller. To try a development build on a kind
-cluster, load the images and deploy one engine:
+cluster that runs Flux, load the images and deploy one engine. `make deploy` acts on
+the current kubeconfig context:
 
 ```sh
 make kind-load KIND_CLUSTER=<name>

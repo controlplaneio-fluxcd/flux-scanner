@@ -1,0 +1,380 @@
+{
+    "$schema": "https://json-schema.org/draft/2019-09/schema",
+    "type": "object",
+    "required": [
+        "engine"
+    ],
+    "properties": {
+        "affinity": {
+            "description": "Set affinity rules for scheduling the controller pod.",
+            "type": "object",
+            "properties": {
+                "nodeAffinity": {
+                    "type": "object",
+                    "properties": {
+                        "requiredDuringSchedulingIgnoredDuringExecution": {
+                            "type": "object",
+                            "properties": {
+                                "nodeSelectorTerms": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "matchExpressions": {
+                                                "type": "array",
+                                                "items": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "key": {
+                                                            "type": "string"
+                                                        },
+                                                        "operator": {
+                                                            "type": "string"
+                                                        },
+                                                        "values": {
+                                                            "type": "array",
+                                                            "items": {
+                                                                "type": "string"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "commonAnnotations": {
+            "description": "Add annotations to chart resources and the controller pod, except for the CRDs.",
+            "type": "object",
+            "additionalProperties": {
+                "type": "string"
+            }
+        },
+        "commonLabels": {
+            "description": "Add labels to chart resources and the controller pod, except for the CRDs.",
+            "type": "object",
+            "additionalProperties": {
+                "type": "string"
+            }
+        },
+        "config": {
+            "description": "Set the cluster-wide scanning settings in the ScannerConfig spec.",
+            "type": "object",
+            "additionalProperties": true
+        },
+        "engine": {
+            "description": "Choose the scanner engine, `grype` or `trivy`. Required.",
+            "type": "string",
+            "enum": [
+                "grype",
+                "trivy"
+            ]
+        },
+        "extraArgs": {
+            "description": "Pass additional command-line arguments to the controller.",
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "global": {
+            "description": "Global values shared between all subcharts",
+            "$comment": "Added automatically by 'helm schema' to allow this chart to be used as a Helm dependency, as this schema would otherwise not allow Helm's special 'global' values key.",
+            "type": [
+                "object",
+                "null"
+            ]
+        },
+        "image": {
+            "type": "object",
+            "properties": {
+                "repository": {
+                    "description": "Set the controller image repository.",
+                    "type": "string",
+                    "minLength": 1
+                },
+                "tag": {
+                    "description": "Override the controller image tag, which defaults to the chart's app version.",
+                    "type": "string"
+                }
+            },
+            "additionalProperties": false
+        },
+        "imagePullPolicy": {
+            "description": "Set the image pull policy for the controller, scanner and SBOM Jobs.",
+            "type": "string",
+            "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+            ]
+        },
+        "imagePullSecrets": {
+            "description": "Use these Secrets to pull images for the controller pod.",
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": [
+                    "name"
+                ]
+            }
+        },
+        "logLevel": {
+            "description": "Override the controller log level, which defaults to `info`.",
+            "type": "string",
+            "enum": [
+                "",
+                "trace",
+                "debug",
+                "info",
+                "error"
+            ]
+        },
+        "networkPolicy": {
+            "type": "object",
+            "properties": {
+                "create": {
+                    "description": "Create a NetworkPolicy that controls access to the controller pod.",
+                    "type": "boolean"
+                },
+                "ingress": {
+                    "type": "object",
+                    "properties": {
+                        "namespaces": {
+                            "description": "Allow pods in these namespaces to read the scan results, in addition to the release namespace.",
+                            "type": "array",
+                            "uniqueItems": true,
+                            "items": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+        "nodeSelector": {
+            "description": "Place the controller pod on nodes with these labels.",
+            "type": "object",
+            "additionalProperties": {
+                "type": "string"
+            }
+        },
+        "podMonitor": {
+            "type": "object",
+            "properties": {
+                "create": {
+                    "description": "Create a PodMonitor for Prometheus to scrape controller metrics.",
+                    "type": "boolean"
+                },
+                "interval": {
+                    "description": "Set how often Prometheus scrapes controller metrics.",
+                    "type": "string"
+                },
+                "labels": {
+                    "description": "Label the PodMonitor so your Prometheus instance can select it.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                }
+            },
+            "additionalProperties": false
+        },
+        "podSecurityContext": {
+            "description": "Set the security context for the controller pod. On OpenShift, the default `fsGroup` is left out.",
+            "type": "object",
+            "properties": {
+                "fsGroup": {
+                    "type": "integer"
+                },
+                "fsGroupChangePolicy": {
+                    "type": "string"
+                }
+            }
+        },
+        "priorityClassName": {
+            "description": "Assign a priority class to the controller pod.",
+            "type": "string"
+        },
+        "rbac": {
+            "type": "object",
+            "properties": {
+                "createAggregation": {
+                    "description": "Grant the Kubernetes view, edit and admin roles access to VulnerabilityScans.",
+                    "type": "boolean"
+                }
+            },
+            "additionalProperties": false
+        },
+        "resources": {
+            "description": "Set the resource requests and limits for the controller container.",
+            "type": "object",
+            "properties": {
+                "limits": {
+                    "type": "object",
+                    "properties": {
+                        "cpu": {
+                            "type": [
+                                "string",
+                                "number"
+                            ]
+                        },
+                        "memory": {
+                            "type": [
+                                "string",
+                                "number"
+                            ]
+                        }
+                    }
+                },
+                "requests": {
+                    "type": "object",
+                    "properties": {
+                        "cpu": {
+                            "type": [
+                                "string",
+                                "number"
+                            ]
+                        },
+                        "memory": {
+                            "type": [
+                                "string",
+                                "number"
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "sbom": {
+            "type": "object",
+            "properties": {
+                "imagePullSecrets": {
+                    "description": "Use these Secrets to pull images for SBOM Jobs.",
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "name"
+                        ]
+                    }
+                }
+            },
+            "additionalProperties": false
+        },
+        "scanner": {
+            "type": "object",
+            "properties": {
+                "image": {
+                    "type": "object",
+                    "properties": {
+                        "repository": {
+                            "description": "Override the scanner image repository, which defaults to `ghcr.io/controlplaneio-fluxcd/flux-scanner-\u003cengine\u003e`.",
+                            "type": "string"
+                        },
+                        "tag": {
+                            "description": "Override the scanner image tag, which defaults to the chart's app version.",
+                            "type": "string"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "resources": {
+                    "description": "Set the resource requests and limits for the scanner container.",
+                    "type": "object",
+                    "properties": {
+                        "limits": {
+                            "type": "object",
+                            "properties": {
+                                "cpu": {
+                                    "type": [
+                                        "string",
+                                        "number"
+                                    ]
+                                },
+                                "memory": {
+                                    "type": [
+                                        "string",
+                                        "number"
+                                    ]
+                                }
+                            }
+                        },
+                        "requests": {
+                            "type": "object",
+                            "properties": {
+                                "cpu": {
+                                    "type": [
+                                        "string",
+                                        "number"
+                                    ]
+                                },
+                                "memory": {
+                                    "type": [
+                                        "string",
+                                        "number"
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "additionalProperties": false
+        },
+        "storage": {
+            "type": "object",
+            "properties": {
+                "annotations": {
+                    "description": "Annotate the volume claim, for example with `helm.sh/resource-policy: keep` to keep it on uninstall.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "className": {
+                    "description": "Select a storage class for the scanner volume or leave it unset for the cluster default.",
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "size": {
+                    "description": "Request this much storage for the scanner volume.",
+                    "type": "string"
+                }
+            },
+            "additionalProperties": false
+        },
+        "tolerations": {
+            "description": "Allow the controller pod to run on nodes with matching taints.",
+            "type": "array",
+            "items": {
+                "type": "object"
+            }
+        },
+        "uploadTLS": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "description": "Secure SBOM uploads with TLS using cert-manager.",
+                    "type": "boolean"
+                },
+                "issuerRef": {
+                    "description": "Choose an existing certificate issuer or leave this empty to create a self-signed CA.",
+                    "type": "object"
+                }
+            },
+            "additionalProperties": false
+        }
+    },
+    "additionalProperties": false
+}

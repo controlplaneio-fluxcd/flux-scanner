@@ -1,0 +1,57 @@
+{{ template "chart.header" . }}
+
+[Flux Scanner](https://github.com/controlplaneio-fluxcd/flux-scanner) scans the container images
+that run in a Kubernetes cluster and publishes the vulnerabilities as Flux artifacts.
+
+The chart installs the controller with the scanner engine of your choice, Grype or Trivy.
+
+## Prerequisites
+
+- Kubernetes 1.35 or later
+- Flux v2.10 or later
+
+The [install guide](https://github.com/controlplaneio-fluxcd/flux-scanner/blob/main/docs/install.md#prerequisites)
+lists what the nodes, the storage and the network need.
+
+## Install with Flux
+
+Add this HelmRelease to the manifests Flux reconciles:
+
+```yaml
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: flux-scanner
+  namespace: flux-system
+spec:
+  interval: 1h
+  releaseName: flux-scanner
+  chart:
+    kind: OCIRepository
+    spec:
+      url: oci://ghcr.io/controlplaneio-fluxcd/charts/flux-scanner
+      ref:
+        semver: "*"
+      verify:
+        provider: cosign
+        matchOIDCIdentity:
+          - issuer: '^https://token\.actions\.githubusercontent\.com$'
+            subject: '^https://github\.com/controlplaneio-fluxcd/flux-scanner/\.github/workflows/release\.yaml@refs/.*$'
+  install:
+    crds: CreateReplace
+    strategy:
+      name: RetryOnFailure
+  upgrade:
+    crds: CreateReplace
+    strategy:
+      name: RetryOnFailure
+  values:
+    engine: grype # Use trivy for Trivy.
+```
+
+The release must be named `flux-scanner`, and a cluster can have only one.
+
+To run a first scan, see the
+[install guide](https://github.com/controlplaneio-fluxcd/flux-scanner/blob/main/docs/install.md#run-a-first-scan).
+
+{{ template "chart.valuesSection" . }}
