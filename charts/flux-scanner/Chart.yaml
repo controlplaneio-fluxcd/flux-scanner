@@ -1,0 +1,16 @@
+apiVersion: v2
+version: 0.0.0
+appVersion: "v0.0.0"
+kubeVersion: ">=1.35.0-0"
+type: application
+name: flux-scanner
+description: A Helm chart for deploying Flux Scanner.
+home: https://github.com/controlplaneio-fluxcd/flux-scanner
+icon: https://raw.githubusercontent.com/cncf/artwork/main/projects/flux/icon/color/flux-icon-color.png
+sources:
+  - https://github.com/controlplaneio-fluxcd/flux-scanner
+annotations:
+  "artifacthub.io/license": AGPL-3.0
+maintainers:
+  - name: ControlPlane Flux Team
+    email: flux-enterprise@control-plane.io

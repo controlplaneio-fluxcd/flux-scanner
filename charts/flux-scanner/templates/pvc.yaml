@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: flux-scanner
+  namespace: {{ .Release.Namespace | quote }}
+  {{- include "flux-scanner.metadata" (dict "root" . "annotations" .Values.storage.annotations) | nindent 2 }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- if ne .Values.storage.className nil }}
+  storageClassName: {{ .Values.storage.className | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.storage.size | quote }}

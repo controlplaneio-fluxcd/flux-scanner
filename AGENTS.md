@@ -14,6 +14,8 @@
   or the scanner.
 - Before reading another field of a cached pod or node, add it to the
   cache transform.
+- When `make generate` changes `config/rbac/role.yaml`, make the same
+  change in `charts/flux-scanner/templates/rbac.yaml`.
 
 ## Comments
 

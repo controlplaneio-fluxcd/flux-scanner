@@ -1,0 +1,146 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: flux-scanner-manager-role
+  {{- include "flux-scanner.metadata" (dict "root" .) | nindent 2 }}
+rules:
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+  - apiGroups: [""]
+    resources: [nodes, pods]
+    verbs: [list, watch]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get]
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get]
+  - apiGroups: [fluxcd.controlplane.io]
+    resources: [vulnerabilityscans]
+    verbs: [get, list, patch, watch]
+  - apiGroups: [fluxcd.controlplane.io]
+    resources: [vulnerabilityscans/finalizers]
+    verbs: [update]
+  - apiGroups: [fluxcd.controlplane.io]
+    resources: [vulnerabilityscans/status]
+    verbs: [get, patch]
+  - apiGroups: [source.toolkit.fluxcd.io]
+    resources: [externalartifacts]
+    verbs: [create]
+  - apiGroups: [source.toolkit.fluxcd.io]
+    resourceNames: [flux-scanner-result]
+    resources: [externalartifacts]
+    verbs: [delete, get, update]
+  - apiGroups: [source.toolkit.fluxcd.io]
+    resourceNames: [flux-scanner-result]
+    resources: [externalartifacts/status]
+    verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: flux-scanner-manager-role
+  namespace: {{ .Release.Namespace | quote }}
+  {{- include "flux-scanner.metadata" (dict "root" .) | nindent 2 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods, secrets]
+    verbs: [get]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, delete, get, list, watch]
+  - apiGroups: [fluxcd.controlplane.io]
+    resources: [scannerconfigs]
+    verbs: [get, list, watch]
+  - apiGroups: [fluxcd.controlplane.io]
+    resources: [scannerconfigs/status]
+    verbs: [get, patch]
+  - apiGroups: [source.toolkit.fluxcd.io]
+    resources: [buckets, externalartifacts, gitrepositories, ocirepositories]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: flux-scanner-manager-rolebinding
+  {{- include "flux-scanner.metadata" (dict "root" .) | nindent 2 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: flux-scanner-manager-role
+subjects:
+  - kind: ServiceAccount
+    name: flux-scanner
+    namespace: {{ .Release.Namespace | quote }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: flux-scanner-manager-rolebinding
+  namespace: {{ .Release.Namespace | quote }}
+  {{- include "flux-scanner.metadata" (dict "root" .) | nindent 2 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: flux-scanner-manager-role
+subjects:
+  - kind: ServiceAccount
+    name: flux-scanner
+    namespace: {{ .Release.Namespace | quote }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: flux-scanner-leader-election-role
+  namespace: {{ .Release.Namespace | quote }}
+  {{- include "flux-scanner.metadata" (dict "root" .) | nindent 2 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: flux-scanner-leader-election-rolebinding
+  namespace: {{ .Release.Namespace | quote }}
+  {{- include "flux-scanner.metadata" (dict "root" .) | nindent 2 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: flux-scanner-leader-election-role
+subjects:
+  - kind: ServiceAccount
+    name: flux-scanner
+    namespace: {{ .Release.Namespace | quote }}
+{{- if .Values.rbac.createAggregation }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: flux-scanner-edit
+  {{- $aggregateEdit := dict "rbac.authorization.k8s.io/aggregate-to-admin" "true" "rbac.authorization.k8s.io/aggregate-to-edit" "true" }}
+  {{- include "flux-scanner.metadata" (dict "root" . "labels" $aggregateEdit) | nindent 2 }}
+rules:
+  - apiGroups: [fluxcd.controlplane.io]
+    resources: [vulnerabilityscans]
+    verbs: [create, delete, deletecollection, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: flux-scanner-view
+  {{- $aggregateView := dict "rbac.authorization.k8s.io/aggregate-to-admin" "true" "rbac.authorization.k8s.io/aggregate-to-edit" "true" "rbac.authorization.k8s.io/aggregate-to-view" "true" }}
+  {{- include "flux-scanner.metadata" (dict "root" . "labels" $aggregateView) | nindent 2 }}
+rules:
+  - apiGroups: [fluxcd.controlplane.io]
+    resources: [vulnerabilityscans]
+    verbs: [get, list, watch]
+{{- end }}

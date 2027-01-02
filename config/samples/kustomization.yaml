@@ -1,4 +1,0 @@
-## Append samples of your project ##
-resources:
-- fluxcd_v1_vulnerabilityscan.yaml
-# +kubebuilder:scaffold:manifestskustomizesamples

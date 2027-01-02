@@ -1,9 +1,0 @@
-# Flux Scanner with the Trivy scanner.
-# The flux-system namespace must exist.
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - ../../default
-images:
-  - name: scanner.invalid/flux-scanner-engine
-    newName: flux-scanner-trivy

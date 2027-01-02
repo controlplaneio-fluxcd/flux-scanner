@@ -1,0 +1,16 @@
+{{- if .Values.podMonitor.create }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: flux-scanner
+  namespace: {{ .Release.Namespace | quote }}
+  {{- include "flux-scanner.metadata" (dict "root" . "labels" .Values.podMonitor.labels) | nindent 2 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: flux-scanner
+  podMetricsEndpoints:
+    - port: http-metrics
+      path: /metrics
+      interval: {{ .Values.podMonitor.interval | quote }}
+{{- end }}
